@@ -1,0 +1,153 @@
+"""Bake the seeded Bolse world into GE triangle streams and swizzled materials."""
+from collections import defaultdict
+from pathlib import Path
+import re
+import struct
+
+OUT = Path('build/experiments/native-bolse/gen')
+OUT.mkdir(parents=True, exist_ok=True)
+ROOT = Path('src/assets')
+names = set(Path(__file__).with_name('models.txt').read_text().split())
+arrays, lists, groups = {}, {}, {}
+for source in sorted(ROOT.glob('*/*.c')):
+    if source.stem != source.parent.name:
+        continue
+    data = source.read_text()
+    for name, body in re.findall(r'Gfx (\w+)\[\] = \{\s*(.*?)\n\};', data, re.S):
+        if name in names:
+            lists[name], groups[name] = body, source.parent
+    if not any(path == source.parent for path in groups.values()):
+        continue
+    for name, body in re.findall(r'Vtx (\w+)\[\] = \{\s*(.*?)\n\};', data, re.S):
+        arrays[name] = [tuple(map(int, re.findall(r'-?\d+', line))) for line in body.splitlines() if '{{{' in line]
+if names != lists.keys():
+    raise ValueError(names - lists.keys())
+
+blob, header = bytearray(), []
+def store(data):
+    blob.extend(bytes(-len(blob) % 16))
+    offset = len(blob)
+    blob.extend(data)
+    return offset
+
+textures, materials, spans, models = {}, [], [], []
+def read_pixels(group, name, fmt):
+    p = group / f'{name}.{fmt}.inc.c'
+    if not p.is_file():
+        p, = ROOT.glob(f'*/{p.name}')
+    return [int(v, 16) for v in re.findall(r'0x[\da-fA-F]+', p.read_text())]
+
+def texture(group, name, w, h, wrap, palette):
+    key = (name, w, h, wrap, palette)
+    if key in textures:
+        return textures[key]
+    path = next(ROOT.glob(f'*/{name}.*.inc.c'))
+    fmt = path.name.split('.')[1]
+    pix = read_pixels(path.parent, name, fmt)
+    if fmt == 'ci8':
+        lut = read_pixels(group, palette, 'tlut')
+        pix = [lut[v] for v in pix]
+    if fmt in ('rgba16', 'ci8'):
+        pix = [(v>>11) | (((v>>6)&31)<<5) | (((v>>1)&31)<<10) | ((v&1)<<15) for v in pix]
+    elif fmt == 'ia8':
+        pix = [(v>>4)*0x111 + ((v&15)<<12) for v in pix]
+    else:
+        raise ValueError((name,fmt))
+    if w*h > len(pix):
+        raise ValueError((name,w,h,len(pix)))
+    dims = [max(8, n * (2 if mode.startswith('G_TX_MIRROR') else 1)) for n, mode in zip((w,h),wrap)]
+    def address(x, n, mode):
+        if 'CLAMP' in mode:
+            return min(x,n-1)
+        if mode.startswith('G_TX_MIRROR') and (x//n)&1:
+            return n-1-x%n
+        return x%n
+    width,height = dims
+    texels = [pix[address(y,h,wrap[1])*w+address(x,w,wrap[0])]
+              for by in range(0,height,8) for bx in range(0,width,8)
+              for y in range(by,by+8) for x in range(bx,bx+8)]
+    offset=store(struct.pack(f'<{len(texels)}H',*texels))
+    idx=len(materials)
+    materials.append((offset,width,height,int(fmt=='ia8'),int('CLAMP' in wrap[0]),int('CLAMP' in wrap[1])))
+    textures[key]=idx
+    return idx
+
+repeat=('G_TX_WRAP','G_TX_WRAP')
+ground=[texture(ROOT/'ast_bolse',f'aBoGroundTex{i}',32,32,repeat,None) for i in (1,2)]
+arcmap=[]
+for name, body in sorted(lists.items()):
+    group=groups[name]
+    image, palette=None,None
+    w=h=0
+    wrap=repeat
+    slots={}
+    batches=defaultdict(list)
+    for cmd,args in re.findall(r'gs(\w+)\(([^\n]*)\)',body):
+        fields=[s.strip() for s in args.split(',')]
+        if cmd=='DPLoadTextureBlock':
+            image=fields[0]
+            w,h=map(int,fields[3:5])
+            wrap=tuple(fields[6:8])
+        elif cmd=='DPSetTextureImage':
+            image=fields[-1]
+        elif cmd=='DPLoadTLUT_pal256':
+            palette=fields[0]
+        elif cmd=='DPSetTileSize':
+            w,h=(1+int(v,0)//4 for v in fields[-2:])
+        elif cmd=='DPSetTile' and fields[4]=='G_TX_RENDERTILE':
+            wrap=(fields[9], fields[6])
+        elif cmd=='SPVertex':
+            target,count,slot=fields
+            sym,off=re.fullmatch(r'&?(\w+)(?:\[(\d+)\])?',target).groups()
+            for i in range(int(count)):
+                idx=int(off or 0)+i
+                v=arrays[sym][idx]
+                if len(v)!=10: raise ValueError((sym,idx,v))
+                slots[int(slot)+i]=(v,idx)
+        elif cmd in ('SP1Triangle','SP2Triangles'):
+            mat=texture(group,image,w,h,wrap,palette) if image else -1
+            batches[mat].extend(slots[int(v)] for i,v in enumerate(fields) if i%4!=3)
+        elif cmd not in {'DPSetTile','DPTileSync','DPLoadSync','DPPipeSync','DPLoadBlock','SPTexture','DPSetTextureLUT',
+                         'SPEndDisplayList','SPClearGeometryMode','SPSetGeometryMode'}:
+            raise ValueError((name,cmd))
+    if name=='aBoGroundTileDL':
+        # Partition the four thousand unit tile before GE clipping
+        batches.clear()
+        n=8
+        def tile(i,j):
+            return ((400-800*i/n,0,-400+800*j/n,0,3058*(1-i/n),-2034+3057*j/n,0,127,0,255),0)
+        for j in range(n):
+            for i in range(n):
+                a,b,c,d=tile(i,j),tile(i+1,j),tile(i+1,j+1),tile(i,j+1)
+                batches[-1].extend((b,c,d,b,d,a))
+    first=len(spans)
+    for mat,stream in batches.items():
+        def vertex(v):
+            x,y,z,_,u,t,nx,ny,nz,_=v
+            return struct.pack('<ffBBBx3f',u/32,t/32,nx&255,ny&255,nz&255,x,y,z)
+        verts={}
+        indices=[]
+        for v,idx in stream:
+            key=(vertex(v),idx if name=='aBoBaseElectricArcDL' else None)
+            if key not in verts:
+                verts[key]=len(verts)
+                if name=='aBoBaseElectricArcDL': arcmap.append(idx)
+            indices.append(verts[key])
+        vo=store(b''.join(data for data,_ in verts))
+        io=store(struct.pack(f'<{len(indices)}H',*indices))
+        spans.append((vo,io,mat,len(indices),len(verts)))
+    models.append((name,first,len(spans)-first))
+
+def rows(data):
+    return ',\n'.join('    {'+', '.join(map(str,row))+'}' for row in data)
+header.extend([f'extern Gfx {name}[];' for name,_,_ in models])
+header.append('enum { '+', '.join('MODEL_'+n for n,_,_ in models)+', MODEL_COUNT };')
+header.append('static const WorldTexture sTextures[] = {\n'+rows(materials)+'\n};')
+header.append('static const WorldSpan sSpans[] = {\n'+rows(spans)+'\n};')
+header.append('static const WorldModel sModels[] = {\n'+rows(models)+'\n};')
+header.append('static const u8 sArcMap[] = {'+', '.join(map(str,arcmap))+'};')
+header.append('static const unsigned sGroundMaterials[] = {'+', '.join(map(str,ground))+'};')
+(OUT/'geometry.inc.c').write_text('\n'.join(header)+'\n')
+(OUT/'geometry.bin').write_bytes(blob)
+print(f'{len(models)} models, {len(spans)} spans, {len(materials)} textures, {len(blob)} bytes, '
+      f'{sum(t[1]*t[2]*2 for t in materials)} texture bytes')
