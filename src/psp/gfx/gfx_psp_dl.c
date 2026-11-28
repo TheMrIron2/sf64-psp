@@ -25,6 +25,9 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#if PSP_GFX_BACKEND_GU
+#include <stdlib.h>
+#endif
 #if PROFILE_HW_COUNTERS
 #include <pspthreadman.h>
 #endif
@@ -5030,6 +5033,80 @@ static void psp_gfx_dl_emit_tri(PspGfxDlContext* ctx, u8 a, u8 b, u8 c) {
     PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_BATCH_CONSTRUCTION);
 }
 
+#if PSP_GFX_BACKEND_GU
+enum {
+    PSP_RADIO_GLYPH_GROUPS = 24,
+    PSP_RADIO_GLYPH_COLUMNS = 14,
+    PSP_RADIO_ATLAS_WIDTH = 256,
+    PSP_RADIO_ATLAS_HEIGHT = 128,
+};
+
+extern u16 gTextCharPalettes[];
+extern u8 gTextCharTextures[][104];
+static u8* sRadioGlyphPixels;
+static PspGfxTextureResult sRadioGlyphTexture;
+static int sRadioGlyphLookupAttempted;
+
+static void psp_gfx_dl_build_radio_atlas(u8* pixels) {
+    unsigned glyph, x, y;
+    for (glyph = 0; glyph < 4 * PSP_RADIO_GLYPH_GROUPS; glyph++) {
+        const u8* source = gTextCharTextures[glyph / 4];
+        unsigned x0 = glyph % PSP_RADIO_GLYPH_COLUMNS * 18;
+        unsigned y0 = glyph / PSP_RADIO_GLYPH_COLUMNS * 15;
+        unsigned bit = glyph % 4;
+
+        // Replicate the source edges for bilinear sampling
+        for (y = 0; y < 15; y++) {
+            unsigned ty = y > 13 ? 12 : (y ? y - 1 : 0);
+            u8* row = pixels + ((y0 + y) * PSP_RADIO_ATLAS_WIDTH + x0) / 2;
+            for (x = 0; x < 18; x++) {
+                unsigned tx = x > 16 ? 15 : (x ? x - 1 : 0);
+                u8 packed = source[ty * 8 + tx / 2];
+                unsigned index = (tx & 1) ? packed & 15 : packed >> 4;
+                row[x / 2] |= ((index >> bit) & 1) << ((x & 1) ? 0 : 4);
+            }
+        }
+    }
+}
+
+static int psp_gfx_dl_radio_glyph(PspGfxDlContext* ctx, float* s, float* t) {
+    uintptr_t offset = (uintptr_t) ctx->textureImage - (uintptr_t) gTextCharTextures;
+    unsigned glyph;
+    if (ctx->texturePalette != gTextCharPalettes || ctx->texturePaletteIndex >= 4 ||
+        ctx->textureTileUls || ctx->textureTileUlt || ctx->textureMaskS || ctx->textureMaskT ||
+        offset >= PSP_RADIO_GLYPH_GROUPS * sizeof(gTextCharTextures[0]) ||
+        offset % sizeof(gTextCharTextures[0]) != 0) {
+        return 0;
+    }
+
+    if (!sRadioGlyphLookupAttempted) {
+        PspGfxTextureRequest request = {
+            .palette = gTextCharPalettes, .format = PSP_GFX_TEXTURE_CI4,
+            .width = PSP_RADIO_ATLAS_WIDTH, .height = PSP_RADIO_ATLAS_HEIGHT,
+        };
+        sRadioGlyphLookupAttempted = 1;
+        sRadioGlyphTexture = (PspGfxTextureResult) { 0 };
+        if (sRadioGlyphPixels == NULL) {
+            sRadioGlyphPixels = calloc(1, PSP_RADIO_ATLAS_WIDTH * PSP_RADIO_ATLAS_HEIGHT / 2);
+            if (sRadioGlyphPixels == NULL) return 0;
+            psp_gfx_dl_build_radio_atlas(sRadioGlyphPixels);
+        }
+        // GU CI4 decoding is identical for both premultiplication modes
+        request.pixels = sRadioGlyphPixels;
+        if (!PspGfxBackend_FindTexture(&request, &sRadioGlyphTexture)) {
+            psp_gfx_dl_flush_texture_change(ctx, PSP_PROFILE_TEXTURE_FLUSH_CACHE_MISS_UPLOAD);
+            PspGfxBackend_CreateTexture(&request, &sRadioGlyphTexture);
+        }
+    }
+    if (!PspGfxTextureHandle_IsValid(sRadioGlyphTexture.handle)) return 0;
+
+    glyph = offset / sizeof(gTextCharTextures[0]) * 4 + ctx->texturePaletteIndex;
+    *s += glyph % PSP_RADIO_GLYPH_COLUMNS * 18 + 1;
+    *t += glyph / PSP_RADIO_GLYPH_COLUMNS * 15 + 1;
+    return 1;
+}
+#endif
+
 static void psp_gfx_dl_emit_rect_vertex(PspGfxDlContext* ctx,
                                         float x,
                                         float y,
@@ -5054,10 +5131,8 @@ static void psp_gfx_dl_emit_rect_vertex(PspGfxDlContext* ctx,
 #endif
     ctx->batchCount++;
     psp_gfx_dl_mark_batch_component(ctx);
-    dst->u = psp_gfx_dl_normalize_texel_coord(u, ctx->textureUploadWidth, ctx->textureUploadX,
-                                             ctx->textureTileUls);
-    dst->v = psp_gfx_dl_normalize_texel_coord(v, ctx->textureUploadHeight, ctx->textureUploadY,
-                                             ctx->textureTileUlt);
+    dst->u = u;
+    dst->v = v;
 
     r = ctx->primitiveR;
     g = ctx->primitiveG;
@@ -5123,6 +5198,9 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
     float t1;
     int sprites;
     int pointFilter;
+    int radioAtlas = 0;
+    PspGfxTextureHandle texture;
+    PspGfxTextureWrap wrapS, wrapT;
 
     if (ctx->uiLayout != PSP_GFX_DL_UI_LAYOUT_AUTO) {
         if ((x0Raw & 0x800) != 0) x0Raw -= 0x1000;
@@ -5136,12 +5214,23 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
     sprites = !flip && (ctx->textureFormat == G_IM_FMT_CI) && (ctx->textureSize == G_IM_SIZ_4b) &&
               (ctx->textureWidth == 16) && (ctx->textureHeight == 13);
 
-    if (!PspGfxTextureHandle_IsValid(ctx->texture)) {
+    if ((psp_gfx_dl_opcode(half1) != PSP_GFX_OP_F3D_RDPHALF_1) ||
+        (psp_gfx_dl_opcode(half2) != PSP_GFX_OP_F3D_RDPHALF_2)) {
+        ctx->stats.textureRectangleRejected++;
+        return;
+    }
+#if PSP_GFX_BACKEND_GU
+    if (sprites && PspGfxBackend_IsGu() &&
+        s0 == 2.0f && t0 == 0.0f && x1 - x0 == 13.0f && y1 - y0 == 13.0f &&
+        dsdx == 1.0f && dtdy == 1.0f) {
+        radioAtlas = psp_gfx_dl_radio_glyph(ctx, &s0, &t0);
+    }
+#endif
+    if (!radioAtlas && !PspGfxTextureHandle_IsValid(ctx->texture)) {
         psp_gfx_dl_prepare_texture(ctx, psp_gfx_dl_premultiplied_blend_enabled(ctx));
     }
-    if ((psp_gfx_dl_opcode(half1) != PSP_GFX_OP_F3D_RDPHALF_1) ||
-        (psp_gfx_dl_opcode(half2) != PSP_GFX_OP_F3D_RDPHALF_2) || !PspGfxTextureHandle_IsValid(ctx->texture) ||
-        (ctx->textureUploadWidth == 0) || (ctx->textureUploadHeight == 0)) {
+    if (!radioAtlas && (!PspGfxTextureHandle_IsValid(ctx->texture) ||
+                       ctx->textureUploadWidth == 0 || ctx->textureUploadHeight == 0)) {
         ctx->stats.textureRectangleRejected++;
         return;
     }
@@ -5167,20 +5256,33 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
         psp_gfx_dl_set_batch_fog(ctx, 0, NULL);
         psp_gfx_dl_set_batch_transform(ctx, 1, 1, 0, NULL);
     }
+#if PSP_GFX_BACKEND_GU
+    if (radioAtlas) {
+        texture = sRadioGlyphTexture.handle;
+        wrapS = wrapT = PSP_GFX_WRAP_CLAMP;
+        s0 *= 1.0f / PSP_RADIO_ATLAS_WIDTH;
+        s1 *= 1.0f / PSP_RADIO_ATLAS_WIDTH;
+        t0 *= 1.0f / PSP_RADIO_ATLAS_HEIGHT;
+        t1 *= 1.0f / PSP_RADIO_ATLAS_HEIGHT;
+    } else
+#endif
+    {
+        texture = ctx->texture;
+        wrapS = PSP_GFX_DL_ENCODED_MIRROR(ctx, ctx->textureCms, ctx->textureMaskS) ? PSP_GFX_WRAP_REPEAT :
+            psp_gfx_dl_texture_draw_wrap(ctx->textureCms, ctx->textureMaskS,
+                s0 < 0.0f || s1 < 0.0f || s0 > ctx->textureUploadWidth || s1 > ctx->textureUploadWidth);
+        wrapT = PSP_GFX_DL_ENCODED_MIRROR(ctx, ctx->textureCmt, ctx->textureMaskT) ? PSP_GFX_WRAP_REPEAT :
+            psp_gfx_dl_texture_draw_wrap(ctx->textureCmt, ctx->textureMaskT,
+                t0 < 0.0f || t1 < 0.0f || t0 > ctx->textureUploadHeight || t1 > ctx->textureUploadHeight);
+        s0 = psp_gfx_dl_normalize_texel_coord(s0, ctx->textureUploadWidth, ctx->textureUploadX, ctx->textureTileUls);
+        s1 = psp_gfx_dl_normalize_texel_coord(s1, ctx->textureUploadWidth, ctx->textureUploadX, ctx->textureTileUls);
+        t0 = psp_gfx_dl_normalize_texel_coord(t0, ctx->textureUploadHeight, ctx->textureUploadY, ctx->textureTileUlt);
+        t1 = psp_gfx_dl_normalize_texel_coord(t1, ctx->textureUploadHeight, ctx->textureUploadY, ctx->textureTileUlt);
+    }
     psp_gfx_dl_set_batch_texture(
-        ctx, ctx->texture, PSP_GFX_TEX_MODULATE,
+        ctx, texture, PSP_GFX_TEX_MODULATE,
         0, ctx->combineMode, psp_gfx_dl_primitive_color(ctx), psp_gfx_dl_environment_color(ctx),
-        PSP_GFX_DL_ENCODED_MIRROR(ctx, ctx->textureCms, ctx->textureMaskS) ? PSP_GFX_WRAP_REPEAT :
-        psp_gfx_dl_texture_draw_wrap(
-            ctx->textureCms, ctx->textureMaskS,
-            (s0 < 0.0f) || (s1 < 0.0f) || (s0 > (float) ctx->textureUploadWidth) ||
-                (s1 > (float) ctx->textureUploadWidth)),
-        PSP_GFX_DL_ENCODED_MIRROR(ctx, ctx->textureCmt, ctx->textureMaskT) ? PSP_GFX_WRAP_REPEAT :
-        psp_gfx_dl_texture_draw_wrap(
-            ctx->textureCmt, ctx->textureMaskT,
-            (t0 < 0.0f) || (t1 < 0.0f) || (t0 > (float) ctx->textureUploadHeight) ||
-                (t1 > (float) ctx->textureUploadHeight)),
-        psp_gfx_dl_alpha_test_enabled(ctx), psp_gfx_dl_blend_enabled(ctx),
+        wrapS, wrapT, psp_gfx_dl_alpha_test_enabled(ctx), psp_gfx_dl_blend_enabled(ctx),
         psp_gfx_dl_premultiplied_blend_enabled(ctx), pointFilter);
     if (!sprites) {
         psp_gfx_dl_set_batch_depth(ctx, 0, 0, 0);
@@ -7153,6 +7255,7 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
 #endif
     PspGfxColor_Init();
 #if PSP_GFX_BACKEND_GU
+    sRadioGlyphLookupAttempted = 0;
     if (PspGfxBackend_IsGu()) PspGfxRetainedSource_Prepare();
 #endif
     psp_gfx_dl_reset_context(ctx);

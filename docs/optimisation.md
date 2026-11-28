@@ -2161,3 +2161,614 @@ include the normal timing and exact-sample visual runs. On hardware,
 check the force field and electric arcs while approaching the center
 and through the turn to the edge in both quality modes.
 [Unified EBOOT](../build/psp/unified/EBOOT.PBP)
+
+## Bolse structural ceiling for render-only reuse
+
+The pilot tests whether a presentation can reuse renderer work from
+the preceding submission of its simulation task. The existing AOT leaves
+already remove interpreter dispatch for qualified immutable list bodies.
+Retained meshes also compile material spans and indexed geometry.
+Fallback still handles viewport bounds and outgoing N64 vertex slots,
+and the retained backend still requires per-instance state and current
+texture ownership. The GU replay cache is used for the HUD. It copies
+packet vertices and state, checks texture generations and rejects indexed
+retained-mesh capture. These mechanisms still resolve view-space vertices
+for each interpolation sample.
+
+The seeded centre and edge windows were tested at 60 Hz with Fast GU
+and normal Async audio on the PSP Go. The scheduler tags each submission
+from a newly built task or the reusable task. Mode C renders normally.
+The omission arm skips the complete display-list frontend only on
+render-only submissions. It preserves task, scheduler and audio handling
+and can swap a buffer with no scene prepared for that presentation.
+Its rate therefore measures synthetic swaps.
+
+The centre control delivered 37.26 FPS and spent 21.16 ms in the frontend.
+It issued 138 new-task and 35 render-only presentations. A repeat averaged
+19.37 ms in the frontend, representing 3.92 ms per presentation at the
+control mix. The original new-task rows averaged 21.62 ms. In the omission
+arm the new-task frontend still averaged 21.33 ms. The arm finished 139
+ordinary and 122 synthetic swaps at 56.28 swaps/s. Its p95/p99 were
+34.83/37.84 ms, compared with 33.52/39.50 ms for the control.
+The slower intervals occur on the new-task path. A high swap rate can
+coexist with those intervals because synthetic repeats finish in pairs
+with the slower presentations.
+
+The matrix audit matches CPU vertex loads against the preceding
+new-task traversal by call ordinal, source address, slot and count.
+It then compares the resolved modelview and projection byte-for-byte.
+At the Bolse centre, 42,721 of 44,126 render-only loaded vertices had
+matching calls (96.8%). Only 2,391 also passed both matrix comparisons
+(5.4%). The edge figure was 3,895 of 31,697 (12.3%). Matching the
+matrix pair is an eligibility check for exact reuse of transformed
+vertices. Lighting, vertex contents and texture generation would still
+need validation. Native indexed draws are outside this CPU-load audit.
+
+New-task presentations frequently used the halfway sample, while all
+observed Bolse render-only presentations used the current sample. The
+repeat shares command structure, but a cache of resolved view-space
+geometry would miss most of those loads. Predecoding the repeated
+command stream would still leave per-sample transforms, clipping and
+draw preparation. In the centre, a repeat-only cache would have to
+recover over three quarters of all repeat frontend time to save 3 ms
+per presentation at the control mix. Even total omission moved the
+p99 by 1.66 ms. These results close the repeat-only replay pilot for
+Bolse. A throughput improvement of the requested size needs to reduce
+work on new-task presentations as well.
+
+At the Bolse edge the control sustained 59.80 FPS. Omission reached
+59.65 swaps/s and shifted the p99 from 24.65 to 31.06 ms. In Aquas,
+the 1100-row omission buffer ended at tick 393, so the timing
+comparison uses ticks 25–393 for both arms. The control delivered 42.08
+FPS at p95/p99 of 31.19/32.64 ms. Omitting 731 repeats reached 59.60
+synthetic and ordinary swaps/s combined, with p95/p99 of 46.36/47.26 ms.
+New-task frontend remained 20.47/20.33 ms. In the common window 5,253
+of 701,749 repeat loaded vertices passed the audit's matrix and call
+checks (0.7%). Async ME audio stayed active and the captures had zero
+output errors.
+
+The rendered control and matrix-audit framebuffers match below the
+FPS overlay at tick 250 in both scenes. The audit adds matrix copying
+and comparison, so control timing comes from the arm with that work
+disabled. The unified production package rebuilt with `make -j12 psp`
+and matched the SHA-256 of the accepted clipping release previously
+booted on hardware in GU and PSPGL.
+
+[Raw captures and diagnostic fixture](../build/experiments/bolse-structural/structural-captures.tar.gz)
+include the exact scheduler flags, interpolation counts, framebuffers
+and hardware logs. [Reproduction commands](../build/experiments/bolse-structural/commands.txt)
+describe all three modes.
+[Bolse comparison](../build/experiments/bolse-structural/captures/bolse-fast-control-and-audit.png)
+and [Aquas comparison](../build/experiments/bolse-structural/captures/aquas-fast-control-and-audit.png)
+show the two rendered arms side by side.
+
+## Bolse central structure and enemy isolation
+
+The Fast GU fixture runs at 60 Hz with normal Async audio on PSP Go.
+It compares centre-facing simulation ticks 105–243 and edge ticks
+405–480. The runtime comparison arms live in the same diagnostic PRX.
+An unpartitioned rendering control retains the ordinary batching
+boundaries and measures the overhead of the isolation fixture.
+
+The game issues its usual draw requests. The renderer opens a scope
+around the base body, each electric arc list, the shield list or an
+enemy model. Both timing arms drain open batches at identical scope
+boundaries. An omission keeps Fast3D and AOT traversal, texture work,
+material resolution, CPU vertex loads and the retained final-slot
+policy. It skips generic triangle clipping and vertex emission after
+effective state resolution. For retained meshes it suppresses the
+final draw after material and stream preparation. The resulting
+timing differences price the output portion of each object. The
+complete timed control scope estimates the larger amount available
+if a future path can also replace its setup and vertex work.
+The enemy arm covers all-range enemy fighters, shield reactors and
+laser cannons. Their shadow draws remain present.
+
+### Centre-facing PSP timings
+
+| Diagnostic arm | Delivered FPS | p95 ms | p99 ms | Mean frontend ms | Frontend saved per matched tick |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Normal | 36.60 | 35.02 | 40.25 | 21.45 | — |
+| Base omitted | 37.69 | 33.59 | 37.78 | 20.80 | 0.70 ms |
+| Force field omitted | 37.33 | 33.81 | 43.23 | 21.00 | 0.45 ms |
+| Electric arcs omitted | 38.08 | 34.02 | 39.06 | 20.60 | 0.78 ms |
+| Base, arcs and field omitted | 40.82 | 30.92 | 33.85 | 19.13 | 2.42 ms |
+
+With all three omitted, the camera and shield-state tags match at all
+138 shared ticks. Unselected draws were 86.0 in both arms and unselected
+texture preparations were 135.7 and 135.6 per presentation. Unselected
+loaded vertices were 888.8 and 888.6. These matched counters limit the
+impact of downstream batching and texture differences in the comparison.
+The force-field-only p99 worsened despite a lower mean frontend time.
+Each of the central omissions sustained about 59.8 FPS at the edge.
+
+The normal centre capture measures the body at 1.67 ms, the arcs at
+1.80 ms and the shield at 1.11 ms for 4.57 ms total. The body entered
+retained rendering on 49.4% of visits. The shield has retained coverage
+and recorded no admission in this window. Its scrolling texture and
+material processing remain live. Each arc uses the same 32 authored
+single-triangle commands with a changing vertex source. Six arcs load
+252 vertices in every frame, including the edge where their triangles
+produce zero draws. The edge arc scopes take 0.44 ms combined. Eliminating
+only arc processing at the edge therefore has a small ceiling.
+
+### Enemy actors and the remaining workload
+
+Suppressing the selected enemies yielded 38.08 FPS and p95/p99 of
+34.06/37.20 ms in the centre. Mean frontend time was 20.54 ms, a
+0.95 ms saving with equal weight per common tick. It held 59.82 FPS
+at the edge. The full timed enemy scopes totalled 2.36 ms in the
+centre control. The fighter, reactor and cannon class totals were
+1.03, 0.50 and 0.83 ms. The normal scopes visited six fighter slots,
+six reactors and twelve cannons per presentation, including off-screen
+actors. The selected fighter model `aBoFighterDL` was called about
+2.82 times per presentation and entered retained drawing about
+2.12 times. This is a smaller concentration of repeated work than
+the thirty-instance Venom stress capture.
+
+The original fighter commit `22d973d0` reports about 0.5 ms less
+GFX time in a heavy Venom 1 scene. The later paused thirty-fighter
+retained trial measured 20.0 ms for the already compiled control
+and 18.6 ms for the retained arm. The prior ordinary Bolse fighter
+AOT A/B/B/A showed a mean presentation interval of 19.638 versus
+19.572 ms and a small GFX regression.
+[Historical fighter notes](codex/asset_aot.md#venom-result-and-paired-control)
+
+The centre control spent 14.52 ms of its 21.45 ms frontend outside
+the six target scopes. The unselected work included about 865 CPU
+loaded vertices, 50 clipping-path triangles, 85 draw submissions
+and 134 texture preparation attempts per presentation. The equivalent
+edge figures were 171, 17, 53 and 76. The remaining workload includes
+scene geometry and its material and texture processing across many
+lists. A related optimisation would need a wider recoverable workload
+than any one of the central objects or enemy classes measured here.
+
+A separate 166-presentation leaf audit counted models that issued vertex
+or triangle work, with zero attribution-table overflow.
+
+| Enemy class | Models issued per presentation | CPU vertices per presentation in timing control | Triangles reaching emission or retained draw |
+| --- | ---: | ---: | ---: |
+| Fighter | 2.83 | 52 | 48 |
+| Shield reactor | 0.69 | 76 | 18 |
+| Laser cannon | 2.19 | 105 | 18 |
+
+`aBoFighterDL` accounted for 0.67 ms per audited presentation and
+352 of its 470 calls drew retained geometry. All 118 rejections were
+bounds failures. Its accompanying `aOrbDL` used conventional AOT
+for all 470 calls and took 0.16 ms. The cannon's two generic leaf lists,
+`ast_bolse_seg6_gfx_B580` and `ast_bolse_seg6_gfx_7C50`, together
+took 0.62 ms per presentation. The three reactor lists
+`ast_bolse_seg6_gfx_5450`, `ast_bolse_seg6_gfx_A5C0` and
+`ast_bolse_seg6_gfx_8200` took 0.39 ms combined. The leaf audit
+reports inclusive time and runs separately from the omission A/B.
+
+The unpartitioned control ran at 36.48 FPS, with 21.60 ms frontend
+and 39.76 ms p99 in the centre. This puts the comparison's batching
+perturbation near 0.15 ms in frontend time. The scope sizes and actual
+omissions leave insufficient evidence for a several-millisecond
+production change to a single central object or enemy class. This
+pass keeps the accepted renderer. The unified EBOOT built with
+`make -j12 psp` has the same SHA-256 as the clipping release
+previously booted in GU and PSPGL.
+
+[Raw captures and fixture](../build/experiments/bolse-isolation/isolation-captures.tar.gz)
+include the centre and edge intervals, object counters and attributed
+display lists. [Commands](../build/experiments/bolse-isolation/commands.txt)
+reproduce the captures. The tick-185 comparisons show normal rendering
+on the left and the diagnostic omission on the right.
+[Central geometry](../build/experiments/bolse-isolation/captures/bolse-centre-comparison.png)
+and [enemy models](../build/experiments/bolse-isolation/captures/bolse-enemy-comparison.png).
+
+## Bolse remaining frontend accounting
+
+The Fast GU, 60 Hz, Async PSP Go fixture marks the original command-source
+boundaries, actor shadows, and the six existing object scopes. During
+recursion a child category pauses its parent timer and restores it on
+return. Thus the clock assigns each interval to one scope. The ordinary
+batching arm charges any delayed flush to its execution site. A separate
+arm drains at category boundaries and measures how much that changes
+the attribution. Centre and edge refer to simulation ticks 105–243 and
+405–480. Player and teammate ships includes the player-detail pass.
+
+| Frontend category, ordinary batching | Centre ms | Edge ms | Increase ms |
+| --- | ---: | ---: | ---: |
+| Player and teammate ships | 6.267 | 2.957 | 3.310 |
+| Other scenery, boss geometry and items | 1.912 | 0.174 | 1.738 |
+| Central base | 1.396 | 0.000 | 1.396 |
+| Force field | 1.032 | 0.000 | 1.032 |
+| Enemy fighters | 1.030 | 0.007 | 1.023 |
+| Electric arcs | 1.407 | 0.443 | 0.964 |
+| Background, starfield and HUD | 3.948 | 3.141 | 0.806 |
+| Laser cannons | 0.722 | 0.010 | 0.712 |
+| All-range scenery | 0.744 | 0.071 | 0.673 |
+| Shield reactors | 0.475 | 0.005 | 0.469 |
+| Dynamic ground | 1.435 | 0.973 | 0.463 |
+| Effects and projectiles | 0.273 | 0.037 | 0.237 |
+| Actor and boss shadows | 0.196 | 0.000 | 0.196 |
+| Frontend spans outside tagged categories | 0.271 | 0.275 | −0.003 |
+| Unattributed timing remainder | 0.199 | 0.166 | 0.033 |
+| **Total** | **21.308** | **8.258** | **13.050** |
+
+Ships and background/HUD had the largest absolute centre costs.
+Ships and other scenery/boss geometry led the increase among the
+previously unselected categories. The ships category accounted for
+372 additional CPU vertices and 30 additional vertex-load commands.
+Other scenery/boss geometry accounted for another 190 CPU vertices
+and 18 loads. Together those two categories explain about four fifths
+of the original increase in unselected CPU-loaded vertices. The
+separate drain arm adds 0.27 ms of frontend time in the centre and
+still ranks ships first among unselected categories by both absolute
+time and increase. Its ship difference is 2.57 ms. The ordinary versus
+drained difference illustrates where delayed flush work crosses source
+boundaries.
+
+### Ship leaves and the complete rendering ceiling
+
+The separate leaf audit assigns 1.47 ms per centre presentation to
+`aAwBodyDL` alone. It accounts for 39,710 of 72,650 CPU-loaded ship
+vertices across 166 presentations. The right and left wings and the
+second laser gun each take about 0.37–0.39 ms. `aAwBodyDL` admitted 70
+retained draws out of 279 calls, with 199 bounds and ten state
+rejections. Every remaining body call used conventional AOT.
+`aSpaceArwingAllRangeDL` used retained rendering on all 190 calls.
+The repeated setup list `gRcpSetupDLs[29]` took 0.70 ms inclusive.
+It ran about 48 times per presentation in this category.
+
+Of the ship CPU inputs, 40,716 vertices (56.0%) belonged to entire
+load generations with zero surviving generic-triangle references.
+The time measured inside those loads totalled 0.44 ms per presentation.
+This includes restored outgoing slots that had no later triangle
+reference in the fixture. Some loads belong to partially visible
+leaves. The count gives an upper bound on unnecessary transforms
+before a conservative early-rejection proof or slot-liveness proof.
+
+The next-largest increase among the other categories came from the
+Bolse core skeleton. Its two repeated panel lists at `9DB0` and
+`9F20` ran eight times each per centre presentation and took 0.68 and
+0.34 ms respectively. The core body list at `9FC0` took 0.28 ms. All
+three use generic traversal in this capture. They account for the
+190 CPU vertices in that category. Whole loads with no surviving
+triangle references accounted for 0.13 ms of CPU vertex time.
+
+The matched omission selects eleven qualified Arwing mesh leaves
+within the ship category. Both arms and the control drain around
+these leaves. The output arm keeps traversal, material preparation
+and vertex loads. The broader arm bypasses the leaf traversal and
+uses its compiled material program to restore the outgoing texture
+state. It restores the original final vertex slots when the
+existing continuation proof cannot discard them. Derived state
+is resolved on demand for the next draw. It retains the caller's
+lights, matrix commands, gameplay and interpolation.
+
+| Centre facing, Fast GU with Async | FPS | p95 / p99 ms | Mean frontend ms | Saved per matched tick |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary selected-leaf control | 37.06 | 34.99 / 40.39 | 21.17 | — |
+| Arwing output suppressed | 39.59 | 33.00 / 37.11 | 19.69 | 1.50 ms |
+| Arwing leaf traversal bypassed with outgoing state restored | 44.18 | 30.01 / 33.29 | 17.59 | 3.60 ms |
+
+All selected visits qualified for the state replay. In the centre,
+the selected cohort went from about 420 CPU-loaded vertices and
+43 texture preparations to 95 CPU-loaded vertices and zero
+preparations. The remaining loads restore live final slots.
+On the 138 shared centre ticks, unselected draws averaged
+79.85 versus 79.84, texture attempts 124.71 versus 124.73 and
+loaded vertices 1399.93 versus 1397.95. These counters are an
+end-to-end check on workload preservation across the diagnostic
+arms. The edge counters for unselected work match exactly,
+while the edge remained near 60 FPS.
+
+The separate visibility capture finds 568 ship leaf invocations whose
+valid loaded vertices all share a clip-plane reject and whose triangles
+never reach the emission path. Together those invocations took about
+0.34 ms per presentation, before the cost of a new admission test and
+outgoing-state preservation. This is an optimistic bound for early
+whole-leaf rejection in the measured view. The body uses 15 texture
+block commands over 13 distinct textures. Its visible spans do need
+material changes. Repeated setup and texture cache lookups still have
+a cost, and the diagnostic ceiling removes them along with visible
+geometry. The 3.60 ms result gives a ceiling for a broader design
+that must draw those surfaces by another route.
+
+### Arwing GE admission control
+
+The Arwing-specific test used the existing Fast GE guard band only on
+the selected mesh leaves. The body bounds count provided a reason to
+test this workload. The control and trial used one binary. Both kept
+the original near-plane and depth checks, material eligibility and
+outgoing-slot rules.
+
+Retained admissions rose from 11.83 to 14.81 per centre presentation
+and the cohort shrank from 4.14 to 3.68 ms. CPU-loaded vertices fell
+from 422 to 175. Draws rose from 37.4 to 49.0 and texture preparations
+from 43.5 to 49.4. The whole frontend rose from 21.58 to 21.99 ms,
+delivery fell from 36.43 to 35.83 FPS and p99 rose from 40.05 to
+43.67 ms. Edge delivery remained 59.8 FPS. The matched tick-185
+capture differs on 222 pixels below the FPS overlay. The entire
+frontend and presentation data close this targeted candidate. The
+production EBOOT built with `make -j12 psp` has the accepted clipping
+release SHA-256.
+
+The central cost is spread across expensive Arwing geometry, the
+Bolse core, background/HUD and the previously measured centre
+objects. The ceiling shows what a substantially different ship
+draw would need to recover. Whole-leaf early rejection and the
+existing, more permissive GE admission cover only a small share
+of it in this fixture.
+
+[Raw captures and fixture](../build/experiments/bolse-accounting/accounting-captures.tar.gz)
+include all category distributions, per-asset attribution and
+the diagnostic visual pairs.
+[Commands](../build/experiments/bolse-accounting/commands.txt)
+and [visual bypass comparison](../build/experiments/bolse-accounting/captures/arwing-cohort-comparison.png).
+
+## Bolse Arwing and screen-space material batching
+
+The bounded comparison reused the deterministic Bolse centre (simulation
+ticks 105–243) and edge (405–480) fixture. Corneria was the independent
+Arwing and radio workload. All performance captures ran on PSP Go with
+Fast GU, 60 Hz presentation, 30 Hz simulation and normal Async audio.
+The capture rows contain the actual audio mode, ME audio status, frontend,
+GE submit/wait timing and presentation intervals. Variants were selected
+within each comparison binary. FPS and percentiles weight delivered
+presentations. Reported matched frontend savings weight each common
+simulation tick once.
+
+### Arwing body material and storage audit
+
+`aAwBodyDL` is one immutable body leaf. It issues 15 texture blocks over 13
+distinct, opaque RGBA16 textures. Eleven textures are 32×32 and two are
+64×32. Five distinct textures repeat, two mirror and repeat, and six
+clamp in both axes. The asset uses signed S10.5 coordinates. One repeat
+span reaches 103 texels on a 32-texel axis. Clamp spans also carry large
+out-of-range coordinates, including nearly −260 on one axis. Clamping
+only the vertex coordinates would change the interpolated texture
+mapping inside the triangles.
+
+The pilot packs the sampled coordinate region of each original span
+into a single 512×512 texture. It copies wrapped, mirrored or clamped
+source texels into those regions and reserves two additional texels
+around the bounds. The host audit checks 134,275 four-texel sample
+neighbourhoods. The renderer keeps the original filter selection and
+triangle order. The F3D leaf changes texture state only. The caller's
+combiner, blend, fog, depth and cull state still applies to the draw.
+The pilot qualifies the opaque, normally scaled shade-modulate cases
+and leaves other calls on the ordinary paths.
+
+The GU path reuses the retained packet's object-space vertices and
+indices. It remaps the UVs in persistent 28-byte lit vertices, rebases the
+indices and submits a single mesh span. The existing GE clipping
+admission, modelview, projection and lighting rules apply. The combined
+variant also uses the atlas in the existing AOT emitters for calls that
+still need CPU transformation and clipping. It keeps original final
+slots when the continuation needs them and reapplies the body's
+outgoing texture state. Body selection, wing and damage display lists,
+matrix interpolation, animation and audio stay on their existing paths.
+
+The pilot reserves 512 KiB of RGBA16 source pixels and 8 KiB of persistent
+vertex/index capacity. It adds roughly 3 KiB of remapped AOT vertices.
+One converted GU 5551 cache entry takes another 512 KiB, versus 42 KiB
+for the 13 original textures including the two expanded mirror pairs.
+The existing GU allocator prefers EDRAM and can use RAM on pressure.
+A resident atlas occupies about 42% of the GU allocator's 1,261,568-byte
+EDRAM texture budget. The experiment leaves the original textures
+available for fallback and other users. Its costs are allocations and
+cache occupancy derived from the asset and vertex formats.
+
+| Scene and atlas variant | FPS control → atlas | Frontend control → atlas ms | p95 control → atlas ms | p99 control → atlas ms |
+| --- | ---: | ---: | ---: | ---: |
+| Bolse centre, GE span only | 36.74 → 36.90 | 21.17 → 21.23 | 35.79 → 34.75 | 40.38 → 41.92 |
+| Bolse centre, GE span and AOT | 36.76 → 37.85 | 21.17 → 20.54 | 34.79 → 34.20 | 40.38 → 43.91 |
+| Bolse edge, GE span and AOT | 59.81 → 59.80 | 8.20 → 7.90 | 23.11 → 23.74 | 24.12 → 24.55 |
+| Corneria, GE span and AOT | 59.92 → 59.93 | 9.13 → 9.00 | 20.46 → 20.28 | 21.14 → 21.40 |
+
+At the Bolse centre the GE-only variant reached about 0.42 of 1.68
+body calls per presentation. The combined variant also batched about
+1.20 CPU-clipped calls. Ship draws fell from 55.9 to 43.7 and texture
+preparations from 47.1 to 30.3. CPU vertex loads stayed at about 435
+because the fallback still transforms, lights and clips the original
+triangles. Body time fell from 1.43 to 1.04 ms and the matched whole
+frontend improved by 0.60 ms. The aggregate submission reduction is
+real, with a small delivery gain and a higher centre p99 in this run.
+The GE-only comparison had no centre frontend gain. The placement
+and heap measurements below establish the memory tradeoff separately.
+
+The tick-185 reference/atlas pair in Corneria differs by fourteen
+pixels in the 162×66 player-ship crop. The Bolse pair shows different
+shield visibility and effects phases around the ship, so its
+full-frame difference cannot isolate texture error. These snapshots cover representative body rendering in the fixtures.
+Damage states and close-range transitions are outside that sample.
+
+[Bolse visual pair](../build/experiments/bolse-native-materials/captures/atlas-bolse-comparison.png)
+and [Corneria visual pair](../build/experiments/bolse-native-materials/captures/atlas-corneria-comparison.png).
+
+### Backdrop, starfield and HUD attribution
+
+| Scope | Centre frontend ms | Edge frontend ms | Texture prepares centre / edge | Draws centre / edge |
+| --- | ---: | ---: | ---: | ---: |
+| Backdrop | 0.293 | 0.294 | 2 / 2 | 1 / 1 |
+| Starfield | 0.260 | 0.249 | 0 / 0 | 1 / 1 |
+| HUD and screen overlays | 3.533 | 2.562 | 50 / 35 | 33.8 / 19.9 |
+
+A boundary-drained control gave 0.310, 0.265 and 3.375 ms at the
+centre. A narrower HUD split measured 0.86 ms for radar marks, 0.19 ms
+for the radar window, 0.27 ms for boost and bomb gauges, 0.77 ms for the
+score, shield and lives, and 1.36 ms for the rest. The radar marks
+already merge down to two draws. The starfield already goes directly to
+GU on one draw. The GU replay path copies completed draw packets and
+validates their texture generations for the pause/settings overlay.
+Live radio glyphs still arrive as individual Fast3D texture rectangles.
+
+The radio font packs four one-bit glyphs in each 16×13 CI4 image. The
+palette selects one bit plane. The pilot builds a bordered 256×128 CI4
+atlas from those same glyphs. It uses 16 KiB of packed RAM and 64 KiB
+of resident converted GU 5551 texture per used blend representation.
+Matching original font rectangles use the existing GU sprite batcher
+with one texture lookup per task and premultiplication mode. It keeps
+the original rectangle dimensions, filtering, layout, per-vertex
+colour and tint. The logical N64 image, palette and tile state persist
+for downstream drawing. Portraits, borders, radar and other HUD assets
+take their existing paths.
+
+Radio accounts for 0.82 ms, 15.1 preparations and 14.7 draws in the
+Bolse centre control. On the 90 common ticks where the stock radio
+made at least eight preparations, the atlas cut radio time from
+1.58 to 1.05 ms, preparations from 30.1 to 13.7 and draws from 29.2
+to 12.9. The matched whole frontend saved 0.60 ms on those ticks
+and 0.37 ms across the whole centre window. The tick-185 Bolse
+portrait and text crop matches all 10,422 RGB565 pixels.
+
+| Scene and glyph window | FPS control → atlas | Frontend control → atlas ms | p95 control → atlas ms | p99 control → atlas ms |
+| --- | ---: | ---: | ---: | ---: |
+| Bolse centre | 37.33 → 37.95 | 21.04 → 20.69 | 33.66 → 32.20 | 37.75 → 38.62 |
+| Bolse edge | 59.82 → 59.81 | 8.19 → 8.15 | 23.44 → 23.25 | 24.56 → 24.29 |
+| Bolse radio active | 37.76 → 38.83 | 20.03 → 19.44 | 34.44 → 34.08 | 37.75 → 38.62 |
+| Corneria ticks 45–360 | 59.92 → 59.92 | 9.27 → 9.26 | 20.34 → 20.37 | 21.07 → 21.10 |
+| Corneria radio active | 53.13 → 54.52 | 16.19 → 15.75 | 21.97 → 20.91 | 23.22 → 22.82 |
+
+Corneria's radio-active window uses the same eight-preparation
+criterion on stock and contains 71 common ticks. Radio time fell
+from 1.38 to 0.92 ms, draws from 26.1 to 12.7, and preparations
+from 27.9 to 13.7. The matched frontend saving was 0.46 ms.
+The quiet Corneria comparison had zero atlas glyphs and effectively
+identical throughput. The radio glyph batch transfers between scenes,
+with savings proportional to text activity. The edge and quiet
+controls establish its small impact on overall rendering. Both pilots
+remain diagnostic options.
+
+The first glyph capture writer used a 3,800-byte buffer for a
+4,065-byte CSV header. The saved numeric rows begin at the intended
+byte offset and each has all 279 fields. The packaged captures
+rebuild that header from its literal schema and retain every numeric
+row. The revised diagnostic EBOOT uses a 4,600-byte buffer. A final
+Bolse hardware run saved a complete CSV directly. On PSP Go
+the measured windows have Async audio with the ME mixer active. The
+output-starvation, error and overrun counters stay constant.
+
+[Bolse radio visual pair](../build/experiments/bolse-native-materials/captures/glyph-bolse-comparison.png)
+and [Corneria reference/pilot pair](../build/experiments/bolse-native-materials/captures/glyph-corneria-comparison.png).
+
+[Reproduction commands](../build/experiments/bolse-native-materials/commands.txt),
+[raw captures and fixture](../build/experiments/bolse-native-materials/native-materials-captures.tar.gz)
+and [distribution report](../build/experiments/bolse-native-materials/report.txt).
+The standard combined GU/PSPGL EBOOT was checked with `make -j12 psp`
+and has SHA-256 `4559ef73ff2a50908cbdc84ee0027abec170d16362c572db29e1f2f6d845fb72`.
+
+For PSPLink verification, run the stock and pilot variants from the
+same PRX with Fast GU, Async and 60 Hz. Check the centre and edge
+windows, the radio crop and the host log for a full capture through
+tick 480. The release EBOOT uses the ordinary menu and gameplay path.
+
+### PSP Go heap and atlas placement follow-up
+
+The PSP Survival Guide recommends swizzled textures in main RAM and
+leaving placement to a measured cache policy. The stock GU allocator
+already supports both EDRAM and RAM with the same swizzled texture layout.
+The follow-up uses that path, with a diagnostic selector that sends
+only the Arwing atlas to the existing RAM cache. [PSP Survival Guide texture section](https://github.com/themriron2/psp-survival-guide/blob/main/optimisation.md#textures)
+
+The PSP Go fixture sampled kernel free memory, live newlib allocations
+and cache residency every 30 simulation ticks. After the final
+presentation timing sample, it made a separate largest-allocation
+test. The test finds a successful contiguous malloc in 256 KiB steps,
+writes a byte on each 4 KiB page and frees the block. The kernel
+reported 1,880,064 free bytes outside the SDK heap. The heap itself
+accepted a substantially larger block. Every arm uses the same loaded
+image, including the atlas source pixels, the geometry arrays and the
+capture buffers. The stock rendering arm therefore already pays the
+pilot's static memory cost.
+
+| Placement | Largest touched newlib block | Sampled GU EDRAM texture peak | Atlas cache bytes in EDRAM / RAM |
+| --- | ---: | ---: | ---: |
+| Stock rendering | 28.50 MiB | 442,240 B | 0 / 0 |
+| Default atlas placement | 28.50 MiB | 944,000 B | 524,288 / 0 |
+| Atlas forced to main RAM | 28.00 MiB | 419,712 B | 0 / 524,288 |
+
+Both atlas modes uploaded once and reported zero atlas allocation
+failures. The total EDRAM cache budget was 1,261,568 bytes. The
+default atlas reached about 75% of that budget and finished with
+47 texture releases versus 62 for the stock run. These samples give
+no evidence of EDRAM exhaustion or atlas reuploads. The 28 MiB
+allocation with the atlas already in RAM establishes ample headroom
+on the tested PSP Go in this workload. It is a contiguous lower bound
+measured in the HostFS fixture at the end of the run. PSP-1000
+and other scene-specific peak allocations remain unmeasured.
+
+| Placement, 134 common centre ticks | FPS | Frontend ms | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Stock rendering | 36.21 | 21.67 | 34.51 | 38.91 |
+| Default atlas placement | 37.34 | 20.95 | 33.91 | 42.17 |
+| Atlas forced to main RAM | 36.59 | 21.35 | 34.23 | 42.39 |
+
+Delivery at the edge was 59.85, 59.80 and 59.81 FPS respectively.
+The main-RAM atlas worked and retained some centre savings. Default
+EDRAM placement delivered the larger gain in this comparison, and
+both atlas arms had higher observed centre p99. Memory capacity is
+therefore a poor reason to drop the option on PSP Go. The measured
+benefit applies to eligible body calls and varies with the scene.
+A low-memory opt-out that actually saves RAM needs lazy allocation
+or loading of the atlas source and geometry. The current diagnostic
+selector switches only the draw path of an already-loaded image.
+A production default would also need broader visual and frame-time
+validation.
+
+[Memory samples](../build/experiments/bolse-native-materials/memory-report.txt),
+[placement timing](../build/experiments/bolse-native-materials/placement-report.txt)
+and [EDRAM/RAM visual pair](../build/experiments/bolse-native-materials/captures/memory-bolse-placement-comparison.png).
+
+### Production disposition
+
+GU now batches the original CI4 radio and message glyphs by default in
+Accurate and Fast. The texture rectangle handler qualifies the original
+asset and palette, tile origin, dimensions and unit sampling step. It
+substitutes atlas UVs and an atlas handle at submission and retains the
+logical N64 texture and tile state for subsequent commands. The existing
+sprite path keeps the original colour, layout, filtering, alpha test and
+blend state. CI4 uses the same straight-alpha GU 5551 decode in both
+quality modes. The shared rectangle path continues to handle PSPGL.
+
+The atlas source is allocated lazily on the first matching GU glyph. It
+uses 16 KiB of main RAM for the immutable source and at most one 64 KiB
+converted cache entry. The source lives for the process. The frontend
+reacquires the generation-tagged texture once per task, using the
+ordinary GU cache and retirement policy. An allocation or upload failure
+uses individual glyph textures for that task. RGBA16 invalidation targets
+other assets. The atlas has no user-facing setting.
+
+A host test compiled the production builder and checked all 25,920
+interior and clamped-border texels across 96 glyphs against the original
+four palettes. Matching texel colours and alpha preserve the samples
+available to nearest and bilinear filtering. Primitive tint is applied
+by the same vertex colour path for normal and coloured message text.
+
+The Arwing atlas remains a frozen experiment. Its generator, runtime
+implementation, timing, memory captures and reproduction commands use
+renderer base `c8697968827280fece914b52fa0c0b6abf85c819`. The unified
+production ELF has the radio atlas and carries no Arwing atlas payload,
+buffers or selectors. The native Fast investigation can choose whether
+to reuse the material batching method.
+
+[Arwing archive manifest](../build/experiments/bolse-native-materials/ARWING-ARCHIVE.md),
+[radio acceptance commands](../build/experiments/radio-atlas-acceptance/commands.txt)
+and [native Fast renderer handover](native-fast-renderer-handover.md).
+
+On PSP Go the release PRX extracted for the unified package booted and
+drew the title screen. The production-path A/B used both GU quality
+modes at 60 Hz with Async audio. The Accurate and Fast runs drew 2,067
+and 2,085 atlas glyphs respectively. The five snapshots in each mode
+cover growing text, a multi-line message and the cleared radio panel.
+Eight of ten full crops were identical. The other two show different
+scene pixels behind the translucent panel and identical bright text
+masks. On matched ticks with at least eight atlas glyphs, observed
+whole-frontend means were 23.06 → 21.91 ms in Accurate and
+22.52 → 21.64 ms in Fast. Those means include other scene work.
+
+[Accurate visual comparison](../build/experiments/radio-atlas-acceptance/captures/accurate-radio-comparison.png)
+and [Fast visual comparison](../build/experiments/radio-atlas-acceptance/captures/fast-radio-comparison.png).
+
+The PSPGL control completed the Bolse fixture through tick 480, with
+zero atlas glyphs. PSPLink verified the active backend and a null
+radio atlas source pointer. The hardware sample uses one PSP Go and
+the standard radio presentation. PSP-1000 and forced allocation
+failure or cache exhaustion remain outside the hardware sample.
+
+[Acceptance captures and fixture](../build/experiments/radio-atlas-acceptance/radio-acceptance.tar.gz).
