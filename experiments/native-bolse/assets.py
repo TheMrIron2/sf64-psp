@@ -5,12 +5,13 @@ import re
 import struct
 import sys
 
-OUT = Path('build/experiments/native-bolse/gen')
+corneria = '--corneria' in sys.argv
+OUT = Path('build/experiments/native-bolse') / ('manual-gen' if corneria else 'gen')
 OUT.mkdir(parents=True, exist_ok=True)
 ROOT = Path('src/assets')
 names = set(Path(__file__).with_name('models.txt').read_text().split())
-scenery = set(Path(__file__).with_name('corneria-scenery.txt').read_text().split()) if '--corneria' in sys.argv else set()
-names |= scenery
+corneria_models = set(Path(__file__).with_name('corneria-packets.txt').read_text().split()) if corneria else set()
+names |= corneria_models
 arrays, lists, groups = {}, {}, {}
 for source in sorted(ROOT.glob('*/*.c')):
     if source.stem != source.parent.name:
@@ -89,8 +90,8 @@ def rows(data):
 repeat=('G_TX_WRAP','G_TX_WRAP')
 ground=[texture(ROOT/'ast_bolse',f'aBoGroundTex{i}',32,32,repeat,None) for i in (1,2)]
 arcmap=[]
-scenery_rows = []
-scenery_vertices = set()
+corneria_rows = []
+corneria_vertices = set()
 for name, body in sorted(lists.items()):
     group=groups[name]
     image, palette=None,None
@@ -99,7 +100,7 @@ for name, body in sorted(lists.items()):
     slots={}
     final_slots = {}
     batches=[]
-    strict = name in scenery
+    strict = name in corneria_models
     command_index = 0
     image_index = tile_index = size_index = -1
     render_tile = re.compile(r'G_TX_(?:NO)?MIRROR \| G_TX_(?:WRAP|CLAMP)')
@@ -199,15 +200,18 @@ for name, body in sorted(lists.items()):
     if strict:
         vertices = [v for _, stream in batches for v, _ in stream]
         if not vertices or any(not any(v[6:9]) for v in vertices) or max(final_slots) >= 32:
-            raise ValueError((name, 'scenery vertex format'))
+            raise ValueError((name, 'Corneria vertex format'))
         bounds = [[fn(v[axis] for v in vertices) for axis in range(3)] for fn in (min,max)]
+        center = [(lo + hi) * 0.5 for lo, hi in zip(*bounds)]
+        extent = [(hi - lo) * 0.5 + 1 for lo, hi in zip(*bounds)]
+        vectors = ', '.join('{' + ', '.join(map(str, v)) + '}' for v in (center, extent))
         outputs = []
         for slot, (sym, index) in sorted(final_slots.items()):
-            scenery_vertices.add(sym)
+            corneria_vertices.add(sym)
             outputs.append(f'[{slot}] = &{sym}[{index}]')
         mask = sum(1 << slot for slot in final_slots)
-        scenery_rows.append(f'    [MODEL_{name}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
-                            f'{{{rows(bounds)}}}, {{{", ".join(outputs)}}} }},')
+        corneria_rows.append(f'    [MODEL_{name}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
+                            f'{vectors}, {{{", ".join(outputs)}}} }},')
 
 shield_key, = (key for key in textures if key[0] == 'aBoBaseShieldTex')
 shield = [texture(ROOT/'ast_bolse',*shield_key[:-1],scroll=phase*2) for phase in range(8)]
@@ -219,10 +223,10 @@ header.append('static const WorldSpan sSpans[] = {\n'+rows(spans)+'\n};')
 header.append('static const WorldModel sModels[] = {\n'+rows(models)+'\n};')
 header.append('static const u8 sArcMap[] = {'+', '.join(map(str,arcmap))+'};')
 header.append('static const unsigned sGroundMaterials[] = {'+', '.join(map(str,ground))+'};')
-if scenery:
-    header.extend(f'extern Vtx {name}[];' for name in sorted(scenery_vertices))
-    header.append('static const WorldSceneryAsset sSceneryAssets[MODEL_COUNT] = {\n' +
-                  '\n'.join(scenery_rows) + '\n};')
+if corneria_models:
+    header.extend(f'extern Vtx {name}[];' for name in sorted(corneria_vertices))
+    header.append('static const WorldMeshInfo sWorldMeshInfo[MODEL_COUNT] = {\n' +
+                  '\n'.join(corneria_rows) + '\n};')
 (OUT/'geometry.inc.c').write_text('\n'.join(header)+'\n')
 (OUT/'geometry.bin').write_bytes(blob)
 print(f'{len(models)} models, {len(spans)} spans, {len(materials)} textures, {len(blob)} bytes, '

@@ -4,8 +4,9 @@ unsigned int sceKernelGetSystemTimeLow(void);
 #define WORLD_COMMAND 0x00424f53U
 #define WORLD_REGION_COMMAND 0x00574f52U
 #define WORLD_REGION_END 0xffffffffU
-#define WORLD_SCENERY_COMMAND 0x0053434eU
-#define WORLD_SCENERY_INFO 0xffffU
+#define WORLD_RUN_COMMAND 0x0057524eU
+#define WORLD_INFO_COMMAND 0x0057494eU
+#define WORLD_SOURCE_COMMAND 0x00535243U
 #define WORLD_GROUND_COMMAND 0x00475244U
 extern int gWorldMode;
 enum { WORLD_CORNERIA_STOCK, WORLD_CORNERIA_TRIAL, WORLD_CORNERIA_LOG, WORLD_CORNERIA_RETAINED,
@@ -27,21 +28,46 @@ typedef struct {
 } WorldPacket;
 extern WorldPacket gWorldPackets[GFX_TASK_POOL_COUNT];
 int World_Model(const Gfx* child);
-int World_SceneryModel(const Gfx* child);
+
+enum {
+    WORLD_SOURCE_OTHER, WORLD_SOURCE_PLAYER, WORLD_SOURCE_ACTOR, WORLD_SOURCE_SCENERY,
+    WORLD_SOURCE_REFLECTED, WORLD_SOURCE_GROUND, WORLD_SOURCE_COUNT
+};
 typedef struct {
-    const Gfx* marker;
-    const Mtx* matrix;
+    const Gfx* call;
+    u32 live;
     u16 model;
-} WorldSceneryInstance;
+    u8 source;
+} WorldDraw;
 typedef struct {
-    WorldSceneryInstance instances[192];
-    unsigned count, packUs, pool, enabled, tick;
-} WorldSceneryPacket;
-extern WorldSceneryPacket gWorldSceneryPackets[GFX_TASK_POOL_COUNT];
+    Gfx* start;
+    Gfx head;
+    u16 first, count;
+} WorldRun;
+typedef struct {
+    WorldDraw draws[512];
+    WorldRun runs[512];
+    unsigned count, runCount, packUs, tick;
+    u16 candidates[WORLD_SOURCE_COUNT], missing[WORLD_SOURCE_COUNT];
+} WorldSchedule;
+extern WorldSchedule gWorldSchedules[GFX_TASK_POOL_COUNT];
+int World_CorneriaModel(const Gfx* child);
+u32 World_ModelWrites(unsigned model);
+int World_ContinuationWrites(const Gfx* cmd, u32* writes);
+void World_BuildCorneria(Gfx* start, Gfx* end);
+#define WORLD_SOURCE(source) do { \
+    if (gCurrentLevel == LEVEL_CORNERIA) { \
+        gMasterDisp->words.w0 = WORLD_SOURCE_COMMAND; \
+        (gMasterDisp++)->words.w1 = (source); \
+    } \
+} while (0)
 typedef struct {
     unsigned prep, pack, draws, indices, materials, passes, missed, objects, interp, worldUs;
     unsigned region, corneriaTrial, nativeLeaves, streamedLeaves, compatibilityLeaves, restoredSlots;
-    unsigned sceneryRuns, sceneryObjects, sceneryClip, sceneryPackUs, sceneryTick, sceneryCandidates, scenerySeen;
+    unsigned runs, nativeMeshes, rejectedClip, packUs, tick, candidates;
+    unsigned rejectedState, rejectedLight, rejectedSpace, culled, groundFallback, groundNative, groundSoftware;
+    unsigned nativeBySource[WORLD_SOURCE_COUNT];
+    const WorldSchedule* schedule;
 } WorldStats;
 extern WorldStats gWorldStats;
 void World_ResetStats(void);

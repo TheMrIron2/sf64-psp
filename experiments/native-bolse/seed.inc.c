@@ -9,10 +9,10 @@ s32 Bench_SimulationFrame(void) {
     return gGameFrameCount;
 }
 
-static void Bench_StartBolse(void) {
-    Bench_Scene();
+static void Bench_Start(void) {
+    int scene = Bench_Scene();
     sFixtureStarted = 1;
-    sCurrentPlanetId = PLANET_BOLSE;
+    sCurrentPlanetId = scene == 'c' ? PLANET_CORNERIA : PLANET_BOLSE;
     Map_CurrentLevel_Setup();
     Map_PositionCursor();
     Map_LevelStart_AudioSpecSetup(gCurrentLevel);

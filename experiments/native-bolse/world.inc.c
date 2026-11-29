@@ -11,6 +11,9 @@ int World_RegionEnabled(void) {
 }
 #endif
 u32 sOps[256], sTargets[512], sTargetCount;
+#ifdef NATIVE_BOLSE_MANUAL
+#include "experiments/native-bolse/schedule-pack.inc.c"
+#endif
 int World_Enabled(void) {
     return gCurrentLevel == LEVEL_BOLSE && gCamCount == 1 && gWorldMode && PspSettings_UseFastGraphics() && World_Gu();
 }

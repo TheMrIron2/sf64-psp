@@ -8,10 +8,8 @@ $(BUILD_DIR)/$(1).o: $(GEN)/$(notdir $(1)).c $(EXP)/world.h $(2) Makefile $(COMP
 	@mkdir -p $$(@D)
 	$$(CC) $$(CFLAGS) $$(source_warning_flags) -I$(dir $(1)) -c -o $$@ $$<
 endef
-$(eval $(call hook,src/engine/fox_display,$(EXP)/world.inc.c))
-ifndef MANUAL
-$(eval $(call hook,src/overlays/ovl_menu/fox_map,$(GEN)/levelselect.c $(EXP)/seed.inc.c))
-endif
+$(eval $(call hook,src/engine/fox_display,$(EXP)/world.inc.c $(if $(MANUAL),$(EXP)/schedule-pack.inc.c)))
+$(eval $(call hook,src/overlays/ovl_menu/fox_map,$(if $(or $(if $(MANUAL),,1),$(CAPTURE)),$(GEN)/levelselect.c $(EXP)/seed.inc.c)))
 $(eval $(call hook,src/psp/renderer_bridge,$(if $(MANUAL),$(EXP)/manual.inc.c,$(EXP)/bench.inc.c)))
 $(eval $(call hook,src/psp/gfx/gfx_psp_dl,$(EXP)/render.inc.c))
 LAYOUT_OBJECTS := $(addprefix $(BUILD_DIR)/src/psp/gfx/,gfx_psp_dl.o gfx_psp_gu_device.o gfx_psp_backend_gu.o gfx_psp_gu_texture.o)
@@ -20,7 +18,7 @@ $(BUILD_DIR)/gfx-layout-aquas.json: $(EXP)/probe_layout.py $(PSP_LAYOUT_BASE_PLA
 
 $(BUILD_DIR)/src/psp/renderer_bridge.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: CFLAGS += -std=gnu99
 $(eval $(call hook,src/psp/gfx/gfx_psp_backend_gu,))
-$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: build/experiments/native-bolse/gen/geometry.bin build/experiments/native-bolse/gen/geometry.inc.c
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(GEN)/geometry.bin $(GEN)/geometry.inc.c
 ifndef MANUAL
 $(eval $(call hook,src/psp/gfx/gfx_psp_gu_device,))
 $(eval $(call hook,src/psp/gfx/gfx_psp_gu_texture,))
@@ -36,12 +34,17 @@ $(eval $(call hook,src/overlays/ovl_i4/fox_bo,))
 
 ifdef MANUAL
 $(eval $(call hook,src/engine/fox_bg,))
-$(eval $(call hook,src/engine/fox_edisplay,$(EXP)/scenery-pack.inc.c))
+$(eval $(call hook,src/engine/fox_game,))
+$(eval $(call hook,src/engine/fox_edisplay,))
 $(BUILD_DIR)/src/engine/fox_display.o: CFLAGS += -DNATIVE_BOLSE_MANUAL
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_retained_sources.o \
 $(BUILD_DIR)/src/psp/settings.o $(BUILD_DIR)/src/psp/menu.o: CFLAGS += -DPSP_NATIVE_WORLD_EXPERIMENT
-$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/regions.inc.c $(EXP)/scenery-render.inc.c $(EXP)/ground-render.inc.c build/experiments/native-bolse/gen/ground.inc.c
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/regions.inc.c $(EXP)/schedule-render.inc.c $(EXP)/ground-render.inc.c build/experiments/native-bolse/gen/ground.inc.c
 $(BUILD_DIR)/src/psp/menu.o: $(EXP)/world.h
 $(BUILD_DIR)/retained_assets.h $(BUILD_DIR)/retained_assets.inc.c: $(EXP)/corneria-models.txt $(EXP)/corneria-shared.txt
 NATIVE_RETAINED_ARGS := --experimental-retained src/assets/ast_corneria/ast_corneria.c $(EXP)/corneria-models.txt $(EXP)/corneria-shared.txt
+endif
+
+ifdef CAPTURE
+$(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/corneria-capture.inc.c
 endif

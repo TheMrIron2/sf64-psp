@@ -10,7 +10,11 @@ static const Gfx* World_RenderGround(PspGfxDlContext* ctx, const Gfx* next) {
     PspGfxDlFogProjection fogProjection;
     const PspGfxGuMeshLighting* lighting;
     float fogColor[4], fogStart, fogEnd;
-    unsigned cell, first = 0, count = 0;
+    unsigned row, first = 0, count = 0;
+    int software = 0, guardBand;
+    u8 classes[16];
+    unsigned clipped = 0;
+    float xStep[4], zStep[4], origin[4];
     u32 required = G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH;
 
     if (!ctx->worldRegion || (next->words.w0 >> 24) != (u8) G_DL ||
@@ -24,7 +28,7 @@ static const Gfx* World_RenderGround(PspGfxDlContext* ctx, const Gfx* next) {
     psp_gfx_dl_prepare_batch_matrices(ctx);
     psp_gfx_dl_prepare_effective_lights(ctx);
     lighting = psp_gfx_dl_retained_lighting(ctx, 0);
-    if (!lighting || !PspGfxBackendGu_BeginStaticMesh(256)) return next;
+    if (!lighting || !PspGfxBackendGu_BeginStaticMesh(16)) return next;
 
     psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
     psp_gfx_dl_resolve_effective_material_state(ctx);
@@ -56,57 +60,72 @@ static const Gfx* World_RenderGround(PspGfxDlContext* ctx, const Gfx* next) {
     psp_gfx_dl_apply_rsp_viewport(ctx, &state);
     uv = (PspGfxGuMeshUv) {ctx->textureUvMulS, ctx->textureUvMulT, ctx->textureUvAddS, ctx->textureUvAddT};
 
-    for (cell = 0; cell < 256; cell++) {
-        const PspGfxGuLitVertex* vertex = sCorneriaGroundVertices + cell * 4;
-        const float bounds[2][3] = {{vertex[0].x, -0.01f, vertex[0].z},
-                                    {vertex[3].x, 0.01f, vertex[3].z}};
+    guardBand = !psp_gfx_dl_has_subviewport(ctx) && ctx->hudCanvasScaleX == 1.0f &&
+        PspGfxBackendGu_MeshSideClipSupported(state.viewport);
+    for (row = 0; row < 4; row++) {
         const float (*mv)[4] = ctx->alignedMatrices.modelview.m;
         const float (*pr)[4] = ctx->alignedMatrices.projection.m;
+        xStep[row] = mv[0][0] * pr[0][row] + mv[0][1] * pr[1][row] +
+                     mv[0][2] * pr[2][row] + mv[0][3] * pr[3][row];
+        zStep[row] = mv[2][0] * pr[0][row] + mv[2][1] * pr[1][row] +
+                     mv[2][2] * pr[2][row] + mv[2][3] * pr[3][row];
+        origin[row] = mv[3][0] * pr[0][row] + mv[3][1] * pr[1][row] +
+                      mv[3][2] * pr[2][row] + mv[3][3] * pr[3][row];
+    }
+
+    for (row = 0; row < 16; row++) {
+        float z0 = -6000.0f + row * 750.0f, z1 = z0 + 750.0f;
         u8 shared = 0xff;
+        int inside = 1;
         unsigned corner;
         for (corner = 0; corner < 4; corner++) {
-            float x = vertex[corner].x, z = vertex[corner].z;
-            float vx = mv[0][0] * x + mv[2][0] * z + mv[3][0];
-            float vy = mv[0][1] * x + mv[2][1] * z + mv[3][1];
-            float vz = mv[0][2] * x + mv[2][2] * z + mv[3][2];
-            float vw = mv[0][3] * x + mv[2][3] * z + mv[3][3];
-            float cx = pr[0][0] * vx + pr[1][0] * vy + pr[2][0] * vz + pr[3][0] * vw;
-            float cy = pr[0][1] * vx + pr[1][1] * vy + pr[2][1] * vz + pr[3][1] * vw;
-            float cz = pr[0][2] * vx + pr[1][2] * vy + pr[2][2] * vz + pr[3][2] * vw;
-            float cw = pr[0][3] * vx + pr[1][3] * vy + pr[2][3] * vz + pr[3][3] * vw;
+            float x = (corner & 1) ? 4000.0f : -4000.0f;
+            float z = (corner & 2) ? z1 : z0;
+            float cx = origin[0] + x * xStep[0] + z * zStep[0];
+            float cy = origin[1] + x * xStep[1] + z * zStep[1];
+            float cz = origin[2] + x * xStep[2] + z * zStep[2];
+            float cw = origin[3] + x * xStep[3] + z * zStep[3];
+            float margin = cw * 0.0005f;
+            float side = cw * (guardBand ? 4.0f : 1.0f);
             shared &= psp_gfx_dl_clip_code(cx, cy, cz, cw);
+            if (!(cw > 0.001f && cx > -side + margin && cx < side - margin &&
+                  cy > -side + margin && cy < side - margin &&
+                  cz > -cw + margin && cz < cw - margin)) inside = 0;
         }
-        if (shared) {
+        classes[row] = shared ? 0 : inside ? 1 : 2;
+        if (classes[row] == 2) clipped++;
+    }
+    if (clipped >= 8) return next;
+
+    for (row = 0; row < 16; row++) {
+        if (classes[row] != 1) {
             if (count) {
-                PspGfxBackendGu_DrawMesh(sCorneriaGroundVertices, sCorneriaGroundIndices + first * 6,
-                    count * 6, &state, &ctx->alignedMatrices.modelview.m[0][0], 0, 1, lighting, &uv);
+                PspGfxBackendGu_DrawMesh(sCorneriaGroundVertices, sCorneriaGroundIndices + first * 96,
+                    count * 96, &state, &ctx->alignedMatrices.modelview.m[0][0], 0, 1, lighting, &uv);
                 count = 0;
+            }
+            if (classes[row] == 2) {
+                psp_gfx_dl_load_vertices(ctx, sCorneriaGroundFallback + row * 4, 4, 0);
+                psp_gfx_dl_emit_tri(ctx, 0, 2, 3);
+                psp_gfx_dl_emit_tri(ctx, 0, 3, 1);
+                software = 1;
             }
             continue;
         }
-        int inside = n64psp_aabb_inside_clip_affine(bounds, &ctx->alignedMatrices.modelview,
-                                                    &ctx->alignedMatrices.projection, 0.0f, 0.001f, 0.0005f);
-        if (inside) {
-            if (!count) first = cell;
-            count++;
-            continue;
+        if (software) {
+            psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+            software = 0;
         }
-        if (count) {
-            PspGfxBackendGu_DrawMesh(sCorneriaGroundVertices, sCorneriaGroundIndices + first * 6,
-                count * 6, &state, &ctx->alignedMatrices.modelview.m[0][0], 0, 1, lighting, &uv);
-            count = 0;
-        }
-        psp_gfx_dl_load_vertices(ctx, sCorneriaGroundFallback + cell * 4, 4, 0);
-        psp_gfx_dl_emit_tri(ctx, 0, 2, 3);
-        psp_gfx_dl_emit_tri(ctx, 0, 3, 1);
-        psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+        if (!count) first = row;
+        count++;
     }
+    if (software) psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
     if (count) {
-        PspGfxBackendGu_DrawMesh(sCorneriaGroundVertices, sCorneriaGroundIndices + first * 6,
-            count * 6, &state, &ctx->alignedMatrices.modelview.m[0][0], 0, 1, lighting, &uv);
+        PspGfxBackendGu_DrawMesh(sCorneriaGroundVertices, sCorneriaGroundIndices + first * 96,
+            count * 96, &state, &ctx->alignedMatrices.modelview.m[0][0], 0, 1, lighting, &uv);
     }
     psp_gfx_dl_load_vertices(ctx, ast_corneria_seg6_vtx_1B660, 6, 0);
-    gWorldStats.sceneryObjects++;
-    gWorldStats.sceneryCandidates++;
+    gWorldStats.groundNative++;
+    gWorldStats.groundSoftware += clipped;
     return next + 1;
 }

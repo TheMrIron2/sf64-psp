@@ -12,30 +12,37 @@ typedef struct { float u,v; u8 normal[4]; float x,y,z; } WorldVertex;
 typedef struct {
     u32 outputs;
     u16 image, tile, size;
-    float bounds[2][3];
+    float center[3], extent[3];
     const Vtx* slots[32];
-} WorldSceneryAsset;
+} WorldMeshInfo;
 #endif
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#include "build/experiments/native-bolse/manual-gen/geometry.inc.c"
+#define WORLD_DATA_PATH "build/experiments/native-bolse/manual-gen/geometry.bin"
+#else
 #include "build/experiments/native-bolse/gen/geometry.inc.c"
+#define WORLD_DATA_PATH "build/experiments/native-bolse/gen/geometry.bin"
+#endif
 extern const u8 worldData[];
-__asm__(".pushsection .rodata\n.balign 64\nworldData:\n.incbin \"build/experiments/native-bolse/gen/geometry.bin\"\n.popsection");
+__asm__(".pushsection .rodata\n.balign 64\nworldData:\n.incbin \"" WORLD_DATA_PATH "\"\n.popsection");
 
 int World_Model(const Gfx* child) {
-    static short table[128];
+    static short table[256];
+    _Static_assert(MODEL_COUNT * 2 < ARRAY_COUNT(table), "world model table capacity");
     static int ready;
     if (!ready) {
         for (unsigned i=0; i<MODEL_COUNT; i++) {
-            unsigned k=((uintptr_t)sModels[i].source >> 3) & 127;
-            while (table[k]) k=(k+1)&127;
+            unsigned k=((uintptr_t)sModels[i].source >> 3) & 255;
+            while (table[k]) k=(k+1)&255;
             table[k]=i+1;
         }
         ready=1;
     }
-    unsigned k=((uintptr_t)child >> 3) & 127;
+    unsigned k=((uintptr_t)child >> 3) & 255;
     while (table[k]) {
         int id=table[k]-1;
         if (sModels[id].source == child) return id;
-        k=(k+1)&127;
+        k=(k+1)&255;
     }
     return -1;
 }
@@ -45,12 +52,56 @@ static u32 World_Color(u32 rgba) {
                    gPspGfxColorTransferLut[(rgba >> 8) & 255], rgba & 255);
 }
 
-static const WorldTexture* World_BindTexture(int material) {
+static void World_BindTexture(int material) {
     const WorldTexture* tex = &sTextures[material];
     sceGuTexMode(tex->alpha4 ? GU_PSM_4444 : GU_PSM_5551, 0, 0, 1);
     sceGuTexImage(0, tex->width, tex->height, tex->width, worldData + tex->offset);
     sceGuTexWrap(tex->clampS ? GU_CLAMP : GU_REPEAT, tex->clampT ? GU_CLAMP : GU_REPEAT);
-    return tex;
+}
+
+typedef struct {
+    int material;
+    u32 scale;
+} WorldTextureBinding;
+
+static void World_BindSpan(WorldTextureBinding* binding, int material, u32 scale) {
+    const WorldTexture* tex = &sTextures[material];
+    int changed = binding->material != material;
+
+    if (changed) {
+        World_BindTexture(material);
+        binding->material = material;
+        gWorldStats.materials++;
+    }
+    if (changed || binding->scale != scale) {
+        sceGuTexScale((float)(scale >> 16) / (65536.0f * tex->width),
+                      (float)(scale & 0xffff) / (65536.0f * tex->height));
+        binding->scale = scale;
+    }
+}
+
+static void World_SetProjection(const PspGfxDlContext* ctx) {
+    static const ScePspFMatrix4 identity = {.x={1,0,0,0},.y={0,1,0,0},.z={0,0,1,0},.w={0,0,0,1}};
+    World_GuEnter();
+    sceGuSetMatrix(GU_PROJECTION, (const ScePspFMatrix4*)ctx->projection);
+    sceGuSetMatrix(GU_VIEW, &identity);
+    sceGuDepthFunc(GU_GEQUAL);
+    sceGuEnable(GU_CLIP_PLANES);
+    sceGuShadeModel(GU_SMOOTH);
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexOffset(0, 0);
+}
+
+static void World_SetTint(u32 color, int lit, int tintDiffuse) {
+    sceGuColor(color);
+    if (lit) sceGuModelColor(0, color, tintDiffuse ? color & 0x00ffffff : 0x00ffffff, 0);
+}
+
+static void World_DrawSpan(const WorldSpan* span, const WorldVertex* vertices) {
+    sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_NORMAL_8BIT | GU_VERTEX_32BITF |
+        GU_INDEX_16BIT | GU_TRANSFORM_3D, span->count, worldData + span->indices, vertices);
+    gWorldStats.draws++;
+    gWorldStats.indices += span->count;
 }
 
 static int World_ResolveModelview(const Mtx* matrix, Matrix* output) {
@@ -85,18 +136,10 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
     if (pool>=GFX_TASK_POOL_COUNT) return;
     const WorldPacket* packet=&gWorldPackets[pool];
     unsigned begin=sceKernelGetSystemTimeLow();
-    World_GuEnter();
-    const ScePspFMatrix4 identity={.x={1,0,0,0},.y={0,1,0,0},.z={0,0,1,0},.w={0,0,0,1}};
-    sceGuSetMatrix(GU_PROJECTION,(const ScePspFMatrix4*)ctx->projection);
-    sceGuSetMatrix(GU_VIEW,&identity);
+    World_SetProjection(ctx);
     sceGuEnable(GU_DEPTH_TEST);
-    sceGuDepthFunc(GU_GEQUAL);
-    sceGuEnable(GU_CLIP_PLANES);
-    sceGuShadeModel(GU_SMOOTH);
-    sceGuEnable(GU_TEXTURE_2D);
     sceGuTexFilter(GU_LINEAR,GU_LINEAR);
     sceGuTexFunc(GU_TFX_MODULATE,GU_TCC_RGBA);
-    sceGuTexOffset(0,0);
     sceGuBlendFunc(GU_ADD,GU_SRC_ALPHA,GU_ONE_MINUS_SRC_ALPHA,0,0);
     sceGuAlphaFunc(GU_GREATER,0,255);
     sceGuEnable(GU_ALPHA_TEST);
@@ -115,8 +158,7 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
     psp_gfx_dl_get_fog_projection(ctx->fogProjection,&fogProjection);
     psp_gfx_dl_resolve_fog_values(ctx,1,&fogProjection,fogColor,&fogStart,&fogEnd);
     if (fogEnd > fogStart) sceGuFog(fogStart,fogEnd,0xff000000);
-    int material=-1;
-    u32 textureScale=0;
+    WorldTextureBinding binding = {-1, 0};
     const Mtx* lastMtx=NULL;
     Matrix modelview __attribute__((aligned(16)));
     const Light* lastLight=NULL;
@@ -143,7 +185,7 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
         if (inst->setup==38) sceGuDisable(GU_DEPTH_TEST); else sceGuEnable(GU_DEPTH_TEST);
         if (translucent) sceGuEnable(GU_BLEND); else sceGuDisable(GU_BLEND);
         sceGuDepthMask(translucent ? GU_TRUE : GU_FALSE);
-        u32 color=(translucent || inst->setup==34) ? World_Color(inst->prim) : 0xffffffff;
+        u32 color=(translucent || inst->setup==27 || inst->setup==34) ? World_Color(inst->prim) : 0xffffffff;
         if (inst->setup==40) {
             sceGuTexFunc(GU_TFX_REPLACE,GU_TCC_RGBA);
         } else if (inst->setup==38 || inst->setup==49 || inst->setup==67) {
@@ -153,24 +195,12 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
         } else {
             sceGuTexFunc(GU_TFX_MODULATE,GU_TCC_RGBA);
         }
-        sceGuColor(color);
-        if (lit) sceGuAmbientColor(color);
+        World_SetTint(color, lit, inst->setup == 27);
         for (int j=0;j<model->count;j++) {
             const WorldSpan* span=sSpans+model->first+j;
             int m=span->material<0 ? sGroundMaterials[inst->ground] : span->material;
             if (inst->model==MODEL_aBoBaseShieldDL) m=sShieldMaterials[packet->shieldPhase];
-            const WorldTexture* tex=sTextures+m;
-            if (m!=material) {
-                World_BindTexture(m);
-                material=m;
-                gWorldStats.materials++;
-                textureScale = ~inst->textureScale;
-            }
-            if (textureScale != inst->textureScale) {
-                sceGuTexScale((float)(inst->textureScale >> 16) / (65536.0f * tex->width),
-                              (float)(inst->textureScale & 0xffff) / (65536.0f * tex->height));
-                textureScale = inst->textureScale;
-            }
+            World_BindSpan(&binding, m, inst->textureScale);
             const WorldVertex* verts=(const WorldVertex*)(worldData+span->vertices);
             if ((inst->geometry & (G_LIGHTING | G_TEXTURE_GEN)) == (G_LIGHTING | G_TEXTURE_GEN)) {
                 n64psp_packed_vertex* input = sceGuGetMemory(sizeof(*input) * span->vertexCount);
@@ -204,10 +234,7 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
                 }
                 verts=arcs;
             }
-            sceGuDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_NORMAL_8BIT|GU_VERTEX_32BITF|GU_INDEX_16BIT|GU_TRANSFORM_3D,
-                           span->count,worldData+span->indices,verts);
-            gWorldStats.draws++;
-            gWorldStats.indices+=span->count;
+            World_DrawSpan(span, verts);
         }
     }
     sceGuTexScale(1,1);

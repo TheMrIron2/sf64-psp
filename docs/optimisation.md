@@ -2897,3 +2897,117 @@ packing work was about 0.010 ms per presentation at the observed task
 rate. One paired run establishes a 0.946 ms frontend reduction in this
 window. Further hardware visual acceptance is pending.
 [Matching captures and report](../build/experiments/native-bolse/corneria-psplink/)
+
+### Ordered native world runs in Corneria
+
+The old ship packet hook covered the forward player callback and the two
+forward actor callbacks. The on-screen numerator and denominator came
+from the scenery and ground counters. Ship extraction, rejection and
+successful draws could all leave that line at zero. The player actually
+emits articulated limb lists from the skeleton traversal. Event actors
+emit their models through the event table or custom draw callbacks, and
+distant teammates use the planet Arwing asset. The scenery loop also
+calls custom building draw functions. The reflected player and object
+passes use separate calls and mirrored matrices or cull direction.
+
+The producer now scans the ordered world commands between the sun and
+HUD. It records runs of independent baked meshes and the state commands
+between them in the task pool. The original commands and matrix handles
+serve as the compatibility continuation and interpolation input. Draw
+callbacks still decide visibility, pose, effects, RNG and order. Ground
+remains at its original position in this stream.
+
+Native runs reuse Bolse's object-space mesh and swizzled texture compiler,
+texture binding, projection setup and indexed GU submission. The run
+renderer handles opaque lit, tinted, decal and alpha-edge materials. It
+uses the live fog, light, cull, filter and primitive colour state. Setup
+27 applies primitive tint to both ambient and diffuse material colour.
+GU state and texture bindings are reused across each contiguous run.
+The final texture description is restored at the compatibility boundary.
+The producer tracks which outgoing vertex slots can be overwritten
+before another draw reads them. The renderer transforms only the slots
+that may still be read.
+
+The GE receives geometry inside the side guard band with positive W and
+inside the depth planes. A mesh entirely outside an original clip plane
+can be skipped. Intersections outside the safe GE volume keep the
+original display list. Grass and rock retain the 16-strip clipping
+correction including the six-vertex fallback. Water, the cockpit glass,
+specialised materials and many dynamic effect and actor lists still use
+compatibility paths. The capture counts unbaked calls separately from
+recognised candidates that fall back or are culled.
+
+Bolse retains its whole-world producer and support for animated arcs,
+shield phases and specialised effects. Both producers use the shared
+baked mesh and material tables and the same basic draw submission. The
+ordered runs are the path to a common mixed world stream. The next port
+of Bolse should express its specialised operations in that stream while
+retaining its measured whole-world bypass. In Corneria, the remaining
+priority is timing the compatibility draws in the city and converting
+the expensive actor and effect callbacks selectively. Smaller clip
+bounds for long scenery meshes could extend GE coverage near the camera.
+
+#### PSP Go comparison
+
+One diagnostic PRX ran both arms at 333 MHz with GU Fast, a 30 Hz
+simulation, a 60 Hz interpolated presentation target and active Async
+ME audio. The seeded route used ordinary gameplay and the report
+matches simulation ticks. The frontend timer stops at device submission.
+Intervals are measured between successful presentations. Packing is
+averaged once per simulation task.
+
+| Window | Stock → native FPS | Stock → native frontend | Stock → native mean / p95 interval | Native packing per task |
+| --- | ---: | ---: | ---: | ---: |
+| Water and reflections, 2280–2379 | 52.92 → 59.86 | 15.772 → 10.155 ms | 18.897 / 22.840 → 16.707 / 21.573 ms | 0.210 ms |
+| Earlier city comparison window, 2722–2856 | 51.90 → 58.46 | 15.375 → 10.875 ms | 19.269 / 26.505 → 17.107 / 22.270 ms | 0.133 ms |
+| Heavy city, 2840–2999 | 37.01 → 49.10 | 21.946 → 16.099 ms | 27.018 / 32.975 → 20.365 / 26.107 ms | 0.201 ms |
+| Heaviest city, 2920–2959 | 32.46 → 42.57 | 24.135 → 18.097 ms | 30.807 / 33.952 → 23.488 / 28.377 ms | 0.210 ms |
+
+The heavy city averaged 34.20 GE mesh instances and two ground tiles per
+presentation. Of 39.45 baked mesh candidates, 3.27 were culled and 1.98
+needed compatibility clipping. No candidates in this window fell back
+for material state, lighting or list space. Interpreted and compiled
+compatibility leaves averaged 86.82 → 55.24. That counter covers
+compatibility work and includes other world operations. The capture
+separately counts unbaked calls at the producer. Some unbaked calls are
+engine glows, shadows and other specialised draws.
+
+The nine forward player limbs used the GE throughout the measured
+windows. The water window averaged 4.82 forward actor and 5.42 reflected
+mesh draws per presentation. The latter includes mirrored player,
+scenery and actor geometry. In the heavy city, the two grass or rock
+tiles averaged 3.63 software-clipped strips in total per presentation.
+The native path still averaged 49.10 FPS in this workload. The remaining
+compatibility work and GE load leave room for a wider conversion.
+
+The paired frames cover water, city entry, close scenery and the heavy
+city. The largest sampled RGB difference was 12.81/255 at tick 2925,
+where the foreground building and ground sampling visibly differ.
+Frames match on simulation tick and can use different interpolation
+fractions. Further play should check close structures, damage flashes
+and reflections at more camera positions.
+
+[Timing, coverage and raw captures](../build/experiments/native-bolse/captures/corneria-final/) ·
+[Heavy city comparison](../build/experiments/native-bolse/captures/corneria-final/paired-2925.png)
+
+Run these commands from the repository root with the shared PSPLink Type B
+device attached, the existing HostFS root served and extracted US assets available.
+
+```sh
+make -j12 psp
+NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh
+bash experiments/native-bolse/run-corneria.sh corneria-final 0 1
+python3 experiments/native-bolse/report.py --corneria build/experiments/native-bolse/captures/corneria-final
+bash experiments/native-bolse/build-manual.sh
+```
+
+The final command restores normal startup and writes the playable
+[EBOOT.PBP](../build/experiments/native-bolse/manual/EBOOT.PBP).
+The in-game Graphics & Display menu can switch Corneria packets between
+On and Off (Fast GU). For manual comparison, check close city structures
+and the highway during banking, mirrored ships over water, grass and
+rock at the horizon, and red damage flashes.
+
+The playable PRX booted to the normal startup sequence over PSPLink.
+The EBOOT payload was checked byte for byte against that PRX. Launch
+from the Memory Stick remains a manual check.

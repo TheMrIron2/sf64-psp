@@ -6,14 +6,9 @@ int gWorldMode = 1;
 int World_Gu(void) { return PspGfxBackend_IsGu(); }
 WorldStats gWorldStats;
 volatile int gCorneriaTrial = WORLD_CORNERIA_TRIAL;
-static unsigned sCorneriaFrameUs, sCorneriaLastPresent, sCorneriaTick, sCorneriaHasTick;
-static struct {
-    u32 intervals[60];
-    unsigned count, frontend, packing, tasks, runs, objects, candidates;
-} sCorneriaWindow;
-static struct {
-    unsigned frontend, packing, interval, p95, runs, objects, candidates;
-} sCorneriaMean;
+#ifdef NATIVE_CORNERIA_CAPTURE
+#include "experiments/native-bolse/corneria-capture.inc.c"
+#endif
 
 typedef struct {
     const char* reason;
@@ -76,88 +71,20 @@ static void World_ResetLogs(void) {
 }
 
 static void World_BeginPresentation(void) {
-    unsigned mode = gCorneriaTrial;
-    if (gWorldStats.corneriaTrial != mode) {
-        gWorldStats.corneriaTrial = mode;
-        sCorneriaWindow.count = 0;
-        sCorneriaMean.frontend = 0;
-        sCorneriaLastPresent = sCorneriaHasTick = 0;
-    }
-    gWorldStats.passes = 0;
-    gWorldStats.region = 0;
-    gWorldStats.nativeLeaves = 0;
-    gWorldStats.streamedLeaves = 0;
-    gWorldStats.compatibilityLeaves = 0;
-    gWorldStats.restoredSlots = 0;
-    gWorldStats.sceneryRuns = gWorldStats.sceneryObjects = gWorldStats.sceneryClip = 0;
-    gWorldStats.scenerySeen = gWorldStats.sceneryPackUs = gWorldStats.sceneryCandidates = 0;
-}
-
-static void World_RecordFrontend(u32 elapsed) {
-    sCorneriaFrameUs = elapsed;
-}
-
-static void World_RecordPresentation(u32 now) {
-    unsigned i, count, sum = 0;
-    u32 previous = sCorneriaLastPresent;
-    sCorneriaLastPresent = gWorldStats.scenerySeen ? now : 0;
-    if (!sCorneriaLastPresent || !previous) {
-        sCorneriaWindow.count = 0;
-        sCorneriaHasTick = 0;
-        return;
-    }
-    if (!sCorneriaWindow.count) {
-        sCorneriaWindow.frontend = sCorneriaWindow.packing = sCorneriaWindow.tasks = 0;
-        sCorneriaWindow.runs = sCorneriaWindow.objects = sCorneriaWindow.candidates = 0;
-    }
-    sCorneriaWindow.intervals[sCorneriaWindow.count++] = now - previous;
-    sCorneriaWindow.frontend += sCorneriaFrameUs;
-    sCorneriaWindow.runs += gWorldStats.sceneryRuns;
-    sCorneriaWindow.objects += gWorldStats.sceneryObjects;
-    sCorneriaWindow.candidates += gWorldStats.sceneryCandidates;
-    if (!sCorneriaHasTick || sCorneriaTick != gWorldStats.sceneryTick) {
-        sCorneriaHasTick = 1;
-        sCorneriaTick = gWorldStats.sceneryTick;
-        sCorneriaWindow.packing += gWorldStats.sceneryPackUs;
-        sCorneriaWindow.tasks++;
-    }
-    count = sCorneriaWindow.count;
-    if (count != ARRAY_COUNT(sCorneriaWindow.intervals)) return;
-    for (i = 0; i < count; i++) {
-        u32 interval = sCorneriaWindow.intervals[i];
-        unsigned j = i;
-        sum += interval;
-        while (j && interval < sCorneriaWindow.intervals[j - 1]) {
-            sCorneriaWindow.intervals[j] = sCorneriaWindow.intervals[j - 1];
-            j--;
-        }
-        sCorneriaWindow.intervals[j] = interval;
-    }
-    sCorneriaMean.frontend = sCorneriaWindow.frontend / count;
-    sCorneriaMean.packing = sCorneriaWindow.tasks ? sCorneriaWindow.packing / sCorneriaWindow.tasks : 0;
-    sCorneriaMean.runs = sCorneriaWindow.runs;
-    sCorneriaMean.objects = sCorneriaWindow.objects;
-    sCorneriaMean.candidates = sCorneriaWindow.candidates;
-    sCorneriaMean.interval = sum / count;
-    sCorneriaMean.p95 = sCorneriaWindow.intervals[(count * 95 + 99) / 100 - 1];
-    sCorneriaWindow.count = 0;
+    gWorldStats = (WorldStats) {0};
+    gWorldStats.corneriaTrial = gCorneriaTrial;
 }
 
 static void World_DrawCorneriaOverlay(void) {
     char text[80];
     unsigned count = snprintf(text, sizeof(text), "CO %s N%u/%u",
         gWorldStats.corneriaTrial == WORLD_CORNERIA_LOG ? "LOG" :
-        gWorldStats.corneriaTrial == WORLD_CORNERIA_TRIAL ? "PACKET" :
+        gWorldStats.corneriaTrial == WORLD_CORNERIA_TRIAL ? "NATIVE" :
         gWorldStats.corneriaTrial == WORLD_CORNERIA_RETAINED ? "RETAINED" : "FAST GU",
-        gWorldStats.sceneryObjects, gWorldStats.sceneryCandidates);
+        gWorldStats.nativeMeshes + gWorldStats.groundNative,
+        gWorldStats.candidates + gWorldStats.groundNative + gWorldStats.groundFallback);
     PspOverlay_Rect(0, 9, count * 6, 8, 0xFF000000);
     PspOverlay_Text(0, 9, 0xFFFFFFFF, text);
-    if (sCorneriaMean.frontend) {
-        count = snprintf(text, sizeof(text), "MEAN us DL%u PK%u",
-            sCorneriaMean.frontend, sCorneriaMean.packing);
-        PspOverlay_Rect(0, 18, count * 6, 8, 0xFF000000);
-        PspOverlay_Text(0, 18, 0xFFFFFFFF, text);
-    }
 }
 
 static int World_Overlay(char* text, size_t size) {
