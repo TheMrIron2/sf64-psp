@@ -2772,3 +2772,14 @@ the standard radio presentation. PSP-1000 and forced allocation
 failure or cache exhaustion remain outside the hardware sample.
 
 [Acceptance captures and fixture](../build/experiments/radio-atlas-acceptance/radio-acceptance.tar.gz).
+
+### Native Bolse world pass on PSP Go
+
+Replacing the world between backdrop and HUD with task-owned instances and
+persistent GE meshes brought Bolse centre ticks 105–243 from 38.59 to
+59.94 FPS at 333 MHz with interpolation and Async audio. Whole-frame frontend
+time fell from 20.29 to 8.55 ms while submissions rose from 106 to 171
+draws. Moving per-presentation geometry and material translation off the CPU
+was worth more here than reducing draw count. The edge held 59.8 FPS with
+either renderer. Centre p99 was still 24.73 ms. The prototype warrants a
+second scene before promotion. [Measurements, visual comparisons and reproduction](native-bolse-results.md)

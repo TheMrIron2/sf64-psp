@@ -23,7 +23,7 @@ static unsigned sCount, sLast;
 typedef struct { u32 tick, interval, front, sync, audio, me; WorldStats w; } Frame;
 extern unsigned gBenchDraws,gBenchVertices,gBenchTriangles,gBenchTexBinds,gBenchFinish,gBenchWait,gBenchPublications;
 extern void World_TextureBytes(unsigned* ram,unsigned* edram);
-typedef struct { unsigned draws,vertices,triangles,binds,finish,wait,published,ram,edram; } DeviceSample;
+typedef struct { unsigned draws,vertices,triangles,binds,finish,wait,published,ram,edram,gameDraw,signature,tick; } DeviceSample;
 static DeviceSample sDevice[1200];
 static Frame sFrames[1200];
 static u16 sImages[2][272][480];
@@ -57,7 +57,7 @@ static void Bench_Image(void) {
     for (int y=0; y<272; y++) __builtin_memcpy(sImages[i][y],buf+y*stride,960);
     sImageTicks[i]=tick;
 }
-static void Bench_Record(unsigned front, unsigned sync) {
+static void Bench_Record(SPTask* task, unsigned front, unsigned sync) {
     if (!sArmed) return;
     int frame = Bench_SimulationFrame();
     if (frame < 0) return;
@@ -68,6 +68,12 @@ static void Bench_Record(unsigned front, unsigned sync) {
         DeviceSample* d=sDevice+sCount;
         *d=(DeviceSample){gBenchDraws,gBenchVertices,gBenchTriangles,gBenchTexBinds,gBenchFinish,gBenchWait,gBenchPublications};
         World_TextureBytes(&d->ram,&d->edram);
+        const WorldPacket* packet=&gWorldPackets[Graphics_GetTaskPool(task)];
+        d->gameDraw=packet->gameDraw;
+        d->signature=packet->signature;
+        d->tick=packet->tick;
+        gWorldStats.prep=packet->prep;
+        gWorldStats.pack=packet->pack;
         sFrames[sCount++] = (Frame){tick,now-sLast,front,sync,PspAudioMode_GetActive(),PspAudioMe_IsActive(),gWorldStats};
     }
     sLast=now;
@@ -83,13 +89,13 @@ static void Bench_Record(unsigned front, unsigned sync) {
     }
     FILE* f=fopen("host0:/native-bolse/frames.csv","w");
     if (!f) return;
-    fprintf(f,"tick,interval,front,sync,audio,me,prep,pack,draws,indices,materials,passes,missed,objects,interp,world_us,cpu_mhz,all_draws,all_vertices,all_triangles,texture_binds,finish_us,ge_wait_us,publications,cache_ram,cache_edram\n");
+    fprintf(f,"tick,interval,front,sync,audio,me,prep,pack,draws,indices,materials,passes,missed,objects,interp,world_us,cpu_mhz,all_draws,all_vertices,all_triangles,texture_binds,finish_us,ge_wait_us,publications,cache_ram,cache_edram,game_draw_us,signature,game_tick\n");
     int mhz=scePowerGetCpuClockFrequencyInt();
     for (unsigned i=0;i<sCount;i++) {
         Frame* r=sFrames+i;
         WorldStats* w=&r->w;
         DeviceSample* d=sDevice+i;
-        fprintf(f,"%lu,%lu,%lu,%lu,%lu,%lu,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",r->tick,r->interval,r->front,r->sync,r->audio,r->me,w->prep,w->pack,w->draws,w->indices,w->materials,w->passes,w->missed,w->objects,w->interp,w->worldUs,mhz,d->draws,d->vertices,d->triangles,d->binds,d->finish,d->wait,d->published,d->ram,d->edram);
+        fprintf(f,"%lu,%lu,%lu,%lu,%lu,%lu,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",r->tick,r->interval,r->front,r->sync,r->audio,r->me,w->prep,w->pack,w->draws,w->indices,w->materials,w->passes,w->missed,w->objects,w->interp,w->worldUs,mhz,d->draws,d->vertices,d->triangles,d->binds,d->finish,d->wait,d->published,d->ram,d->edram,d->gameDraw,d->signature,d->tick);
     }
     fclose(f);
     f=fopen("host0:/native-bolse/done","w");

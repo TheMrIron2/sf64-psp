@@ -1,6 +1,7 @@
 """Bake the seeded Bolse world into GE triangle streams and swizzled materials."""
 from collections import defaultdict
 from pathlib import Path
+import math
 import re
 import struct
 
@@ -37,8 +38,13 @@ def read_pixels(group, name, fmt):
         p, = ROOT.glob(f'*/{p.name}')
     return [int(v, 16) for v in re.findall(r'0x[\da-fA-F]+', p.read_text())]
 
-def texture(group, name, w, h, wrap, palette):
-    key = (name, w, h, wrap, palette)
+def transfer(value, maximum):
+    linear = value * 255 // maximum
+    encoded = math.isqrt(linear * 255)
+    return (encoded * maximum + 127) // 255
+
+def texture(group, name, w, h, wrap, palette, scroll=0):
+    key = (name, w, h, wrap, palette, scroll)
     if key in textures:
         return textures[key]
     path = next(ROOT.glob(f'*/{name}.*.inc.c'))
@@ -48,9 +54,10 @@ def texture(group, name, w, h, wrap, palette):
         lut = read_pixels(group, palette, 'tlut')
         pix = [lut[v] for v in pix]
     if fmt in ('rgba16', 'ci8'):
-        pix = [(v>>11) | (((v>>6)&31)<<5) | (((v>>1)&31)<<10) | ((v&1)<<15) for v in pix]
+        lut = [transfer(i, 31) for i in range(32)]
+        pix = [lut[v>>11] | (lut[(v>>6)&31]<<5) | (lut[(v>>1)&31]<<10) | ((v&1)<<15) for v in pix]
     elif fmt == 'ia8':
-        pix = [(v>>4)*0x111 + ((v&15)<<12) for v in pix]
+        pix = [transfer(v>>4, 15)*0x111 + ((v&15)<<12) for v in pix]
     else:
         raise ValueError((name,fmt))
     if w*h > len(pix):
@@ -63,7 +70,7 @@ def texture(group, name, w, h, wrap, palette):
             return n-1-x%n
         return x%n
     width,height = dims
-    texels = [pix[address(y,h,wrap[1])*w+address(x,w,wrap[0])]
+    texels = [pix[((address(y,h,wrap[1])+scroll)%h)*w+address(x,w,wrap[0])]
               for by in range(0,height,8) for bx in range(0,width,8)
               for y in range(by,by+8) for x in range(bx,bx+8)]
     offset=store(struct.pack(f'<{len(texels)}H',*texels))
@@ -140,6 +147,9 @@ for name, body in sorted(lists.items()):
 
 def rows(data):
     return ',\n'.join('    {'+', '.join(map(str,row))+'}' for row in data)
+shield_key, = (key for key in textures if key[0] == 'aBoBaseShieldTex')
+shield = [texture(ROOT/'ast_bolse',*shield_key[:-1],scroll=phase*2) for phase in range(8)]
+header.append('static const unsigned sShieldMaterials[] = {'+', '.join(map(str,shield))+'};')
 header.extend([f'extern Gfx {name}[];' for name,_,_ in models])
 header.append('enum { '+', '.join('MODEL_'+n for n,_,_ in models)+', MODEL_COUNT };')
 header.append('static const WorldTexture sTextures[] = {\n'+rows(materials)+'\n};')

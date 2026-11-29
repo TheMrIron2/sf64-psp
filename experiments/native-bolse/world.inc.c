@@ -22,8 +22,29 @@ static void World_Audit(Gfx* start, Gfx** end, u32 startTime) {
 }
 
 extern Vtx aBoBaseElectricArcVTX2[];
-extern u16 aBoGroundTex2[];
+extern u16 aBoGroundTex1[], aBoGroundTex2[];
+unsigned gWorldShieldPhase;
+static int World_KnownSetup(unsigned setup) {
+    switch (setup) {
+        case 14: case 21: case 27: case 29: case 33: case 34: case 41: case 43:
+        case 46: case 49: case 64: case 66: case 67: return 1;
+        default: return 0;
+    }
+}
 WorldPacket gWorldPackets[GFX_TASK_POOL_COUNT];
+
+static u32 World_Signature(void) {
+    extern s32 sRandSeed1, sRandSeed2, sRandSeed3;
+    const Vec3f* points[] = {&gPlayer[0].pos, &gPlayer[0].cam.eye, &gPlayer[0].cam.at, &gBosses[0].obj.pos,
+                             &gActors[1].obj.pos, &gActors[2].obj.pos};
+    u32 hash=2166136261U;
+    unsigned i, j;
+    for (i=0; i<ARRAY_COUNT(points); i++) {
+        const u8* bytes=(const u8*)points[i];
+        for (j=0; j<sizeof(Vec3f); j++) hash=(hash^bytes[j])*16777619U;
+    }
+    return (((hash^sRandSeed1)*16777619U^sRandSeed2)*16777619U^sRandSeed3)*16777619U;
+}
 
 void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     u32 now = sceKernelGetSystemTimeLow();
@@ -36,10 +57,16 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     unsigned count = 0, i;
     Gfx* cmd;
     gWorldStats.prep = now - startTime;
+    packet->prep = now - startTime;
+    packet->pack = 0;
+    packet->tick = gGameFrameCount;
+    packet->signature = World_Signature();
     if (gWorldMode == 'a') { World_Audit(start, end, startTime); return; }
     if (gWorldMode == 'c') return;
+    now = sceKernelGetSystemTimeLow();
     packet->count = 0;
-    packet->tick = gGameFrameCount;
+    packet->hasFog = 0;
+    packet->shieldPhase = gWorldShieldPhase;
     current.prim = current.env = 0xffffffff;
     for (cmd = start; cmd < *end; cmd++) {
         u32 w0 = cmd->words.w0, w1 = cmd->words.w1;
@@ -47,9 +74,11 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
         switch (op) {
             case (u8)G_DL: {
                 Gfx* child = (Gfx*)w1;
+                if (((w0 >> 16) & 255) != G_DL_PUSH) goto fallback;
                 unsigned long offset = w1 - (u32)gRcpSetupDLs;
                 if (offset < sizeof(gRcpSetupDLs) && offset % sizeof(gRcpSetupDLs[0]) == 0) {
                     current.setup = offset / sizeof(gRcpSetupDLs[0]);
+                    if (!World_KnownSetup(current.setup)) goto fallback;
                     current.geometry = child[4].words.w1;
                     lastSetup = cmd;
                 } else {
@@ -66,6 +95,7 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
                 lastMatrix = cmd;
                 break;
             case (u8)G_MOVEMEM:
+                if (((w0 >> 16) & 255) < G_MV_L0 || ((w0 >> 16) & 255) > G_MV_L7) goto fallback;
                 if (((w0 >> 16) & 255) == G_MV_L0) {
                     current.light = (const Light*)w1;
                     lastLight = cmd;
@@ -75,9 +105,18 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
             case (u8)G_CLEARGEOMETRYMODE: current.geometry &= ~w1; break;
             case (u8)G_SETPRIMCOLOR: current.prim = w1; lastPrim = cmd; break;
             case (u8)G_SETENVCOLOR: current.env = w1; lastEnv = cmd; break;
-            case (u8)G_SETTIMG: current.ground = w1 == (u32)aBoGroundTex2; break;
+            case (u8)G_SETTIMG:
+                if (w1 != (u32)aBoGroundTex1 && w1 != (u32)aBoGroundTex2) goto fallback;
+                current.ground = w1 == (u32)aBoGroundTex2;
+                break;
             case (u8)G_SETFOGCOLOR: lastFogColor = cmd; break;
-            case (u8)G_MOVEWORD: if ((w0 & 255) == G_MW_FOG) lastFog = cmd; break;
+            case (u8)G_MOVEWORD:
+                if ((w0 & 255) == G_MW_FOG) {
+                    lastFog = cmd;
+                    packet->fog = w1;
+                    packet->hasFog = 1;
+                } else if ((w0 & 255) != G_MW_NUMLIGHT) goto fallback;
+                break;
             case (u8)G_SETTILE: case (u8)G_LOADBLOCK: case (u8)G_RDPTILESYNC: case (u8)G_RDPLOADSYNC: case (u8)G_SETOTHERMODE_H: break;
             default: goto fallback;
         }
@@ -102,7 +141,6 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     start->words.w1 = pool;
     for (i=0; i<count; i++) start[1+i] = tail[i];
     *end = start+1+count;
-    packet->prep = now-startTime;
     packet->pack = sceKernelGetSystemTimeLow()-now;
     return;
 fallback:

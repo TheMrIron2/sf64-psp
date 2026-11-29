@@ -5,12 +5,20 @@ root=build/experiments/native-bolse
 host=build/experiments/reunion/hostfs/native-bolse
 label=${1:?supply a fresh capture label}
 mode=${2:?supply a mode}
-[[ $label =~ ^[a-zA-Z0-9_-]+$ && $mode =~ ^[acnis]$ ]]
+[[ $label =~ ^[a-zA-Z0-9_-]+$ && $mode =~ ^[acni]$ ]]
 out="$root/captures/$label"
+mkdir -p "$root/captures"
 mkdir "$out"
 mkdir -p "$host"
-timeout 4 pspsh -e reset > "$out/reset.log" 2>&1 || true
-sleep 2
+timeout 3 pspsh -e modlist > "$out/modules.log" 2>&1 || true
+if rg -q 'Name: Star Fox 64' "$out/modules.log"; then
+    timeout 4 pspsh -e reset > "$out/reset.log" 2>&1 || true
+    sleep 2
+fi
+if command -v usbipd.exe >/dev/null; then
+    bus=$(usbipd.exe list | tr -d '\r' | awk '$2=="054c:01c9" && $NF=="Shared" {print $1}')
+    if [[ -n $bus ]]; then usbipd.exe attach --wsl --busid "$bus"; fi
+fi
 for i in {1..10}; do
     timeout 3 pspsh -e modlist > "$out/modules.log" 2>&1 || true
     if rg -q 'Name: USBHostFS' "$out/modules.log" && ! rg -q 'Name: Star Fox 64' "$out/modules.log"; then break; fi

@@ -13,8 +13,9 @@ typedef struct {
 typedef struct {
     WorldInstance instances[384];
     s16 arc[34][3];
-    int count, tick;
-    u32 prep, pack;
+    int count, tick, hasFog;
+    u32 fog, shieldPhase;
+    u32 prep, pack, gameDraw, signature;
 } WorldPacket;
 extern WorldPacket gWorldPackets[GFX_TASK_POOL_COUNT];
 int World_Model(const Gfx* child);

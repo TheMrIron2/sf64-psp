@@ -33,25 +33,33 @@ int World_Model(const Gfx* child) {
 }
 
 static u32 World_Color(u32 rgba) {
-    return __builtin_bswap32(rgba);
+    return GU_RGBA(gPspGfxColorTransferLut[rgba >> 24], gPspGfxColorTransferLut[(rgba >> 16) & 255],
+                   gPspGfxColorTransferLut[(rgba >> 8) & 255], rgba & 255);
 }
 
 static void World_Light(const Light* light) {
     if (!light) return;
     const Ambient* amb=(const Ambient*)((const u8*)light-sizeof(Ambient));
     const u8* a=amb->l.col;
-    sceGuAmbient(GU_RGBA(a[0],a[1],a[2],255));
+    sceGuAmbient(GU_RGBA(gPspGfxColorTransferLut[a[0]],gPspGfxColorTransferLut[a[1]],gPspGfxColorTransferLut[a[2]],255));
+    sceGuSpecular(0.5f);
     for (int i=0;i<2;i++) {
         const Light* l=light+i*4;
         ScePspFVector3 dir={l->l.dir[0],l->l.dir[1],l->l.dir[2]};
-        u8* c=(u8*)l->l.col;
-        sceGuLight(i,GU_DIRECTIONAL,GU_DIFFUSE,&dir);
-        sceGuLightColor(i,GU_DIFFUSE,GU_RGBA(c[0],c[1],c[2],255));
+        const u8* c=l->l.col;
+        u8 diffuse[3];
+        for (int channel = 0; channel < 3; channel++) {
+            float peak = psp_gfx_dl_remap_lighting(a[channel] + c[channel] * (i ? 1.5f : 2.0f));
+            float response = (peak - gPspGfxColorTransferLut[a[channel]]) * 1.41421356f;
+            diffuse[channel] = response >= 255 ? 255 : (u8)response;
+        }
+        sceGuLight(i,GU_DIRECTIONAL,GU_POWERED_DIFFUSE,&dir);
+        sceGuLightColor(i,GU_DIFFUSE,GU_RGBA(diffuse[0],diffuse[1],diffuse[2],255));
         sceGuEnable(i ? GU_LIGHT1 : GU_LIGHT0);
     }
 }
 
-static void World_Render(PspGfxDlContext* ctx, u32 pool) {
+static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 pool) {
     if (pool>=GFX_TASK_POOL_COUNT) return;
     const WorldPacket* packet=&gWorldPackets[pool];
     unsigned begin=sceKernelGetSystemTimeLow();
@@ -76,7 +84,15 @@ static void World_Render(PspGfxDlContext* ctx, u32 pool) {
     sceGuDisable(GU_LIGHT2);
     sceGuDisable(GU_LIGHT3);
     sceGuFrontFace(GU_CCW);
-    sceGuFog(5500,12500,0xff000000);
+    PspGfxDlFogProjection fogProjection;
+    float fogColor[4], fogStart, fogEnd;
+    if (packet->hasFog) {
+        ctx->fogMul=(s16)(packet->fog >> 16);
+        ctx->fogOffset=(s16)packet->fog;
+    }
+    psp_gfx_dl_get_fog_projection(ctx->fogProjection,&fogProjection);
+    psp_gfx_dl_resolve_fog_values(ctx,1,&fogProjection,fogColor,&fogStart,&fogEnd);
+    if (fogEnd > fogStart) sceGuFog(fogStart,fogEnd,0xff000000);
     int material=-1;
     const Mtx* lastMtx=NULL;
     const Light* lastLight=NULL;
@@ -100,24 +116,29 @@ static void World_Render(PspGfxDlContext* ctx, u32 pool) {
         }
         if (lit) sceGuEnable(GU_LIGHTING); else sceGuDisable(GU_LIGHTING);
         if (inst->geometry&G_CULL_BACK) sceGuEnable(GU_CULL_FACE); else sceGuDisable(GU_CULL_FACE);
-        if (inst->geometry&G_FOG) sceGuEnable(GU_FOG); else sceGuDisable(GU_FOG);
+        if ((inst->geometry&G_FOG) && fogEnd > fogStart) sceGuEnable(GU_FOG); else sceGuDisable(GU_FOG);
         if (translucent) sceGuEnable(GU_BLEND); else sceGuDisable(GU_BLEND);
         sceGuDepthMask(translucent ? GU_TRUE : GU_FALSE);
         u32 color=(translucent || inst->setup==34) ? World_Color(inst->prim) : 0xffffffff;
-        if (inst->setup==49 || inst->setup==67)
+        if (inst->setup==49 || inst->setup==67) {
+            sceGuTexFunc(GU_TFX_BLEND,GU_TCC_RGBA);
+            sceGuTexEnvColor(color & 0xffffff);
             color=(World_Color(inst->env)&0xffffff) | (color&0xff000000);
+        } else {
+            sceGuTexFunc(GU_TFX_MODULATE,GU_TCC_RGBA);
+        }
         sceGuColor(color);
         if (lit) sceGuAmbientColor(color);
         for (int j=0;j<model->count;j++) {
             const WorldSpan* span=sSpans+model->first+j;
             int m=span->material<0 ? sGroundMaterials[inst->ground] : span->material;
+            if (inst->model==MODEL_aBoBaseShieldDL) m=sShieldMaterials[packet->shieldPhase];
             const WorldTexture* tex=sTextures+m;
             if (m!=material) {
                 sceGuTexMode(tex->alpha4 ? GU_PSM_4444 : GU_PSM_5551,0,0,1);
                 sceGuTexImage(0,tex->width,tex->height,tex->width,worldData+tex->offset);
                 sceGuTexWrap(tex->clampS ? GU_CLAMP : GU_REPEAT,tex->clampT ? GU_CLAMP : GU_REPEAT);
                 sceGuTexScale(1.0f/tex->width,1.0f/tex->height);
-                sceGuTexOffset(0,inst->model==MODEL_aBoBaseShieldDL ? (packet->tick%8)*2.0f/tex->height : 0);
                 material=m;
                 gWorldStats.materials++;
             }
