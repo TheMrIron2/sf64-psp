@@ -7,7 +7,7 @@ extern int Bench_SimulationFrame(void);
 
 typedef struct {
     unsigned tick, interval, frontend, pack, runs, clips, state, light, space, slots, compatibility;
-    unsigned ground, groundFallback, groundStrips, indices, culled;
+    unsigned ground, groundFallback, groundStrips, indices, culled, expanded, coverage;
     u16 native[WORLD_SOURCE_COUNT], candidates[WORLD_SOURCE_COUNT], missing[WORLD_SOURCE_COUNT];
 } CorneriaSample;
 
@@ -22,7 +22,9 @@ int Bench_Scene(void) { return 'c'; }
 
 void Bench_Arm(void) {
     FILE* file = fopen("host0:/corneria-mode.txt", "r");
-    gCorneriaTrial = file && fgetc(file) == '0' ? WORLD_CORNERIA_STOCK : WORLD_CORNERIA_TRIAL;
+    int mode = file ? fgetc(file) : '1';
+    gCorneriaTrial = mode == '0' ? WORLD_CORNERIA_STOCK : WORLD_CORNERIA_TRIAL;
+    gWorldExpanded = mode != 'b';
     if (file) fclose(file);
     scePowerSetClockFrequency(333, 333, 166);
     PspFrameScheduler_SetPresentationHz(60);
@@ -49,16 +51,16 @@ static void Corneria_SaveCapture(void) {
     unsigned i, j;
     FILE* file = fopen("host0:/corneria-run.csv", "w");
     if (!file) return;
-    fputs("tick,interval,frontend,pack,runs,clip,state,light,space,slots,compatibility,ground,ground_fallback,ground_strips,indices,culled", file);
+    fputs("tick,interval,frontend,pack,runs,clip,state,light,space,slots,compatibility,ground,ground_fallback,ground_strips,indices,culled,expanded,coverage", file);
     const char* names[] = {"other", "player", "actor", "scenery", "reflected", "ground_source"};
     for (j = 0; j < WORLD_SOURCE_COUNT; j++)
         fprintf(file, ",native_%s,candidate_%s,missing_%s", names[j], names[j], names[j]);
     fputc('\n', file);
     for (i = 0; i < sSampleCount; i++) {
         const CorneriaSample* r = &sSamples[i];
-        fprintf(file, "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u", r->tick, r->interval,
+        fprintf(file, "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u", r->tick, r->interval,
             r->frontend, r->pack, r->runs, r->clips, r->state, r->light, r->space, r->slots, r->compatibility,
-            r->ground, r->groundFallback, r->groundStrips, r->indices, r->culled);
+            r->ground, r->groundFallback, r->groundStrips, r->indices, r->culled, r->expanded, r->coverage);
         for (j = 0; j < WORLD_SOURCE_COUNT; j++) fprintf(file, ",%u,%u,%u", r->native[j], r->candidates[j], r->missing[j]);
         fputc('\n', file);
     }
@@ -73,6 +75,10 @@ static void Corneria_SaveCapture(void) {
             fclose(file);
         }
     }
+#ifdef NATIVE_CORNERIA_PROFILE
+    extern void World_SaveCompatibilityProfile(void);
+    World_SaveCompatibilityProfile();
+#endif
     file = fopen("host0:/corneria-done.txt", "w");
     if (file) {
         fprintf(file, "%u\n", sSampleCount);
@@ -96,7 +102,7 @@ static void Corneria_CaptureRow(unsigned frontend) {
         *sample = (CorneriaSample) {
             stats->tick, now - sLastPresentation, frontend, stats->packUs, stats->runs,
             stats->rejectedClip, stats->rejectedState, stats->rejectedLight, stats->rejectedSpace, stats->restoredSlots,
-            stats->compatibilityLeaves, stats->groundNative, stats->groundFallback, stats->groundSoftware, stats->indices, stats->culled,
+            stats->compatibilityLeaves, stats->groundNative, stats->groundFallback, stats->groundSoftware, stats->indices, stats->culled, stats->expandedMeshes, stats->coverageMeshes,
         };
         for (i = 0; i < WORLD_SOURCE_COUNT; i++) {
             sample->native[i] = stats->nativeBySource[i];

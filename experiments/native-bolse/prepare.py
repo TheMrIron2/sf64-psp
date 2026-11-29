@@ -5,6 +5,8 @@ import os
 
 manual = os.environ.get('NATIVE_BOLSE_MANUAL') == '1'
 capture = os.environ.get('NATIVE_CORNERIA_CAPTURE') == '1'
+profile = capture and os.environ.get('NATIVE_CORNERIA_PROFILE') == '1'
+profile_define = '#define NATIVE_CORNERIA_PROFILE\n' if profile else ''
 out = Path('build/experiments/native-bolse/manual-gen' if manual else 'build/experiments/native-bolse/gen')
 out.mkdir(parents=True, exist_ok=True)
 exp = 'experiments/native-bolse'
@@ -80,7 +82,7 @@ if manual:
          '    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_ACTOR);')])
     edit('src/psp/renderer_bridge.c', [
         ('#include <stdio.h>', '#include <stdio.h>\n' +
-         ('#define NATIVE_CORNERIA_CAPTURE\n' if capture else '') + f'#include "{exp}/manual.inc.c"'),
+         ('#define NATIVE_CORNERIA_CAPTURE\n' if capture else '') + profile_define + f'#include "{exp}/manual.inc.c"'),
         ('    sRendererInitAttempted = 1;', '    sRendererInitAttempted = 1;\n    World_ResetLogs();'),
         ('        PspGfxDevice_BeginFrame();', '        World_BeginPresentation();\n'
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        u32 captureStart = sceKernelGetSystemTimeLow();\n#endif\n'
@@ -105,7 +107,8 @@ else:
         ('        PspGfxDevice_Submit();','        u32 front = sceKernelGetSystemTimeLow();\n        PspGfxDevice_Submit();\n        u32 sync = sceKernelGetSystemTimeLow();'),
         ('        presented = PspGfxDevice_Present();','        Bench_Image();\n        presented = PspGfxDevice_Present();\n        if (presented) Bench_Record(task, front-start, sync-front);')])
 edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {',
-    f'#include "{exp}/render.inc.c"\n'
+    profile_define + f'#include "{exp}/render.inc.c"\n'
+    + (f'#include "{exp}/compat-profile.inc.c"\n' if profile else '')
     + (f'#include "{exp}/schedule-render.inc.c"\n#include "{exp}/ground-render.inc.c"\n' if manual else '')
     + 'static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {'),
     *([('        if (World_TryRegionMarker(ctx, cmd)) continue;',
@@ -125,6 +128,13 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
          '            pc = ground;\n'
          '            continue;\n'
          '        }')] if manual else []),
+    *([('            ctx->stats.nestedDlFollowed++;',
+        '            WorldProfileCall call = World_ProfileBegin(ctx, depth);\n'
+        '            unsigned profileCommands = ctx->stats.commandCount;\n'
+        '            ctx->stats.nestedDlFollowed++;'),
+       ('            if (noPush) {\n                return 1;',
+        '            World_ProfileEnd(&call, child, depth, ctx->stats.commandCount - profileCommands);\n'
+        '            if (noPush) {\n                return 1;')] if profile else []),
     ('        // Consume adjacent triangles', '''        if (cmd->words.w0 == WORLD_COMMAND) {
             psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
             World_Render(ctx, cmd->words.w1);

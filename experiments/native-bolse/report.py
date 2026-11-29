@@ -1,5 +1,6 @@
 """Compare PSPLink captures of the seeded world renderer windows."""
 import argparse
+from collections import defaultdict
 import csv
 import math
 import statistics
@@ -54,7 +55,8 @@ def compare_image(stock, native, tick, output, prefix='view', overlay_rows=12):
           f'{sum(abs(x-y) for x,y in zip(a,b))/len(a):.2f}/255')
 
 def report_corneria(root):
-    arms = [records(root/mode/'corneria-run.csv') for mode in ('0', '1')]
+    baseline = 'b' if (root/'b').is_dir() else '0'
+    arms = [records(root/mode/'corneria-run.csv') for mode in (baseline, '1')]
     common = set.intersection(*[{r['tick'] for r in arm} for arm in arms])
     windows = {
         'water and reflections': (2280, 2379),
@@ -64,7 +66,7 @@ def report_corneria(root):
     }
     for name, (first, last) in windows.items():
         print(f'{name} ({first}–{last})')
-        for label, arm in zip(('stock', 'native'), arms):
+        for label, arm in zip(('ordered baseline' if baseline == 'b' else 'stock', 'native'), arms):
             rows = [r for r in arm if r['tick'] in common and first <= r['tick'] <= last]
             if not rows:
                 raise ValueError(f'no matched {label} ticks for {name}')
@@ -75,7 +77,8 @@ def report_corneria(root):
                   f'packing {statistics.mean(pack_by_task.values())/1000:.3f} ms per simulation task')
             print('  per presentation', ', '.join(
                 f'{key} {avg(rows, key):.2f}' for key in ('runs', 'clip', 'culled', 'state', 'light', 'space',
-                    'slots', 'compatibility', 'ground', 'ground_fallback', 'ground_strips')))
+                    'slots', 'compatibility', 'ground', 'ground_fallback', 'ground_strips', 'expanded', 'coverage')
+                if key in rows[0]))
             for col in rows[0]:
                 if not col.startswith('candidate_'):
                     continue
@@ -84,24 +87,69 @@ def report_corneria(root):
                 if any(coverage):
                     print(f'  {source:12} native / candidates / unbaked calls ' +
                           ' / '.join(f'{value:.2f}' for value in coverage))
-    views = {p.name for p in (root/'0').glob('corneria-view-*.rgb565')}
+    views = {p.name for p in (root/baseline).glob('corneria-view-*.rgb565')}
     for path in sorted((root/'1').glob('corneria-view-*.rgb565')):
         if path.name in views:
             tick = path.stem.rsplit('-', 1)[-1]
-            compare_image(root/'0', root/'1', tick, root/f'paired-{tick}.png', 'corneria-view', 18)
+            compare_image(root/baseline, root/'1', tick, root/f'paired-{tick}.png', 'corneria-view', 18)
+
+
+def report_compat(trace, symbols):
+    addresses = {}
+    for line in symbols.read_text().splitlines():
+        fields = line.split()
+        if len(fields) == 3:
+            address, _, name = fields
+            addresses[int(address, 16)] = name
+    setup = next(addr for addr, name in addresses.items() if name == 'gRcpSetupDLs')
+    with trace.open() as stream:
+        _, runtime_anchor, broad, heavy = stream.readline().strip().split(',')
+        rows = list(csv.DictReader(stream))
+    displacement = int(runtime_anchor, 16) - setup
+    broad, heavy = int(broad), int(heavy)
+    if not broad or not heavy:
+        raise ValueError('missing samples in one of the city windows')
+
+    sums = defaultdict(lambda: [0, 0, 0, 0])
+    states = defaultdict(list)
+    for row in rows:
+        address = int(row['address'], 16) - displacement
+        offset = address - setup
+        name = (f'SETUPDL_{offset // 72}' if 0 <= offset < 88 * 72 and offset % 72 == 0
+                else addresses.get(address, f'ELF+{address:08x}'))
+        for i, key in enumerate(('visits', 'us', 'heavy_visits', 'heavy_us')):
+            sums[name][i] += int(row[key])
+        if int(row['heavy_us']):
+            states[name].append((int(row['heavy_us']), row['geometry'], row['render_mode'],
+                                 row['combine'], row['textured']))
+    print(f'{broad} broad city samples, {heavy} heaviest city samples')
+    print(f'{"Asset":36} Broad us / visits   Heavy us / visits  Heavy geometry/mode/combine/textured')
+    for name, (visits, us, heavy_visits, heavy_us) in sorted(sums.items(), key=lambda item: -item[1][3]):
+        if us / broad < 2:
+            continue
+        materials = ', '.join(f'{geo}/{mode}/{combine}/{tex} {elapsed/heavy:.0f}us'
+                              for elapsed, geo, mode, combine, tex in sorted(states[name], reverse=True)[:4])
+        print(f'{name:36} {us/broad:7.1f} / {visits/broad:4.1f}   '
+              f'{heavy_us/heavy:7.1f} / {heavy_visits/heavy:4.1f}   {materials}')
+    print(f'Total exclusive us per sample {sum(v[1] for v in sums.values())/broad:.1f} broad, '
+          f'{sum(v[3] for v in sums.values())/heavy:.1f} heaviest')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--corneria', type=Path, metavar='CAPTURE_DIR')
+    parser.add_argument('--compat', type=Path, nargs=2, metavar=('CSV', 'NM'))
     for name in ('control','native','isolated'):
         parser.add_argument(name, type=Path, nargs='?')
     args = parser.parse_args()
+    if args.compat:
+        report_compat(*args.compat)
+        return
     if args.corneria:
         report_corneria(args.corneria)
         return
     if not all((args.control, args.native, args.isolated)):
-        parser.error('supply the three Bolse capture directories or --corneria')
+        parser.error('supply the three Bolse capture directories, --corneria or --compat')
     control, native = (records(p/'frames.csv') for p in (args.control,args.native))
     for name in WINDOWS:
         arms = [window(rows,name) for rows in (control,native)]

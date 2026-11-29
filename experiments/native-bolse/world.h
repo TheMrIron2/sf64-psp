@@ -12,6 +12,7 @@ extern int gWorldMode;
 enum { WORLD_CORNERIA_STOCK, WORLD_CORNERIA_TRIAL, WORLD_CORNERIA_LOG, WORLD_CORNERIA_RETAINED,
        WORLD_CORNERIA_MODE_COUNT };
 extern volatile int gCorneriaTrial;
+extern int gWorldExpanded;
 typedef struct {
     const Mtx* matrix;
     const Light* light;
@@ -27,7 +28,7 @@ typedef struct {
     u32 prep, pack, gameDraw, signature;
 } WorldPacket;
 extern WorldPacket gWorldPackets[GFX_TASK_POOL_COUNT];
-int World_Model(const Gfx* child);
+int World_BolseModel(const Gfx* child);
 
 enum {
     WORLD_SOURCE_OTHER, WORLD_SOURCE_PLAYER, WORLD_SOURCE_ACTOR, WORLD_SOURCE_SCENERY,
@@ -66,6 +67,7 @@ typedef struct {
     unsigned region, corneriaTrial, nativeLeaves, streamedLeaves, compatibilityLeaves, restoredSlots;
     unsigned runs, nativeMeshes, rejectedClip, packUs, tick, candidates;
     unsigned rejectedState, rejectedLight, rejectedSpace, culled, groundFallback, groundNative, groundSoftware;
+    unsigned expandedMeshes, coverageMeshes;
     unsigned nativeBySource[WORLD_SOURCE_COUNT];
     const WorldSchedule* schedule;
 } WorldStats;

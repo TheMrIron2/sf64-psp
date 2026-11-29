@@ -30,7 +30,7 @@ for mode in "$@"; do
     ! rg -q 'Name: Star Fox 64' "$out/$mode/modules.log"
     printf '%s\n' "$mode" > "$host/corneria-mode.txt"
     shopt -s nullglob
-    for f in "$host"/{corneria-run.csv,corneria-done.txt,corneria-view-*.rgb565}; do
+    for f in "$host"/{corneria-run.csv,corneria-done.txt,corneria-compat.csv,corneria-view-*.rgb565}; do
         [[ ! -f "$f" ]] || mv "$f" "$out/$mode/prior-${f##*/}"
     done
     timeout 15 pspsh -e './corneria-world/starfox64.psp.prx' > "$out/$mode/launch.log" 2>&1
@@ -44,5 +44,6 @@ for mode in "$@"; do
         exit 1
     fi
     mv "$host"/{corneria-run.csv,corneria-done.txt,corneria-view-*.rgb565} "$out/$mode/"
+    if [[ -s "$host/corneria-compat.csv" ]]; then mv "$host/corneria-compat.csv" "$out/$mode/"; fi
     wc -l "$out/$mode/corneria-run.csv"
 done

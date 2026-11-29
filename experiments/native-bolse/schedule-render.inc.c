@@ -2,7 +2,8 @@ extern void World_GuLights(const PspGfxGuMeshLighting* lighting);
 
 int World_CorneriaModel(const Gfx* child) {
     int model = World_Model(child);
-    return model >= 0 && sWorldMeshInfo[model].outputs ? model : -1;
+    const WorldMeshInfo* asset = model >= 0 ? &sWorldMeshInfo[model] : NULL;
+    return asset && asset->outputs && (gWorldExpanded || !asset->expanded) ? model : -1;
 }
 
 u32 World_ModelWrites(unsigned model) {
@@ -45,7 +46,7 @@ typedef struct {
     u32 geometry, projection, fog, fogColor, color;
     unsigned modelview;
     WorldTextureBinding binding;
-    int active, setup, filter, fogEnabled;
+    int active, setup, filter, fogEnabled, coverage, premultiplied, alphaTest;
 } WorldRunState;
 
 static void World_ScheduleInfo(const Gfx* cmd) {
@@ -55,10 +56,13 @@ static void World_ScheduleInfo(const Gfx* cmd) {
     gWorldStats.schedule = schedule;
     gWorldStats.packUs = schedule->packUs;
     gWorldStats.tick = schedule->tick;
+#ifdef NATIVE_CORNERIA_PROFILE
+    World_ProfileSample(schedule->tick);
+#endif
     gWorldStats.candidates += schedule->count;
 }
 
-static int World_CorneriaSetup(PspGfxDlContext* ctx) {
+static int World_CorneriaSetup(PspGfxDlContext* ctx, const WorldMeshInfo* asset) {
     const u32 required = G_ZBUFFER | G_SHADE | G_SHADING_SMOOTH;
     const u32 flags = G_ZBUFFER | G_SHADE | G_SHADING_SMOOTH | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR;
     const u32 opaque = G_RM_FOG_SHADE_A | G_RM_AA_ZB_OPA_SURF2;
@@ -66,10 +70,23 @@ static int World_CorneriaSetup(PspGfxDlContext* ctx) {
     const u32 high = G_AD_PATTERN | G_CD_MAGICSQ | G_CK_NONE | G_TC_FILT | G_TF_BILERP | G_TT_NONE |
                      G_TL_TILE | G_TD_CLAMP | G_TP_PERSP | G_CYC_2CYCLE | G_PM_NPRIMITIVE;
     u32 low = ctx->otherModeL;
-    if ((ctx->geometryMode & flags) != required || (ctx->geometryMode & G_CULL_BOTH) == G_CULL_BOTH ||
-        (ctx->otherModeH & ~(3u << G_MDSFT_TEXTFILT)) != (high & ~(3u << G_MDSFT_TEXTFILT)) ||
-        !ctx->textureEnabled || ctx->textureScaleS != 0xffff || ctx->textureScaleT != 0xffff ||
-        ctx->terrainDepthBias) return -1;
+    if ((ctx->geometryMode & G_CULL_BOTH) == G_CULL_BOTH || !ctx->textureEnabled ||
+        ctx->textureScaleS != 0xffff || ctx->textureScaleT != 0xffff || ctx->terrainDepthBias) return -1;
+
+    if (asset->coverage) {
+        const u32 geometry = ctx->geometryMode & (flags | G_LIGHTING | G_FOG);
+        const u32 other = ctx->otherModeH & ~(3u << G_MDSFT_TEXTFILT);
+        const u32 standard = high & ~(3u << G_MDSFT_TEXTFILT);
+        const u32 single = (standard & ~(3u << G_MDSFT_CYCLETYPE)) | G_CYC_1CYCLE;
+        if (ctx->combineMode != PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA || !ctx->combineUsesTextureAlpha) return -1;
+        if (low == (G_RM_ZB_CLD_SURF | G_RM_ZB_CLD_SURF2) && geometry == G_ZBUFFER && other == single)
+            return 64;
+        if (low == (G_RM_FOG_SHADE_A | G_RM_ZB_CLD_SURF2) && geometry == (required | G_FOG) && other == standard)
+            return 66;
+        return -1;
+    }
+    if ((ctx->geometryMode & flags) != required ||
+        (ctx->otherModeH & ~(3u << G_MDSFT_TEXTFILT)) != (high & ~(3u << G_MDSFT_TEXTFILT))) return -1;
 
     if (low == opaque || low == edge) {
         if (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA) return low == edge ? 57 : 29;
@@ -115,12 +132,38 @@ static void World_RunExit(PspGfxDlContext* ctx, WorldRunState* state) {
     }
 }
 
+static void World_ApplyCoverage(PspGfxDlContext* ctx, WorldRunState* state, const WorldTexture* texture,
+                                int setup) {
+    int premultiplied = texture->alpha != WORLD_ALPHA_IA16;
+    int alphaTest = texture->alpha == WORLD_ALPHA_IA16 ? 1 :
+                    texture->alpha == WORLD_ALPHA_RGBA16 && setup == 66 ? 2 : 0;
+    u32 color = psp_gfx_dl_pack_rgba_u8(ctx->primitiveR, ctx->primitiveG, ctx->primitiveB,
+                                       ctx->primitiveA, premultiplied);
+
+    if (state->premultiplied != premultiplied) {
+        sceGuBlendFunc(GU_ADD, premultiplied ? GU_FIX : GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0xffffff, 0);
+        state->premultiplied = premultiplied;
+    }
+    if (state->alphaTest != alphaTest) {
+        if (alphaTest) {
+            sceGuAlphaFunc(GU_GREATER, alphaTest == 2 ? 127 : 0, 255);
+            sceGuEnable(GU_ALPHA_TEST);
+        } else sceGuDisable(GU_ALPHA_TEST);
+        state->alphaTest = alphaTest;
+    }
+    if (state->color != color) {
+        sceGuColor(color);
+        state->color = color;
+    }
+}
+
 static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const WorldDraw* draw, int setup,
-                           const PspGfxGuMeshLighting* lighting, int lightChanged) {
+                           const PspGfxGuMeshLighting* lighting, int lightChanged, const n64psp_mat4f* modelview) {
     const WorldModel* model = &sModels[draw->model];
     u32 geometry = ctx->geometryMode;
     int cull = geometry & G_CULL_BOTH;
     int lit = lighting != NULL;
+    int coverage = sWorldMeshInfo[draw->model].coverage;
     u32 color = setup == 27 || setup == 34 ? psp_gfx_dl_primitive_color(ctx) : 0xffffffff;
     u32 fog = ((u32)(u16)ctx->fogMul << 16) | (u16)ctx->fogOffset;
     u32 fogColor = GU_RGBA(ctx->fogR, ctx->fogG, ctx->fogB, 255);
@@ -134,12 +177,18 @@ static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const Wor
         World_GuLeave();
         World_SetProjection(ctx);
         sceGuEnable(GU_DEPTH_TEST);
-        sceGuDepthMask(GU_FALSE);
-        sceGuDisable(GU_BLEND);
         state->binding.material = -1;
     }
-    if (first || state->modelview != ctx->modelviewSerial)
-        sceGuSetMatrix(GU_MODEL, (const ScePspFMatrix4*)&ctx->alignedMatrices.modelview);
+    if (first || state->coverage != coverage) {
+        sceGuDepthMask(coverage ? GU_TRUE : GU_FALSE);
+        if (coverage) sceGuEnable(GU_BLEND);
+        else sceGuDisable(GU_BLEND);
+        state->premultiplied = -1;
+        state->alphaTest = -1;
+        state->color = coverage ? ~psp_gfx_dl_primitive_color(ctx) : ~color;
+    }
+    if (first || state->modelview != ctx->modelviewSerial || state->coverage != coverage)
+        sceGuSetMatrix(GU_MODEL, (const ScePspFMatrix4*)modelview);
     if (first || cull != (state->geometry & G_CULL_BOTH)) {
         if (cull) {
             sceGuEnable(GU_CULL_FACE);
@@ -151,15 +200,15 @@ static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const Wor
         else sceGuDisable(GU_LIGHTING);
     }
     if (lit && (first || lightChanged || !state->lighting)) World_GuLights(lighting);
-    if (first || state->color != color || state->lighting != lighting || lightChanged)
+    if (!coverage && (first || state->color != color || state->lighting != lighting || lightChanged))
         World_SetTint(color, lit, setup == 27);
     if (first || state->setup != setup) {
         sceGuTexFunc(setup == 33 || setup == 60 ? GU_TFX_REPLACE : GU_TFX_MODULATE,
                      setup == 34 ? GU_TCC_RGB : GU_TCC_RGBA);
-        if (setup == 57 || setup == 60) {
+        if (!coverage && (setup == 57 || setup == 60)) {
             sceGuAlphaFunc(GU_GREATER, 127, 255);
             sceGuEnable(GU_ALPHA_TEST);
-        } else {
+        } else if (!coverage) {
             sceGuDisable(GU_ALPHA_TEST);
         }
     }
@@ -179,6 +228,7 @@ static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const Wor
     }
     for (j = 0; j < model->count; j++) {
         const WorldSpan* span = &sSpans[model->first + j];
+        if (coverage) World_ApplyCoverage(ctx, state, &sTextures[span->material], setup);
         World_BindSpan(&state->binding, span->material, 0xffffffff);
         World_DrawSpan(span, (const WorldVertex*)(worldData + span->vertices));
     }
@@ -186,7 +236,8 @@ static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const Wor
     state->active = 1;
     state->geometry = geometry;
     state->setup = setup;
-    state->color = color;
+    if (!coverage) state->color = color;
+    state->coverage = coverage;
     state->lighting = lighting;
     state->filter = filter;
     state->modelview = ctx->modelviewSerial;
@@ -297,23 +348,29 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
     for (i = 0; i < run->count; i++) {
         const WorldDraw* draw = &schedule->draws[run->first + i];
         const WorldModel* model = &sModels[draw->model];
+        const WorldMeshInfo* asset = &sWorldMeshInfo[draw->model];
         const PspGfxGuMeshLighting* lighting = NULL;
         const char* reason;
         int setup;
 
         for (; pc < draw->call; pc++) World_ApplyState(ctx, pc, &lastSetup);
         pc = draw->call + 1;
-        setup = allowed ? World_CorneriaSetup(ctx) : -1;
+        setup = allowed ? World_CorneriaSetup(ctx, asset) : -1;
         if (setup < 0) {
             gWorldStats.rejectedState++;
             reason = "packet-state";
         } else {
-            const WorldMeshInfo* asset = &sWorldMeshInfo[draw->model];
             const n64psp_mat4f* mv = &ctx->alignedMatrices.modelview;
             const n64psp_mat4f* pr = &ctx->alignedMatrices.projection;
+            n64psp_mat4f biased __attribute__((aligned(16)));
             int wantsLight = (ctx->geometryMode & G_LIGHTING) && setup != 33 && setup != 34 && setup != 60;
             int clip, lightChanged = 0;
             psp_gfx_dl_prepare_batch_matrices(ctx);
+            if (asset->coverage) {
+                biased = *mv;
+                biased.m[3][2] += PSP_GFX_DL_DEPTH_BIAS_VIEW;
+                mv = &biased;
+            }
             clip = World_ClassifyMesh(asset, mv, pr, guardBand ? 4.0f : 1.0f);
             if (clip == WORLD_CLIP_OUTSIDE) {
                 state.last = draw;
@@ -340,12 +397,14 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
                 reason = "packet-list-space";
             } else {
                 if (!state.active) gWorldStats.runs++;
-                World_DrawMesh(ctx, &state, draw, setup, lighting, lightChanged);
+                World_DrawMesh(ctx, &state, draw, setup, lighting, lightChanged, mv);
                 if (draw->live) {
                     World_RestoreTexture(ctx, draw);
                     World_RestoreSlots(ctx, draw);
                 }
                 gWorldStats.nativeMeshes++;
+                gWorldStats.expandedMeshes += asset->expanded && !asset->coverage;
+                gWorldStats.coverageMeshes += asset->coverage;
                 gWorldStats.nativeBySource[draw->source]++;
                 continue;
             }
@@ -354,7 +413,14 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
         if (gWorldStats.corneriaTrial == WORLD_CORNERIA_LOG)
             World_Fallback(ctx->worldLevel, reason, NULL, model->source, G_DL << 24, (u32)model->source, setup);
         lastSetup = NULL;
+#ifdef NATIVE_CORNERIA_PROFILE
+        WorldProfileCall call = World_ProfileBegin(ctx, depth);
+        unsigned commands = ctx->stats.commandCount;
+#endif
         psp_gfx_dl_run_internal(ctx, model->source, depth + 1);
+#ifdef NATIVE_CORNERIA_PROFILE
+        World_ProfileEnd(&call, model->source, depth, ctx->stats.commandCount - commands);
+#endif
     }
     World_RunExit(ctx, &state);
     return pc;

@@ -1,5 +1,6 @@
 """Bake the seeded Bolse world into GE triangle streams and swizzled materials."""
 from pathlib import Path
+from functools import cache
 import math
 import re
 import struct
@@ -11,6 +12,14 @@ OUT.mkdir(parents=True, exist_ok=True)
 ROOT = Path('src/assets')
 names = set(Path(__file__).with_name('models.txt').read_text().split())
 corneria_models = set(Path(__file__).with_name('corneria-packets.txt').read_text().split()) if corneria else set()
+extra_models = {}
+if corneria:
+    for line in Path(__file__).with_name('corneria-extra.txt').read_text().splitlines():
+        model, *flags = line.split()
+        if flags not in ([], ['coverage']):
+            raise ValueError((model, flags))
+        extra_models[model] = bool(flags)
+corneria_models.update(extra_models)
 names |= corneria_models
 arrays, lists, groups = {}, {}, {}
 for source in sorted(ROOT.glob('*/*.c')):
@@ -35,38 +44,80 @@ def store(data):
     return offset
 
 textures, materials, spans, models = {}, [], [], []
-def read_pixels(group, name, fmt):
-    p = group / f'{name}.{fmt}.inc.c'
-    if not p.is_file():
-        p, = ROOT.glob(f'*/{p.name}')
-    return [int(v, 16) for v in re.findall(r'0x[\da-fA-F]+', p.read_text())]
+@cache
+def pixel_file(group, name, fmt=None):
+    pattern = f'{name}.{fmt or "*"}' + '.inc.c'
+    local = list(group.glob(pattern))
+    matches = local or list(ROOT.glob(f'*/{pattern}'))
+    path, = matches
+    return path
+
+def read_pixels(path):
+    return [int(v, 16) for v in re.findall(r'0x[\da-fA-F]+', path.read_text())]
 
 def transfer(value, maximum):
     linear = value * 255 // maximum
     encoded = math.isqrt(linear * 255)
     return (encoded * maximum + 127) // 255
 
-def texture(group, name, w, h, wrap, palette, scroll=0):
-    key = (name, w, h, wrap, palette, scroll)
+def rgba8888(r, g, b, a):
+    return r | (g << 8) | (b << 16) | (a << 24)
+
+def coverage_pixels(pix, w, h, fmt):
+    if fmt == 'rgba16':
+        opaque = [p for p in pix[:w*h] if p & 1]
+        dark = all(max(p >> 11, (p >> 6) & 31, (p >> 1) & 31) <= 2 for p in opaque)
+        if dark and 0 < len(opaque) < w*h:
+            weights = (1, 2, 1)
+            def alpha(x, y):
+                total = sum(
+                    255 * wx * wy * (pix[min(h-1, max(0, y+dy)) * w + min(w-1, max(0, x+dx))] & 1)
+                    for dy, wy in zip((-1, 0, 1), weights) for dx, wx in zip((-1, 0, 1), weights)
+                )
+                return (total + 8) // 16
+            return [rgba8888(0, 0, 0, alpha(x, y)) for y in range(h) for x in range(w)], 'GU_PSM_8888'
+        lut = [transfer(i, 31) for i in range(32)]
+        return [lut[v>>11] | (lut[(v>>6)&31]<<5) | (lut[(v>>1)&31]<<10) | 0x8000 if v & 1 else 0
+                for v in pix], 'GU_PSM_5551'
+    if fmt == 'rgba32':
+        def premultiply(v, shift, a):
+            rgb = transfer((v >> shift) & 255, 255)
+            return (rgb * a + 127) // 255
+        return [rgba8888(*(premultiply(v, shift, v & 255) for shift in (24, 16, 8)), v & 255)
+                for v in pix], 'GU_PSM_8888'
+    if fmt == 'ia16':
+        def decode(v):
+            intensity = transfer(v >> 8, 255)
+            alpha = max(0, ((v & 255) - 32) * 255 + 111) // 223
+            return rgba8888(intensity, intensity, intensity, alpha)
+        return [decode(v) for v in pix], 'GU_PSM_8888'
+    raise ValueError(fmt)
+
+def texture(group, name, w, h, wrap, palette, scroll=0, coverage=False):
+    key = (name, w, h, wrap, palette, scroll, coverage)
     if key in textures:
         return textures[key]
-    path = next(ROOT.glob(f'*/{name}.*.inc.c'))
+    path = pixel_file(group, name)
     fmt = path.name.split('.')[1]
-    pix = read_pixels(path.parent, name, fmt)
+    pix = read_pixels(path)
     if fmt in ('ci4', 'ci8'):
-        lut = read_pixels(group, palette, 'tlut')
+        lut = read_pixels(pixel_file(group, palette, 'tlut'))
         if fmt == 'ci4':
             pix = [index for value in pix for index in (value >> 4, value & 15)]
         pix = [lut[v] for v in pix]
-    if fmt in ('rgba16', 'ci4', 'ci8'):
-        lut = [transfer(i, 31) for i in range(32)]
-        pix = [lut[v>>11] | (lut[(v>>6)&31]<<5) | (lut[(v>>1)&31]<<10) | ((v&1)<<15) for v in pix]
-    elif fmt == 'ia8':
-        pix = [transfer(v>>4, 15)*0x111 + ((v&15)<<12) for v in pix]
-    else:
-        raise ValueError((name,fmt))
     if w*h > len(pix):
         raise ValueError((name,w,h,len(pix)))
+    if coverage:
+        pix, psm = coverage_pixels(pix, w, h, fmt)
+    elif fmt in ('rgba16', 'ci4', 'ci8'):
+        lut = [transfer(i, 31) for i in range(32)]
+        pix = [lut[v>>11] | (lut[(v>>6)&31]<<5) | (lut[(v>>1)&31]<<10) | ((v&1)<<15) for v in pix]
+        psm = 'GU_PSM_5551'
+    elif fmt == 'ia8':
+        pix = [transfer(v>>4, 15)*0x111 + ((v&15)<<12) for v in pix]
+        psm = 'GU_PSM_4444'
+    else:
+        raise ValueError((name, fmt))
     dims = [max(8, n * (2 if mode.startswith('G_TX_MIRROR') else 1)) for n, mode in zip((w,h),wrap)]
     def address(x, n, mode):
         if 'CLAMP' in mode:
@@ -75,12 +126,16 @@ def texture(group, name, w, h, wrap, palette, scroll=0):
             return n-1-x%n
         return x%n
     width,height = dims
+    block = 4 if psm == 'GU_PSM_8888' else 8
     texels = [pix[((address(y,h,wrap[1])+scroll)%h)*w+address(x,w,wrap[0])]
-              for by in range(0,height,8) for bx in range(0,width,8)
-              for y in range(by,by+8) for x in range(bx,bx+8)]
-    offset=store(struct.pack(f'<{len(texels)}H',*texels))
+              for by in range(0,height,8) for bx in range(0,width,block)
+              for y in range(by,by+8) for x in range(bx,bx+block)]
+    code = 'I' if block == 4 else 'H'
+    offset=store(struct.pack(f'<{len(texels)}{code}',*texels))
     idx=len(materials)
-    materials.append((offset,width,height,int(fmt=='ia8'),int('CLAMP' in wrap[0]),int('CLAMP' in wrap[1])))
+    alpha = {'rgba16': 'WORLD_ALPHA_RGBA16', 'rgba32': 'WORLD_ALPHA_RGBA32', 'ia16': 'WORLD_ALPHA_IA16'}
+    materials.append((offset, width, height, psm, int('CLAMP' in wrap[0]), int('CLAMP' in wrap[1]),
+                      alpha[fmt] if coverage else 'WORLD_ALPHA_DEFAULT'))
     textures[key]=idx
     return idx
 
@@ -101,6 +156,11 @@ for name, body in sorted(lists.items()):
     final_slots = {}
     batches=[]
     strict = name in corneria_models
+    coverage = extra_models.get(name, False)
+    formats = {('G_IM_FMT_RGBA', 'G_IM_SIZ_16b'): 'rgba16'}
+    if coverage:
+        formats.update({('G_IM_FMT_RGBA', 'G_IM_SIZ_32b'): 'rgba32', ('G_IM_FMT_IA', 'G_IM_SIZ_16b'): 'ia16'})
+    image_format = tile_format = None
     command_index = 0
     image_index = tile_index = size_index = -1
     render_tile = re.compile(r'G_TX_(?:NO)?MIRROR \| G_TX_(?:WRAP|CLAMP)')
@@ -112,14 +172,16 @@ for name, body in sorted(lists.items()):
             w,h=map(int,fields[dim:dim+2])
             wrap=tuple(fields[dim+3:dim+5])
             if strict:
-                if (fields[1:3] != ['G_IM_FMT_RGBA', 'G_IM_SIZ_16b'] or fields[5] != '0' or
+                image_format = tile_format = tuple(fields[1:3])
+                if (image_format not in formats or fields[5] != '0' or
                         fields[8:10] != [str(w.bit_length()-1), str(h.bit_length()-1)] or
                         fields[10:] != ['G_TX_NOLOD'] * 2):
                     raise ValueError((name, cmd, fields))
                 image_index, tile_index, size_index = command_index, command_index + 5, command_index + 6
         elif cmd=='DPSetTextureImage':
             image=fields[-1]
-            if strict and fields[:-1] != ['G_IM_FMT_RGBA', 'G_IM_SIZ_16b', '1']:
+            image_format = tuple(fields[:2])
+            if strict and (image_format not in formats or fields[2] != '1'):
                 raise ValueError((name, cmd, fields))
             image_index = command_index
         elif cmd=='DPLoadTLUT_pal256':
@@ -135,7 +197,8 @@ for name, body in sorted(lists.items()):
             size_index = command_index
         elif cmd=='DPSetTile' and fields[4]=='G_TX_RENDERTILE':
             wrap=(fields[9], fields[6])
-            if strict and (fields[:2] != ['G_IM_FMT_RGBA', 'G_IM_SIZ_16b'] or int(fields[3],0) or
+            tile_format = tuple(fields[:2])
+            if strict and (tile_format not in formats or int(fields[3],0) or
                            fields[5] != '0' or fields[8] != 'G_TX_NOLOD' or fields[11] != 'G_TX_NOLOD'):
                 raise ValueError((name, cmd, fields))
             tile_index = command_index
@@ -152,9 +215,10 @@ for name, body in sorted(lists.items()):
             if strict and (min(image_index,tile_index,size_index) < 0 or
                            min(w,h) < 8 or (w & (w-1)) or (h & (h-1)) or
                            any(not render_tile.fullmatch(mode) for mode in wrap) or
-                           not (group / f'{image}.rgba16.inc.c').is_file()):
+                           image_format != tile_format or
+                           pixel_file(group, image).name.split('.')[1] != formats[image_format]):
                 raise ValueError((name, 'nonlocal or unsupported texture', image, w, h, wrap))
-            mat=texture(group,image,w,h,wrap,palette) if image else -1
+            mat=texture(group,image,w,h,wrap,palette,coverage=coverage) if image else -1
             if not batches or batches[-1][0] != mat:
                 batches.append((mat, []))
             batches[-1][1].extend(slots[int(v)] for i,v in enumerate(fields) if i%4!=3)
@@ -211,10 +275,11 @@ for name, body in sorted(lists.items()):
             outputs.append(f'[{slot}] = &{sym}[{index}]')
         mask = sum(1 << slot for slot in final_slots)
         corneria_rows.append(f'    [MODEL_{name}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
-                            f'{vectors}, {{{", ".join(outputs)}}} }},')
+                            f'{vectors}, {{{", ".join(outputs)}}}, '
+                            f'{int(name in extra_models)}, {int(coverage)} }},')
 
 shield_key, = (key for key in textures if key[0] == 'aBoBaseShieldTex')
-shield = [texture(ROOT/'ast_bolse',*shield_key[:-1],scroll=phase*2) for phase in range(8)]
+shield = [texture(ROOT/'ast_bolse',*shield_key[:-2],scroll=phase*2) for phase in range(8)]
 header.append('static const unsigned sShieldMaterials[] = {'+', '.join(map(str,shield))+'};')
 header.extend([f'extern Gfx {name}[];' for name,_,_ in models])
 header.append('enum { '+', '.join('MODEL_'+n for n,_,_ in models)+', MODEL_COUNT };')
@@ -230,4 +295,4 @@ if corneria_models:
 (OUT/'geometry.inc.c').write_text('\n'.join(header)+'\n')
 (OUT/'geometry.bin').write_bytes(blob)
 print(f'{len(models)} models, {len(spans)} spans, {len(materials)} textures, {len(blob)} bytes, '
-      f'{sum(t[1]*t[2]*2 for t in materials)} texture bytes')
+      f'{sum(t[1]*t[2]*(4 if t[3] == "GU_PSM_8888" else 2) for t in materials)} texture bytes')

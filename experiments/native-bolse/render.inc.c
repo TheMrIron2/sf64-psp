@@ -4,7 +4,8 @@
 extern void World_GuEnter(void);
 extern void World_GuLeave(void);
 
-typedef struct { unsigned offset; u16 width,height; u8 alpha4,clampS,clampT; } WorldTexture;
+enum { WORLD_ALPHA_DEFAULT, WORLD_ALPHA_RGBA16, WORLD_ALPHA_RGBA32, WORLD_ALPHA_IA16 };
+typedef struct { unsigned offset; u16 width,height; u8 psm,clampS,clampT,alpha; } WorldTexture;
 typedef struct { unsigned vertices,indices; short material; u16 count,vertexCount; } WorldSpan;
 typedef struct { const Gfx* source; u16 first,count; } WorldModel;
 typedef struct { float u,v; u8 normal[4]; float x,y,z; } WorldVertex;
@@ -14,6 +15,7 @@ typedef struct {
     u16 image, tile, size;
     float center[3], extent[3];
     const Vtx* slots[32];
+    u8 expanded, coverage;
 } WorldMeshInfo;
 #endif
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
@@ -27,24 +29,33 @@ extern const u8 worldData[];
 __asm__(".pushsection .rodata\n.balign 64\nworldData:\n.incbin \"" WORLD_DATA_PATH "\"\n.popsection");
 
 int World_Model(const Gfx* child) {
-    static short table[256];
+    static short table[MODEL_COUNT < 128 ? 256 : 512];
+    const unsigned mask = ARRAY_COUNT(table) - 1;
     _Static_assert(MODEL_COUNT * 2 < ARRAY_COUNT(table), "world model table capacity");
     static int ready;
     if (!ready) {
         for (unsigned i=0; i<MODEL_COUNT; i++) {
-            unsigned k=((uintptr_t)sModels[i].source >> 3) & 255;
-            while (table[k]) k=(k+1)&255;
+            unsigned k=((uintptr_t)sModels[i].source >> 3) & mask;
+            while (table[k]) k=(k+1)&mask;
             table[k]=i+1;
         }
         ready=1;
     }
-    unsigned k=((uintptr_t)child >> 3) & 255;
+    unsigned k=((uintptr_t)child >> 3) & mask;
     while (table[k]) {
         int id=table[k]-1;
         if (sModels[id].source == child) return id;
-        k=(k+1)&255;
+        k=(k+1)&mask;
     }
     return -1;
+}
+
+int World_BolseModel(const Gfx* child) {
+    int model = World_Model(child);
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    if (model >= 0 && sWorldMeshInfo[model].expanded) return -1;
+#endif
+    return model;
 }
 
 static u32 World_Color(u32 rgba) {
@@ -54,7 +65,7 @@ static u32 World_Color(u32 rgba) {
 
 static void World_BindTexture(int material) {
     const WorldTexture* tex = &sTextures[material];
-    sceGuTexMode(tex->alpha4 ? GU_PSM_4444 : GU_PSM_5551, 0, 0, 1);
+    sceGuTexMode(tex->psm, 0, 0, 1);
     sceGuTexImage(0, tex->width, tex->height, tex->width, worldData + tex->offset);
     sceGuTexWrap(tex->clampS ? GU_CLAMP : GU_REPEAT, tex->clampT ? GU_CLAMP : GU_REPEAT);
 }

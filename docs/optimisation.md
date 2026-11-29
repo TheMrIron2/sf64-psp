@@ -3011,3 +3011,123 @@ rock at the horizon, and red damage flashes.
 The playable PRX booted to the normal startup sequence over PSPLink.
 The EBOOT payload was checked byte for byte against that PRX. Launch
 from the Memory Stick remains a manual check.
+
+### Heavy city Tripods and smoke
+
+The accepted ordered renderer was profiled on PSP Go at the same Fast GU
+settings. A separate build sampled the first presentation of every fourth
+simulation tick in 2840–2999. It collected 40 samples, including 10 in
+2920–2959. The profiler timed compatibility display-list dispatches,
+subtracted nested call time, and grouped the costs by asset and incoming
+material state. A dispatch can include a pending compatibility batch flush.
+Profiles exclude most top-level state and inline geometry work, so the
+totals describe the sampled dispatches. The performance build compiles
+out the diagnostic hooks.
+
+| Compatibility workload | Ticks 2840–2999, ms/sample | Ticks 2920–2959, ms/sample |
+| --- | ---: | ---: |
+| Tripod skeleton limbs 4F0, 58E0 and 8A90 | 2.178 | 2.525 |
+| Smoke2 and planet fire smoke frame 10 | 1.868 | 2.171 |
+| Three city door meshes | 0.400 | 0.742 |
+| Spy Eye event actor | 0.279 | 0.438 |
+| Setup lists 29 and 64 | 0.408 | 0.569 |
+| Bump 4 compatibility clipping | 0.380 | 0.600 |
+| Gold ring with CI8 palette and texture generation | 0.306 | 0.308 |
+| All timed compatibility dispatches | 8.338 | 10.087 |
+
+The Tripod limbs come from `EVID_TRIPOD` in `ActorEvent_Draw` and the
+three lists in `aTripodSkel`. The existing skeleton traversal still
+produces each interpolatable matrix. The mesh baker now resolves immutable
+textures shared across asset groups. It uses that support for the Tripod,
+Spy Eye and city door limbs. The same path also covers the pole and ruins.
+
+Smoke2 and the planet fire smoke animation now run as ordered coverage
+draws under the existing primitive-modulate cloud setups 64 and 66.
+The generator bakes the compatibility premultiplied RGBA and softened
+IA16 alpha representations. The renderer supplies the original live
+primitive colour, fog, depth test and view-space depth bias, with depth
+writes disabled. The world stream preserves effect order and restores
+the original texture state at compatibility boundaries. The existing
+GE clip tests and ground path still apply. The Bolse producer excludes
+the added Corneria packets and retains its accepted texture payload.
+
+[Sampled compatibility profile](../build/experiments/native-bolse/captures/city-compat-profile/report.txt)
+
+#### Same-executable PSP Go results
+
+Both arms used Fast GU at 333 MHz with 60 Hz interpolation and active
+Async ME audio. The baseline ran the accepted ordered packet set.
+Frontend time ends at device submission and packing is averaged once
+per sampled simulation task.
+
+| Window | Baseline → expanded FPS | Baseline → expanded frontend | Baseline → expanded p95 interval | Compatibility leaves/presentation |
+| --- | ---: | ---: | ---: | ---: |
+| Heavy city, 2840–2999 | 47.93 → 59.54 | 16.509 → 11.232 ms | 27.009 → 22.636 ms | 55.22 → 13.50 |
+| Heaviest stretch, 2920–2959 | 41.35 → 58.31 | 18.569 → 12.577 ms | 28.777 → 22.427 ms | 61.44 → 17.41 |
+
+The heaviest stretch averaged 20.13 new conventional mesh draws and
+22.14 coverage draws per presentation. It averaged 0.213 ms of packing
+per native simulation task. The two ground tiles used the existing
+strip implementation. The paired water and city screenshots have a
+mean absolute RGB difference of at most 0.02/255 below the overlay.
+These comparisons cover sampled camera positions and effect phases.
+
+[Comparison report and captures](../build/experiments/native-bolse/captures/city-expanded-verified/report.txt) ·
+[Heavy-city visual pair](../build/experiments/native-bolse/captures/city-expanded-verified/paired-2925.png)
+
+#### Remaining compatibility work
+
+The separate follow-up profile sampled the same 40 and 10 presentations
+by tick. In the heaviest window, timed compatibility dispatches totalled
+3.536 ms per sample. The largest individual leaf was the gold ring at
+0.432 ms, followed by clipping for Building 1 and Bump 4 at 0.384 and
+0.373 ms. Setup 64 averaged 0.341 ms across the remaining particle and
+effect draws, including any batch flush charged to it. The bomb item,
+red laser shot and star effect used about 0.22–0.23 ms each. These
+costs are spread across several materials. Water, cockpit glass,
+specialised glows and clip-crossing geometry retain compatibility.
+
+[Follow-up compatibility profile](../build/experiments/native-bolse/captures/city-compat-after/report.txt)
+
+#### Reproduction
+
+With the shared PSPLink Type B device attached and the existing HostFS
+root served, build the capture executable and compare the two ordered
+modes. Mode `b` retains the accepted packet set. Mode `1` enables
+the added packets. Both modes use the same PRX.
+
+```sh
+NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh
+bash experiments/native-bolse/run-corneria.sh city-expanded-verified b 1
+python3 experiments/native-bolse/report.py --corneria build/experiments/native-bolse/captures/city-expanded-verified
+```
+
+The separate compatibility-profiling build uses the following commands.
+Choose a fresh output label for each new run and preserve the symbols
+from its ELF before rebuilding.
+
+```sh
+NATIVE_CORNERIA_CAPTURE=1 NATIVE_CORNERIA_PROFILE=1 bash experiments/native-bolse/build-manual.sh
+psp-nm -n build/experiments/native-bolse/manual/starfox64.psp.elf > /tmp/sf64-city-residual.nm
+bash experiments/native-bolse/run-corneria.sh city-compat-after 1
+python3 experiments/native-bolse/report.py --compat build/experiments/native-bolse/captures/city-compat-after/1/corneria-compat.csv /tmp/sf64-city-residual.nm
+```
+
+Build the standard-startup Fast GU executable and the GU-only Bolse check.
+
+```sh
+bash experiments/native-bolse/build-manual.sh
+python3 experiments/native-bolse/assets.py
+python3 experiments/native-bolse/prepare.py
+make -f Makefile -f experiments/native-bolse/native.mk -j12 PSP_GFX_BACKEND=gu BUILD_DIR=build/experiments/native-bolse/bench psp
+bash experiments/native-bolse/run.sh city-bolse-check n
+```
+
+The playable build is [EBOOT.PBP](../build/experiments/native-bolse/manual/EBOOT.PBP).
+For a manual pass, check the Tripod limbs in motion, the smokestacks and
+fires as their opacity changes, and smoke occlusion behind city geometry.
+
+The GU-only Bolse check averaged 59.94 FPS in the centre and 59.81 FPS
+at the edge. Both windows used one native pass per presentation with
+matching gameplay signatures against the accepted Bolse capture.
+[Bolse regression data](../build/experiments/native-bolse/captures/city-bolse-check/frames.csv)

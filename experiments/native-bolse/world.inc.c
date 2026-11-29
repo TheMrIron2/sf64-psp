@@ -99,7 +99,7 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
                     current.textureScale = 0xffffffff;
                     geometryChanged = 0;
                 } else {
-                    int id = World_Model(child);
+                    int id = World_BolseModel(child);
                     if (id < 0 || !lastMatrix || !lastSetup ||
                         packet->count == ARRAY_COUNT(packet->instances)) goto fallback;
                     current.model = id;

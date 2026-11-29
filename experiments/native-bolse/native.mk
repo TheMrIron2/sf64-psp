@@ -47,4 +47,5 @@ endif
 
 ifdef CAPTURE
 $(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/corneria-capture.inc.c
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/compat-profile.inc.c
 endif

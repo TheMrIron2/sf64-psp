@@ -6,6 +6,7 @@ int gWorldMode = 1;
 int World_Gu(void) { return PspGfxBackend_IsGu(); }
 WorldStats gWorldStats;
 volatile int gCorneriaTrial = WORLD_CORNERIA_TRIAL;
+int gWorldExpanded = 1;
 #ifdef NATIVE_CORNERIA_CAPTURE
 #include "experiments/native-bolse/corneria-capture.inc.c"
 #endif
