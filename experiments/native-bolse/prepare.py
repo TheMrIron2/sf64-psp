@@ -8,7 +8,8 @@ exp = 'experiments/native-bolse'
 def edit(source, changes):
     data = Path(source).read_text()
     for old, new in changes:
-        if data.count(old) != 1:
+        expected = 6 if source == 'src/engine/fox_bg.c' and 'gSPDisplayList(gMasterDisp++, aCoGroundOnRailsDL)' in old else 1
+        if data.count(old) != expected:
             raise ValueError((source, old))
         data = data.replace(old, new)
     p = out / Path(source).name
@@ -26,16 +27,63 @@ if not manual:
     edit('src/overlays/ovl_menu/fox_map.c', [('void Map_Update(void) {', 'void Map_Update(void) {\n    if (sMapState == MAP_PROLOGUE) gControllerPress[gMainController].button |= START_BUTTON;'), ('#include "../../mods/levelselect.c"',
           f'#include "{out}/levelselect.c"')])
 edit('src/engine/fox_display.c', [('void Display_Update(void) {',
-    f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'),
-    ('    Background_DrawSun();','    Background_DrawSun();\n    if (World_Enabled()) { worldStart = gMasterDisp; worldTime = sceKernelGetSystemTimeLow(); }'),
-    ('    BonusText_DrawAll();','    if (worldStart) World_Build(worldStart, &gMasterDisp, worldTime);\n    BonusText_DrawAll();')])
+    f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'
+    + ('\n    int nativeRegion = World_RegionEnabled();' if manual else '')),
+    ('    Background_DrawSun();','    Background_DrawSun();\n    if (World_Enabled()) { worldStart = gMasterDisp; worldTime = sceKernelGetSystemTimeLow(); }'
+    + ('''
+    if (nativeRegion) {
+        gMasterDisp->words.w0 = WORLD_REGION_COMMAND;
+        (gMasterDisp++)->words.w1 = LEVEL_CORNERIA;
+    }''' if manual else '')),
+    ('    BonusText_DrawAll();','    if (worldStart) World_Build(worldStart, &gMasterDisp, worldTime);'
+    + ('''
+    if (nativeRegion) {
+        gMasterDisp->words.w0 = WORLD_REGION_COMMAND;
+        (gMasterDisp++)->words.w1 = WORLD_REGION_END;
+    }''' if manual else '') + '\n    BonusText_DrawAll();')])
 if manual:
+    edit('src/engine/fox_bg.c', [
+        ('void Background_DrawGround(void) {',
+         f'#include "{exp}/world.h"\nvoid Background_DrawGround(void) {{'),
+        ('                gSPDisplayList(gMasterDisp++, aCoGroundOnRailsDL);',
+         '''                if (gGroundSurface != SURFACE_WATER && World_RegionEnabled() &&
+                    (gCorneriaTrial == WORLD_CORNERIA_TRIAL || gCorneriaTrial == WORLD_CORNERIA_LOG)) {
+                    gMasterDisp->words.w0 = WORLD_GROUND_COMMAND;
+                    (gMasterDisp++)->words.w1 = 0;
+                }
+                gSPDisplayList(gMasterDisp++, aCoGroundOnRailsDL);''')])
+    edit('src/engine/fox_edisplay.c', [
+        ('void Object_DrawAll(s32 cullDirection) {',
+         f'#include "{exp}/scenery-pack.inc.c"\nvoid Object_DrawAll(s32 cullDirection) {{'),
+        ('        for (i = 0, scenery = &gScenery[0]; i < ARRAY_COUNT(gScenery); i++, scenery++) {',
+         '        WorldSceneryPacket* packet = World_SceneryBegin(cullDirection);\n'
+         '        for (i = 0, scenery = &gScenery[0]; i < ARRAY_COUNT(gScenery); i++, scenery++) {'),
+        ('                if (cullDirection > 0) {\n                    Display_SetSecondLight(&scenery->obj.pos);',
+         '                Gfx* marker = NULL;\n'
+         '                if (packet && scenery->info.drawType == 0 && gLight3Brightness <= 0.01f) {\n'
+         '                    marker = gMasterDisp++;\n'
+         '                    gSPNoOp(marker);\n'
+         '                }\n'
+         '                if (cullDirection > 0) {\n                    Display_SetSecondLight(&scenery->obj.pos);'),
+        ('                Scenery_Draw(scenery, cullDirection);',
+         '                Scenery_Draw(scenery, cullDirection);\n'
+         '                if (marker) World_SceneryAppend(packet, marker, sceKernelGetSystemTimeLow());')])
     edit('src/psp/renderer_bridge.c', [
         ('#include <stdio.h>', '#include <stdio.h>\n#include "experiments/native-bolse/manual.inc.c"'),
-        ('        PspGfxDevice_BeginFrame();', '        gWorldStats.passes = 0;\n        PspGfxDevice_BeginFrame();'),
+        ('    sRendererInitAttempted = 1;', '    sRendererInitAttempted = 1;\n    World_ResetLogs();'),
+        ('        PspGfxDevice_BeginFrame();', '        World_BeginPresentation();\n        PspGfxDevice_BeginFrame();'),
+        ('            PspGfxDl_Run(dl, taskIndex, NULL);',
+         '            u32 worldStart = sceKernelGetSystemTimeLow();\n'
+         '            PspGfxDl_Run(dl, taskIndex, NULL);\n'
+         '            World_RecordFrontend(sceKernelGetSystemTimeLow() - worldStart);'),
+        ('        presented = PspGfxDevice_Present();', '        presented = PspGfxDevice_Present();\n'
+         '        if (presented) World_RecordPresentation(sceKernelGetSystemTimeLow());\n'
+         '        World_FlushFallbacks();'),
+        ('    PspOverlay_End();\n    return 1;',
+         '    if (perf && gWorldStats.region) World_DrawCorneriaOverlay();\n    PspOverlay_End();\n    return 1;'),
         ('        PspOverlay_Rect(0, 0, width * 6, 8, 0xFF000000);',
-         '        if (World_Enabled() && width > 0 && (unsigned)width < sizeof(text))\n'
-         '            width += snprintf(text + width, sizeof(text) - width, " %s", gWorldStats.passes ? "NATIVE" : "FALLBACK");\n'
+         '        if (width > 0 && (unsigned)width < sizeof(text))\n'
+         '            width += World_Overlay(text + width, sizeof(text) - width);\n'
          '        PspOverlay_Rect(0, 0, width * 6, 8, 0xFF000000);')])
 else:
     edit('src/psp/renderer_bridge.c', [('#include <stdio.h>', f'#include <stdio.h>\n#include "{exp}/bench.inc.c"'),
@@ -43,7 +91,19 @@ else:
         ('        PspGfxDevice_Submit();','        u32 front = sceKernelGetSystemTimeLow();\n        PspGfxDevice_Submit();\n        u32 sync = sceKernelGetSystemTimeLow();'),
         ('        presented = PspGfxDevice_Present();','        Bench_Image();\n        presented = PspGfxDevice_Present();\n        if (presented) Bench_Record(task, front-start, sync-front);')])
 edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {',
-    f'#include "{exp}/render.inc.c"\nstatic int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {{'),
+    f'#include "{exp}/render.inc.c"\n'
+    + (f'#include "{exp}/scenery-render.inc.c"\n#include "{exp}/ground-render.inc.c"\n' if manual else '')
+    + 'static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {'),
+    *([('        if (World_TryRegionMarker(ctx, cmd)) continue;',
+         '        if (World_TryRegionMarker(ctx, cmd)) continue;\n'
+         '        if (cmd->words.w0 == WORLD_SCENERY_COMMAND) {\n'
+         '            pc = World_RenderScenery(ctx, cmd, pc);\n'
+         '            continue;\n'
+         '        }\n'
+         '        if (cmd->words.w0 == WORLD_GROUND_COMMAND) {\n'
+         '            pc = World_RenderGround(ctx, pc);\n'
+         '            continue;\n'
+         '        }')] if manual else []),
     ('        // Consume adjacent triangles', '''        if (cmd->words.w0 == WORLD_COMMAND) {
             psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
             World_Render(ctx, cmd->words.w1);
@@ -56,6 +116,12 @@ edit('src/psp/gfx/gfx_psp_backend_gu.c', [('void PspGfxBackendGu_EndFrame(void) 
 void World_GuLeave(void) {
     psp_gfx_gu_state_invalidate();
 }
+''' + ('''static void psp_gfx_gu_set_mesh_lighting(const PspGfxGuMeshLighting* lighting);
+void World_GuSceneryLights(const PspGfxGuMeshLighting* lighting) {
+    psp_gfx_gu_set_mesh_lighting(lighting);
+    sceGuColorMaterial(0);
+}
+''' if manual else '') + '''
 void PspGfxBackendGu_EndFrame(void) {''')])
 if not manual:
     edit('src/psp/gfx/gfx_psp_gu_device.c', [

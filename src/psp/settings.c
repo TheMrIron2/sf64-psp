@@ -222,6 +222,9 @@ void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault
         if (psp_settings_read(backup)) sRecoveredBackup = 1;
         else psp_settings_read(temporary);
     }
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    sGraphicsQuality = PSP_GRAPHICS_FAST;
+#endif
     sActiveGraphicsQuality = sGraphicsQuality;
     PspFrameInterpolation_SetVfpuMatrixLerp(sVfpuMatrixLerp);
 }

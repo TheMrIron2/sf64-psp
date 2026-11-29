@@ -3,7 +3,12 @@ extern int World_Gu(void);
 #include "src/psp/renderer.h"
 
 #ifdef NATIVE_BOLSE_MANUAL
-extern void World_Status(int active, u32 w0, u32 w1, int setup, u32 base);
+extern void World_Status(int level, int active, u32 w0, u32 w1, int setup, u32 base);
+
+int World_RegionEnabled(void) {
+    return gCurrentLevel == LEVEL_CORNERIA && gCamCount == 1 && gWorldMode &&
+           PspSettings_UseFastGraphics() && World_Gu();
+}
 #endif
 u32 sOps[256], sTargets[512], sTargetCount;
 int World_Enabled(void) {
@@ -165,7 +170,7 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     *end = start+1+count;
     packet->pack = sceKernelGetSystemTimeLow()-now;
 #ifdef NATIVE_BOLSE_MANUAL
-    World_Status(1, 0, 0, -1, (u32)gRcpSetupDLs);
+    World_Status(gCurrentLevel, 1, 0, 0, -1, (u32)gRcpSetupDLs);
 #endif
     return;
 fallback:
@@ -174,10 +179,10 @@ fallback:
         u32 w0 = cmd < *end ? cmd->words.w0 : 0;
         u32 w1 = cmd < *end ? cmd->words.w1 : 0;
         unsigned long offset = w1 - (u32)gRcpSetupDLs;
-        int setup = -1;
+        int setup = lastSetup ? (int)((lastSetup->words.w1 - (u32)gRcpSetupDLs) / sizeof(gRcpSetupDLs[0])) : -1;
         if ((w0 >> 24) == (u8)G_DL && offset < sizeof(gRcpSetupDLs) && offset % sizeof(gRcpSetupDLs[0]) == 0)
             setup = offset / sizeof(gRcpSetupDLs[0]);
-        World_Status(0, w0, w1, setup, (u32)gRcpSetupDLs);
+        World_Status(gCurrentLevel, 0, w0, w1, setup, (u32)gRcpSetupDLs);
     }
 #endif
     gWorldStats.missed++;

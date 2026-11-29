@@ -8,6 +8,14 @@ typedef struct { unsigned offset; u16 width,height; u8 alpha4,clampS,clampT; } W
 typedef struct { unsigned vertices,indices; short material; u16 count,vertexCount; } WorldSpan;
 typedef struct { const Gfx* source; u16 first,count; } WorldModel;
 typedef struct { float u,v; u8 normal[4]; float x,y,z; } WorldVertex;
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+typedef struct {
+    u32 outputs;
+    u16 image, tile, size;
+    float bounds[2][3];
+    const Vtx* slots[32];
+} WorldSceneryAsset;
+#endif
 #include "build/experiments/native-bolse/gen/geometry.inc.c"
 extern const u8 worldData[];
 __asm__(".pushsection .rodata\n.balign 64\nworldData:\n.incbin \"build/experiments/native-bolse/gen/geometry.bin\"\n.popsection");
@@ -35,6 +43,20 @@ int World_Model(const Gfx* child) {
 static u32 World_Color(u32 rgba) {
     return GU_RGBA(gPspGfxColorTransferLut[rgba >> 24], gPspGfxColorTransferLut[(rgba >> 16) & 255],
                    gPspGfxColorTransferLut[(rgba >> 8) & 255], rgba & 255);
+}
+
+static const WorldTexture* World_BindTexture(int material) {
+    const WorldTexture* tex = &sTextures[material];
+    sceGuTexMode(tex->alpha4 ? GU_PSM_4444 : GU_PSM_5551, 0, 0, 1);
+    sceGuTexImage(0, tex->width, tex->height, tex->width, worldData + tex->offset);
+    sceGuTexWrap(tex->clampS ? GU_CLAMP : GU_REPEAT, tex->clampT ? GU_CLAMP : GU_REPEAT);
+    return tex;
+}
+
+static int World_ResolveModelview(const Mtx* matrix, Matrix* output) {
+    if (PspFrameInterpolation_ResolveMatrix(matrix, G_MTX_LOAD, output)) return 1;
+    __builtin_memcpy(output, matrix, sizeof(*output));
+    return 0;
 }
 
 static void World_Light(const Light* light) {
@@ -103,9 +125,7 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
         const WorldInstance* inst=packet->instances+i;
         const WorldModel* model=sModels+inst->model;
         if (lastMtx!=inst->matrix) {
-            Matrix interpolated __attribute__((aligned(16)));
-            int lerp=PspFrameInterpolation_ResolveMatrix(inst->matrix,G_MTX_LOAD,&interpolated);
-            __builtin_memcpy(&modelview, lerp ? (const void*)&interpolated : (const void*)inst->matrix, sizeof(modelview));
+            int lerp=World_ResolveModelview(inst->matrix, &modelview);
             sceGuSetMatrix(GU_MODEL,(const ScePspFMatrix4*)&modelview);
             gWorldStats.interp+=lerp;
             lastMtx=inst->matrix;
@@ -141,9 +161,7 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
             if (inst->model==MODEL_aBoBaseShieldDL) m=sShieldMaterials[packet->shieldPhase];
             const WorldTexture* tex=sTextures+m;
             if (m!=material) {
-                sceGuTexMode(tex->alpha4 ? GU_PSM_4444 : GU_PSM_5551,0,0,1);
-                sceGuTexImage(0,tex->width,tex->height,tex->width,worldData+tex->offset);
-                sceGuTexWrap(tex->clampS ? GU_CLAMP : GU_REPEAT,tex->clampT ? GU_CLAMP : GU_REPEAT);
+                World_BindTexture(m);
                 material=m;
                 gWorldStats.materials++;
                 textureScale = ~inst->textureScale;

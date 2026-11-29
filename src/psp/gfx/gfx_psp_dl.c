@@ -336,6 +336,10 @@ typedef struct {
 typedef struct {
     PspGfxDlStats stats;
     u32 taskIndex;
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    const Gfx* worldCall;
+    int worldRegion, worldLevel, worldSetup;
+#endif
 #if PROFILE_HW_COUNTERS
     u32 commandSource;
     u32 commandSourceStartUs;
@@ -6307,6 +6311,9 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 
 static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {
     const Gfx* pc = dl;
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    int worldReported = 0;
+#endif
 
     if (dl == NULL) {
         return 0;
@@ -6324,6 +6331,13 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         u8 opcode = psp_gfx_dl_opcode(cmd);
         u32 triangleProjectionSerial = 0;
 
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+        if (ctx->worldRegion && !worldReported &&
+            (opcode == PSP_GFX_OP_F3D_TRI1 || opcode == PSP_GFX_OP_F3D_TRI2)) {
+            World_CompatibilityLeaf(ctx, dl, cmd, "interpreted");
+            worldReported = 1;
+        }
+#endif
         // Consume adjacent triangles without repeating state command dispatch
         while ((opcode == PSP_GFX_OP_F3D_TRI1) || (opcode == PSP_GFX_OP_F3D_TRI2)) {
 #if PROFILE_HW_COUNTERS
@@ -6396,6 +6410,9 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
             opcode = psp_gfx_dl_opcode(cmd);
         }
 
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+        if (World_TryRegionMarker(ctx, cmd)) continue;
+#endif
         if ((opcode == G_NOOP) && PSP_RENDERER_DL_MARKER_MATCH(cmd->words.w1)) {
 #if PSP_GFX_BACKEND_GU
             if (cmd->words.w1 == PSP_AQUAS_PARTICLE_MARKER) {
@@ -6715,6 +6732,10 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
                                         ? cmd->words.w0 & 0xFu : 0;
 
                 if (texturePrefix < 5 || texturePrefix > 8) texturePrefix = 0;
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+                if (ctx->worldRegion && gWorldStats.corneriaTrial == WORLD_CORNERIA_LOG)
+                    World_TrackCall(ctx, cmd, child);
+#endif
                 sRetainedContinuations[depth] = noPush ? NULL : (const n64psp_mesh_command*) pc;
                 sRetainedCallerLevels |= 1u << depth;
                 if (!psp_gfx_dl_retained_dispatch(ctx, child, depth + 1, texturePrefix)) {
@@ -6723,6 +6744,11 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
                     } else if (!psp_gfx_dl_native_leaf_dispatch(ctx, child, depth + 1)) {
                         psp_gfx_dl_run_internal(ctx, child + texturePrefix, depth + 1);
                     }
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+                    else if (ctx->worldRegion) {
+                        World_CompatibilityLeaf(ctx, child, cmd, "compiled-compatibility");
+                    }
+#endif
                 }
                 sRetainedCallerLevels &= ~(1u << depth);
             } else
@@ -6903,6 +6929,11 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 
         if (!psp_gfx_dl_is_noop_state(opcode)) {
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+            if (ctx->worldRegion && gWorldStats.corneriaTrial == WORLD_CORNERIA_LOG)
+                World_Fallback(ctx->worldLevel, "unsupported-opcode", NULL, dl,
+                               cmd->words.w0, cmd->words.w1, ctx->worldSetup);
+#endif
             psp_gfx_dl_count_unsupported(ctx, opcode);
         }
     }

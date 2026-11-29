@@ -35,5 +35,13 @@ endif
 $(eval $(call hook,src/overlays/ovl_i4/fox_bo,))
 
 ifdef MANUAL
+$(eval $(call hook,src/engine/fox_bg,))
+$(eval $(call hook,src/engine/fox_edisplay,$(EXP)/scenery-pack.inc.c))
 $(BUILD_DIR)/src/engine/fox_display.o: CFLAGS += -DNATIVE_BOLSE_MANUAL
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_retained_sources.o \
+$(BUILD_DIR)/src/psp/settings.o $(BUILD_DIR)/src/psp/menu.o: CFLAGS += -DPSP_NATIVE_WORLD_EXPERIMENT
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/regions.inc.c $(EXP)/scenery-render.inc.c $(EXP)/ground-render.inc.c build/experiments/native-bolse/gen/ground.inc.c
+$(BUILD_DIR)/src/psp/menu.o: $(EXP)/world.h
+$(BUILD_DIR)/retained_assets.h $(BUILD_DIR)/retained_assets.inc.c: $(EXP)/corneria-models.txt $(EXP)/corneria-shared.txt
+NATIVE_RETAINED_ARGS := --experimental-retained src/assets/ast_corneria/ast_corneria.c $(EXP)/corneria-models.txt $(EXP)/corneria-shared.txt
 endif

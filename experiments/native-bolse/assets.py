@@ -3,11 +3,14 @@ from pathlib import Path
 import math
 import re
 import struct
+import sys
 
 OUT = Path('build/experiments/native-bolse/gen')
 OUT.mkdir(parents=True, exist_ok=True)
 ROOT = Path('src/assets')
 names = set(Path(__file__).with_name('models.txt').read_text().split())
+scenery = set(Path(__file__).with_name('corneria-scenery.txt').read_text().split()) if '--corneria' in sys.argv else set()
+names |= scenery
 arrays, lists, groups = {}, {}, {}
 for source in sorted(ROOT.glob('*/*.c')):
     if source.stem != source.parent.name:
@@ -80,16 +83,26 @@ def texture(group, name, w, h, wrap, palette, scroll=0):
     textures[key]=idx
     return idx
 
+def rows(data):
+    return ',\n'.join('    {'+', '.join(map(str,row))+'}' for row in data)
+
 repeat=('G_TX_WRAP','G_TX_WRAP')
 ground=[texture(ROOT/'ast_bolse',f'aBoGroundTex{i}',32,32,repeat,None) for i in (1,2)]
 arcmap=[]
+scenery_rows = []
+scenery_vertices = set()
 for name, body in sorted(lists.items()):
     group=groups[name]
     image, palette=None,None
     w=h=0
     wrap=repeat
     slots={}
+    final_slots = {}
     batches=[]
+    strict = name in scenery
+    command_index = 0
+    image_index = tile_index = size_index = -1
+    render_tile = re.compile(r'G_TX_(?:NO)?MIRROR \| G_TX_(?:WRAP|CLAMP)')
     for cmd,args in re.findall(r'gs(\w+)\(([^\n]*)\)',body):
         fields=[s.strip() for s in args.split(',')]
         if cmd in ('DPLoadTextureBlock', 'DPLoadTextureBlock_4b'):
@@ -97,8 +110,17 @@ for name, body in sorted(lists.items()):
             dim = 2 if cmd.endswith('_4b') else 3
             w,h=map(int,fields[dim:dim+2])
             wrap=tuple(fields[dim+3:dim+5])
+            if strict:
+                if (fields[1:3] != ['G_IM_FMT_RGBA', 'G_IM_SIZ_16b'] or fields[5] != '0' or
+                        fields[8:10] != [str(w.bit_length()-1), str(h.bit_length()-1)] or
+                        fields[10:] != ['G_TX_NOLOD'] * 2):
+                    raise ValueError((name, cmd, fields))
+                image_index, tile_index, size_index = command_index, command_index + 5, command_index + 6
         elif cmd=='DPSetTextureImage':
             image=fields[-1]
+            if strict and fields[:-1] != ['G_IM_FMT_RGBA', 'G_IM_SIZ_16b', '1']:
+                raise ValueError((name, cmd, fields))
+            image_index = command_index
         elif cmd=='DPLoadTLUT_pal256':
             palette=fields[0]
         elif cmd=='DPLoadTLUT_pal16':
@@ -107,8 +129,15 @@ for name, body in sorted(lists.items()):
             palette=fields[1]
         elif cmd=='DPSetTileSize':
             w,h=(1+int(v,0)//4 for v in fields[-2:])
+            if strict and (fields[0] != 'G_TX_RENDERTILE' or any(int(v,0) for v in fields[1:3])):
+                raise ValueError((name, cmd, fields))
+            size_index = command_index
         elif cmd=='DPSetTile' and fields[4]=='G_TX_RENDERTILE':
             wrap=(fields[9], fields[6])
+            if strict and (fields[:2] != ['G_IM_FMT_RGBA', 'G_IM_SIZ_16b'] or int(fields[3],0) or
+                           fields[5] != '0' or fields[8] != 'G_TX_NOLOD' or fields[11] != 'G_TX_NOLOD'):
+                raise ValueError((name, cmd, fields))
+            tile_index = command_index
         elif cmd=='SPVertex':
             target,count,slot=fields
             sym,off=re.fullmatch(r'&?(\w+)(?:\[(\d+)\])?',target).groups()
@@ -117,7 +146,13 @@ for name, body in sorted(lists.items()):
                 v=arrays[sym][idx]
                 if len(v)!=10: raise ValueError((sym,idx,v))
                 slots[int(slot)+i]=(v,idx)
+                final_slots[int(slot)+i] = (sym, idx)
         elif cmd in ('SP1Triangle','SP2Triangles'):
+            if strict and (min(image_index,tile_index,size_index) < 0 or
+                           min(w,h) < 8 or (w & (w-1)) or (h & (h-1)) or
+                           any(not render_tile.fullmatch(mode) for mode in wrap) or
+                           not (group / f'{image}.rgba16.inc.c').is_file()):
+                raise ValueError((name, 'nonlocal or unsupported texture', image, w, h, wrap))
             mat=texture(group,image,w,h,wrap,palette) if image else -1
             if not batches or batches[-1][0] != mat:
                 batches.append((mat, []))
@@ -125,6 +160,14 @@ for name, body in sorted(lists.items()):
         elif cmd not in {'DPSetTile','DPTileSync','DPLoadSync','DPPipeSync','DPLoadBlock','SPTexture','DPSetTextureLUT',
                          'SPEndDisplayList','SPClearGeometryMode','SPSetGeometryMode'}:
             raise ValueError((name,cmd))
+        if strict:
+            if cmd not in {'DPLoadTextureBlock','DPSetTextureImage','DPSetTile','DPSetTileSize','DPTileSync',
+                           'DPLoadSync','DPPipeSync','DPLoadBlock','SPVertex','SP1Triangle','SP2Triangles',
+                           'SPEndDisplayList'}:
+                raise ValueError((name, cmd))
+            if cmd == 'DPLoadBlock' and (fields[0] != 'G_TX_LOADTILE' or any(int(v,0) for v in fields[1:3])):
+                raise ValueError((name, cmd, fields))
+            command_index += 7 if cmd == 'DPLoadTextureBlock' else 1
     if name=='aBoGroundTileDL':
         # Partition the four thousand unit tile before GE clipping
         batches.clear()
@@ -153,9 +196,19 @@ for name, body in sorted(lists.items()):
         io=store(struct.pack(f'<{len(indices)}H',*indices))
         spans.append((vo,io,mat,len(indices),len(verts)))
     models.append((name,first,len(spans)-first))
+    if strict:
+        vertices = [v for _, stream in batches for v, _ in stream]
+        if not vertices or any(not any(v[6:9]) for v in vertices) or max(final_slots) >= 32:
+            raise ValueError((name, 'scenery vertex format'))
+        bounds = [[fn(v[axis] for v in vertices) for axis in range(3)] for fn in (min,max)]
+        outputs = []
+        for slot, (sym, index) in sorted(final_slots.items()):
+            scenery_vertices.add(sym)
+            outputs.append(f'[{slot}] = &{sym}[{index}]')
+        mask = sum(1 << slot for slot in final_slots)
+        scenery_rows.append(f'    [MODEL_{name}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
+                            f'{{{rows(bounds)}}}, {{{", ".join(outputs)}}} }},')
 
-def rows(data):
-    return ',\n'.join('    {'+', '.join(map(str,row))+'}' for row in data)
 shield_key, = (key for key in textures if key[0] == 'aBoBaseShieldTex')
 shield = [texture(ROOT/'ast_bolse',*shield_key[:-1],scroll=phase*2) for phase in range(8)]
 header.append('static const unsigned sShieldMaterials[] = {'+', '.join(map(str,shield))+'};')
@@ -166,6 +219,10 @@ header.append('static const WorldSpan sSpans[] = {\n'+rows(spans)+'\n};')
 header.append('static const WorldModel sModels[] = {\n'+rows(models)+'\n};')
 header.append('static const u8 sArcMap[] = {'+', '.join(map(str,arcmap))+'};')
 header.append('static const unsigned sGroundMaterials[] = {'+', '.join(map(str,ground))+'};')
+if scenery:
+    header.extend(f'extern Vtx {name}[];' for name in sorted(scenery_vertices))
+    header.append('static const WorldSceneryAsset sSceneryAssets[MODEL_COUNT] = {\n' +
+                  '\n'.join(scenery_rows) + '\n};')
 (OUT/'geometry.inc.c').write_text('\n'.join(header)+'\n')
 (OUT/'geometry.bin').write_bytes(blob)
 print(f'{len(models)} models, {len(spans)} spans, {len(materials)} textures, {len(blob)} bytes, '

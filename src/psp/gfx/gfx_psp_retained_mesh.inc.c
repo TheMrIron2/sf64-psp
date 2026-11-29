@@ -3,6 +3,13 @@
 
 #include "gfx_psp_retained_sources.h"
 
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#include "experiments/native-bolse/regions.inc.c"
+#define RETAINED_REJECT(reason) World_RejectLeaf(ctx, child, experiment, reason)
+#else
+#define RETAINED_REJECT(reason) 0
+#endif
+
 static PspGfxDlRetainedCache* sRetainedCache;
 
 static int psp_gfx_dl_retained_materials(const PspGfxDlContext* ctx) {
@@ -108,6 +115,9 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_vertices(PspGfxDlConte
             b = psp_gfx_color_transfer_u8(vertex->color[2]);
         }
         if (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA) a = 255;
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+        if (ctx->combineMode == PSP_GFX_DL_COMBINE_DECAL_RGBA) r = g = b = 255;
+#endif
         vertices[j].color = psp_gfx_dl_pack_rgba_u8(r, g, b, a, ctx->effectiveMaterial.classification.premultiplied);
         vertices[j].x = vertex->position[0];
         vertices[j].y = vertex->position[1];
@@ -118,7 +128,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_vertices(PspGfxDlConte
 }
 
 static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting(const PspGfxDlContext* ctx,
-                                                              const PspGfxRetainedProgram* program) {
+                                                              int hasZeroNormal) {
     PspGeLightingMode mode = PspSettings_GetGeLighting();
     u32 count = ctx->groupedLightCount ? ctx->groupedLightCount : ctx->lightCount;
     const n64psp_directional_lightf* lights = ctx->groupedLightCount ? sPspGfxDlGroupedLightingLights :
@@ -128,7 +138,7 @@ static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting(const PspGfxDlCo
     u8 r, g, b;
     float gain;
 
-    if (mode == PSP_GE_LIGHTING_OFF || !(ctx->geometryMode & G_LIGHTING) || count > 2 || program->hasZeroNormal) {
+    if (mode == PSP_GE_LIGHTING_OFF || !(ctx->geometryMode & G_LIGHTING) || count > 2 || hasZeroNormal) {
         return NULL;
     }
     if (sPspGfxDlRetainedLightingValid) return lighting;
@@ -234,7 +244,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_material(PspGfxDlConte
 
 static void psp_gfx_dl_retained_draw(PspGfxDlContext* ctx, u8* stream, int discard,
                                     const PspGfxRetainedProgram* program, const PspGfxGuMeshLighting* lighting,
-                                    u32 texturePrefix) {
+                                    const void* staticVertices, u32 texturePrefix) {
     u32 i;
     PspGfxDlFogProjection fogProjection;
     float fogColor[4], fogStart, fogEnd;
@@ -267,7 +277,8 @@ static void psp_gfx_dl_retained_draw(PspGfxDlContext* ctx, u8* stream, int disca
 
             spanLighting = stream && ctx->effectiveMaterial.classification.premultiplied ? NULL : lighting;
             if (!stream) {
-                vertices = program->geVertices + vertexFirst;
+                vertices = lighting ? (const void*) ((const PspGfxGuLitVertex*) staticVertices + vertexFirst)
+                                    : (const void*) ((const PspGfxVertex*) staticVertices + vertexFirst);
                 if (PspGfxTextureHandle_IsValid(ctx->effectiveMaterial.texture)) {
                     uvTransform = (PspGfxGuMeshUv) {
                         ctx->textureUvMulS, ctx->textureUvMulT, ctx->textureUvAddS, ctx->textureUvAddT,
@@ -332,8 +343,15 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     void* stream = NULL;
     const PspGfxRetainedProgram* program;
     const PspGfxGuMeshLighting* lighting;
+    const void* staticVertices = NULL;
     u32 commandsCount, slot;
-    int discard, admitted, persistent;
+    int discard, admitted, guardBand, possiblePremul, opaqueAlpha, allowExperiment = 0;
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    const char* experiment;
+    int extraDecal, extraDepth;
+#else
+    enum { extraDecal = 0, extraDepth = 0 };
+#endif
 
     slot = PspGfxRetainedSource_Find(child, &commandsCount);
 
@@ -342,36 +360,50 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         return 0;
     }
 
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    allowExperiment = ctx->worldRegion && gWorldStats.corneriaTrial == WORLD_CORNERIA_RETAINED;
+    if (sRetainedExperimentOnly[slot] && !allowExperiment) return 0;
+    experiment = allowExperiment ? sRetainedExperimentNames[slot] : NULL;
+    extraDepth = experiment && !(ctx->geometryMode & G_ZBUFFER) &&
+        !(ctx->otherModeL & (Z_CMP | Z_UPD)) && !psp_gfx_dl_blend_enabled(ctx);
+    extraDecal = experiment && ctx->combineMode == PSP_GFX_DL_COMBINE_DECAL_RGBA &&
+        !(ctx->geometryMode & G_LIGHTING) && ctx->textureEnabled;
+#endif
+
     sRetainedStats.fallbacks++;
     if (depth >= PSP_GFX_DL_MAX_DEPTH || ctx->stats.commandCount > PSP_GFX_DL_MAX_COMMANDS - commandsCount ||
         !ctx->hasProjection || (ctx->geometryMode & G_TEXTURE_GEN) || psp_gfx_dl_depth_bias_enabled(ctx) ||
-        !((ctx->geometryMode & G_ZBUFFER) || (ctx->otherModeL & Z_UPD)) ||
-        ((ctx->geometryMode & G_CULL_BOTH) == G_CULL_BOTH) ||
-        (ctx->combineMode != PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA &&
-         ctx->combineMode != PSP_GFX_DL_COMBINE_MODULATE_SHADE_ALPHA && ctx->combineMode != PSP_GFX_DL_COMBINE_SHADE)) {
-
+        !((ctx->geometryMode & G_ZBUFFER) || (ctx->otherModeL & Z_UPD) || extraDepth) ||
+        ((ctx->geometryMode & G_CULL_BOTH) == G_CULL_BOTH)) {
         sRetainedStats.rejects[MESH_REJECT_STATE]++;
-        return 0;
+        return RETAINED_REJECT("material-state");
+    }
+    if (ctx->combineMode != PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA &&
+        ctx->combineMode != PSP_GFX_DL_COMBINE_MODULATE_SHADE_ALPHA &&
+        ctx->combineMode != PSP_GFX_DL_COMBINE_SHADE && !extraDecal) {
+        sRetainedStats.rejects[MESH_REJECT_STATE]++;
+        return RETAINED_REJECT("material-combine");
     }
 #if PSP_ORIGINAL_FOG
     if ((ctx->geometryMode & G_FOG) || ((ctx->otherModeL >> 30) == G_BL_CLR_FOG)) {
 
         sRetainedStats.rejects[MESH_REJECT_FOG]++;
-        return 0;
+        return RETAINED_REJECT("original-fog");
     }
 #endif
 #if PSP_RENDERER_DIAGNOSTICS
     if (ctx->traceActive) {
 
         sRetainedStats.rejects[MESH_REJECT_TRACE]++;
-        return 0;
+        return RETAINED_REJECT("trace");
     }
 #endif
     sRetainedCache = PspGfxRetainedSource_Get(slot);
 
     program = sRetainedPrograms[slot];
     if (!sRetainedCache || !program) {
-        sRetainedStats.rejects[MESH_REJECT_CACHE]++; return 0;
+        sRetainedStats.rejects[MESH_REJECT_CACHE]++;
+        return RETAINED_REJECT("mesh-cache");
     }
 
     psp_gfx_dl_prepare_batch_matrices(ctx);
@@ -379,16 +411,22 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     admitted = n64psp_aabb_inside_clip_affine(sRetainedCache->bounds,
         &ctx->alignedMatrices.modelview, &ctx->alignedMatrices.projection, 1.0f, 0.001f, 0.0005f);
 
-    if (!admitted && PspSettings_UseGeSideClip() && !psp_gfx_dl_has_subviewport(ctx) &&
+    guardBand = !admitted && (PspSettings_UseGeSideClip()
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+                      || experiment
+#endif
+                      ) && !psp_gfx_dl_has_subviewport(ctx) &&
         ctx->hudCanvasScaleX == 1.0f && PspGfxBackendGu_MeshSideClipSupported(
-            psp_gfx_dl_resolve_viewport(ctx, NULL, 0, &ctx->projection[0][0]))) {
+            psp_gfx_dl_resolve_viewport(ctx, NULL, 0, &ctx->projection[0][0]));
+    if (guardBand) {
         // Four times the world viewport half extent fits within the GE guard band
         admitted = n64psp_aabb_inside_clip_affine_sides(sRetainedCache->bounds,
             &ctx->alignedMatrices.modelview, &ctx->alignedMatrices.projection, 1.0f, 0.001f, 0.0005f, 4.0f);
     }
 
     if (!admitted) {
-        sRetainedStats.rejects[MESH_REJECT_BOUNDS]++; return 0;
+        sRetainedStats.rejects[MESH_REJECT_BOUNDS]++;
+        return RETAINED_REJECT(guardBand ? "clip-guard-band" : "clip-viewport");
     }
 
     admitted = program->support ? (!ctx->textureEnabled ||
@@ -396,26 +434,36 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         psp_gfx_dl_retained_materials(ctx);
 
     if (!admitted) {
-        sRetainedStats.rejects[MESH_REJECT_MATERIALS]++; return 0;
+        sRetainedStats.rejects[MESH_REJECT_MATERIALS]++;
+        return RETAINED_REJECT("texture");
     }
 
     psp_gfx_dl_prepare_effective_lights(ctx);
-    lighting = psp_gfx_dl_retained_lighting(ctx, program);
-    // Reject potentially premultiplied spans before selecting the persistent vertex format
-    persistent = lighting && program->geVertices &&
-        !(psp_gfx_dl_blend_enabled(ctx) && (ctx->otherModeL & CVG_DST_SAVE) == CVG_DST_SAVE) &&
-        !(program->hasVertexAlpha && ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA) &&
-        PspGfxBackendGu_BeginStaticMesh(sRetainedCache->mesh.span_count);
-    if (!persistent && lighting) {
+    lighting = psp_gfx_dl_retained_lighting(ctx, program->hasZeroNormal);
+    possiblePremul = psp_gfx_dl_blend_enabled(ctx) && (ctx->otherModeL & CVG_DST_SAVE) == CVG_DST_SAVE;
+    opaqueAlpha = program->hasVertexAlpha && ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA;
+    if (!possiblePremul && lighting) {
+        staticVertices = opaqueAlpha ? NULL : program->geVertices;
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+        if (experiment && opaqueAlpha) staticVertices = program->opaqueGeVertices;
+#endif
+    }
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    if (experiment && !possiblePremul && !opaqueAlpha && !extraDecal && !(ctx->geometryMode & G_LIGHTING))
+        staticVertices = program->colorVertices;
+#endif
+    if (staticVertices && !PspGfxBackendGu_BeginStaticMesh(sRetainedCache->mesh.span_count)) staticVertices = NULL;
+    if (!staticVertices && lighting) {
         stream = PspGfxBackendGu_AllocateMeshVertices(sRetainedCache->mesh.stream_count,
             sRetainedCache->mesh.span_count, sizeof(PspGfxGuLitVertex));
         if (!stream) lighting = NULL;
     }
-    if (!persistent && !stream) {
+    if (!staticVertices && !stream) {
         stream = PspGfxBackendGu_AllocateMeshVertices(sRetainedCache->mesh.stream_count,
             sRetainedCache->mesh.span_count, sizeof(PspGfxVertex));
         if (!stream) {
-            sRetainedStats.rejects[MESH_REJECT_ALLOCATE]++; return 0;
+            sRetainedStats.rejects[MESH_REJECT_ALLOCATE]++;
+            return RETAINED_REJECT("list-space");
         }
     }
 
@@ -427,9 +475,22 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     ctx->stats.commandCount += sRetainedCache->mesh.command_count - texturePrefix;
 
     discard = PspGfxRetainedSource_OutputsDead(slot, depth,
-        PSP_GFX_DL_MAX_COMMANDS - ctx->stats.commandCount);
+        PSP_GFX_DL_MAX_COMMANDS - ctx->stats.commandCount, allowExperiment);
     if (discard) sRetainedStats.skipped += sRetainedWrites[slot].count;
-    psp_gfx_dl_retained_draw(ctx, stream, discard, program, lighting, texturePrefix);
+    psp_gfx_dl_retained_draw(ctx, stream, discard, program, lighting, staticVertices, texturePrefix);
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    if (ctx->worldRegion) {
+        if (staticVertices) gWorldStats.nativeLeaves++;
+        else gWorldStats.streamedLeaves++;
+        if (!discard) gWorldStats.restoredSlots += sRetainedWrites[slot].count;
+        if (experiment && stream) {
+            const char* reason = possiblePremul ? "streamed-premultiply" : extraDecal ? "streamed-decal" :
+                !lighting && (ctx->geometryMode & G_LIGHTING) ? "streamed-lighting" :
+                opaqueAlpha && !program->opaqueGeVertices ? "streamed-opaque-alpha" : "streamed-vertices";
+            World_RejectLeaf(ctx, child, experiment, reason);
+        }
+    }
+#endif
     sRetainedStats.fallbacks--;
     sRetainedStats.hits++;
     sRetainedStats.spans += sRetainedCache->mesh.span_count;
@@ -442,4 +503,5 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
 #endif
     return 1;
 }
+#undef RETAINED_REJECT
 #endif

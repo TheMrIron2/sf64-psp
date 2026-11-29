@@ -20,6 +20,9 @@
 
 void Versus_LeaveMultiplayer(void);
 
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#include "experiments/native-bolse/world.h"
+#endif
 #define MENU_ROWS 12
 #define MENU_TEXT 60
 #define MENU_VISIBLE_ROWS 5
@@ -211,7 +214,13 @@ static void menu_multiplayer_refresh(void) {
 
 static int menu_rows(void) {
     if (sScreen == MENU_MAIN) return 3 + !!PSP_MENU_DIAGNOSTICS + sHostingContinued + 2 * PspSpectate_IsWatching() + PspNetStats_Available();
-    if (sScreen == MENU_GRAPHICS) return 3 + !!PSP_FPS_OVERLAY + PSP_GFX_BACKEND_SELECTABLE;
+    if (sScreen == MENU_GRAPHICS) {
+        return 3 + !!PSP_FPS_OVERLAY + PSP_GFX_BACKEND_SELECTABLE
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+            + 1
+#endif
+            ;
+    }
     if (sScreen == MENU_NET_STATS) return 8;
     if (sScreen == MENU_SETTINGS) return 2;
     if (sScreen == MENU_DIAGNOSTICS) {
@@ -305,6 +314,11 @@ void PspMenu_Update(u32 pressed) {
         if (sSelected == 0) PspAudioMode_Request((PspAudioMode_GetRequested() + direction + PSP_AUDIO_MODE_COUNT) % PSP_AUDIO_MODE_COUNT);
         else sColour = (sColour + direction + 3) % 3;
     } else if (sScreen == MENU_GRAPHICS) {
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+        if (sSelected == menu_rows() - 1) {
+            gCorneriaTrial = (gCorneriaTrial + direction + WORLD_CORNERIA_MODE_COUNT) % WORLD_CORNERIA_MODE_COUNT;
+        } else
+#endif
         if (sSelected == 0) {
             int mode = PspDisplay_GetConfig()->mode;
             PspSettings_SetDisplayMode((mode + direction + N64PSP_DISPLAY_PSP_MODE_COUNT) % N64PSP_DISPLAY_PSP_MODE_COUNT);
@@ -631,6 +645,10 @@ void PspMenu_Publish(void) {
 #endif
 #if PSP_FPS_OVERLAY
         ROW("Performance overlay: %s", PspSettings_PerformanceVisible() ? "On" : "Off");
+#endif
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+        static const char* const trialModes[] = { "Off (Fast GU)", "On", "On + log", "Retained only" };
+        ROW("Corneria packets: %s", trialModes[gCorneriaTrial]);
 #endif
     } else if (sScreen == MENU_DIAGNOSTICS) {
         snprintf(view.title, MENU_TEXT, "%s", "Performance / Diagnostics");

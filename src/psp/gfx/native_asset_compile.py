@@ -1099,7 +1099,7 @@ def retained_setup_rows(build, contract):
     return size // 72
 
 
-def generate_retained(build):
+def generate_retained(build, experiment=None):
     config = ACCEPTED_MANIFEST.get('retained', {})
     if config.get('version') != 1 or not config.get('assets'):
         raise ValueError('expected retained qualification in shared asset manifest')
@@ -1118,16 +1118,35 @@ def generate_retained(build):
             continue
         rows.append(qualified)
         vertex_names.update(row['vertex_sha256'])
+    experiment_names = set()
+    if experiment:
+        asset_source, level_models, shared_models = experiment
+        level_names = set(Path(level_models).read_text().split())
+        experiment_names = level_names | set(Path(shared_models).read_text().split())
+        for name in sorted(level_names - {row['name'] for row in rows}):
+            row = dict(name=name, source=asset_source, experimental=True)
+            validate_manifest({'version': 1, 'objects': [dict(source=asset_source,
+                header='assets/' + Path(asset_source).stem + '.h', assets=[name])]})
+            row['cost'], row['vertex_sha256'] = retained_payloads(build, row)
+            rows.append(row)
+            vertex_names.update(row['vertex_sha256'])
     users = retained_runtime_users(vertex_names)
     safe = []
     for row in rows:
         hits = users.keys() & row['vertex_sha256'].keys()
         if hits:
+            if row.get('experimental'):
+                raise ValueError(f"{row['name']} has live vertex references: {sorted(hits)}")
             skipped['retained vertices have runtime references: ' + ', '.join(sorted(hits))] += 1
         else:
             safe.append(row)
     rows = safe
+    missing_experiment = experiment_names - {row['name'] for row in rows}
+    if missing_experiment:
+        raise ValueError(f'Unqualified experimental leaves: {sorted(missing_experiment)}')
     if sum(row['cost']['packet_bytes'] for row in rows) > 3*1024*1024:
+        if experiment:
+            raise ValueError('Experimental retained selection exceeds cache byte ceiling')
         skipped['retained selection exceeds cache byte ceiling'] += len(rows)
         rows = []
     for reason, count in sorted(skipped.items()):
@@ -1146,6 +1165,14 @@ def generate_retained(build):
     source += (''.join('    { '+row['name']+', '+str(row['cost']['commands'])+' },\n' for row in rows) or '    { NULL, 0 },\n')+'};\n'
     source += '\nconst PspGfxDlRetainedWrites sRetainedWrites[PSP_RETAINED_CACHE_SLOTS] = {\n'
     source += (''.join('    { { 0x%08x, 0x%08x }, %d },\n' % (*row['cost']['written_slots'], row['cost']['final']) for row in rows) or '    { { 0, 0 }, 0 },\n')+'};\n'
+    if experiment:
+        source += '\nconst char* const sRetainedExperimentNames[PSP_RETAINED_CACHE_SLOTS] = {\n'
+        source += ''.join(f'    [{slot}] = "{row["name"]}",\n'
+                          for slot, row in enumerate(rows) if row['name'] in experiment_names)
+        source += '};\nconst u8 sRetainedExperimentOnly[PSP_RETAINED_CACHE_SLOTS] = {\n'
+        source += ''.join(f'    [{slot}] = 1,\n'
+                          for slot, row in enumerate(rows) if row.get('experimental'))
+        source += '};\n'
     try:
         setup_rows = retained_setup_rows(build, config.get('caller_contract', {}))
     except (ValueError, OSError) as error:
@@ -1162,6 +1189,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--retained', action='store_true')
     parser.add_argument('--retained-sources', action='store_true')
+    parser.add_argument('--experimental-retained', nargs=3, metavar=('SOURCE', 'LEVEL_MODELS', 'SHARED_MODELS'))
     parser.add_argument('--retained-census', action='store_true')
     parser.add_argument('--retained-frequency', help='rank qualified candidates using a saved gameplay census')
     parser.add_argument('--asset')
@@ -1192,7 +1220,7 @@ def main():
     if args.retained:
         if not args.build_dir:
             parser.error('retained generation requires build-dir')
-        generate_retained(args.build_dir)
+        generate_retained(args.build_dir, args.experimental_retained)
         return
     if args.candidate and not args.coverage_policy:
         parser.error('--candidate requires --coverage-policy')

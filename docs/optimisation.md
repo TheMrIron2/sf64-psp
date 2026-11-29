@@ -2783,3 +2783,117 @@ draws. Moving per-presentation geometry and material translation off the CPU
 was worth more here than reducing draw count. The edge held 59.8 FPS with
 either renderer. Centre p99 was still 24.73 ms. The prototype warrants a
 second scene before promotion. [Measurements, visual comparisons and reproduction](native-bolse-results.md)
+
+### Corneria display-list admission
+
+Corneria orders mirrored player, scenery, shot and effect draws around the
+scrolling ground surface. The manual GU experiment admits immutable display
+lists at their original call sites using the retained-mesh compiler and the
+interpreter's current matrices and material state. The continuation check
+still restores vertex slots when a later command may consume them. The existing
+GU guard band extends side coverage when the viewport permits it, while
+near-plane and far-plane crossings keep compatibility clipping.
+
+Geometry can remain persistent when texture pixels or tile offsets are live.
+The retained path binds the current texture through the existing cache. The
+large on-rails ground tiles and translucent water still need separate
+admission work if they prove costly on hardware. The Corneria build has no
+hardware measurements yet.
+
+### Corneria hardware log and next comparison
+
+The first manual run recorded 229 distinct fallback signatures. Those
+signatures establish which paths were reached. Draw frequency, time spent
+and the fraction of the scene using persistent meshes require separate
+measurements.
+
+The retained path still traverses top-level Fast3D commands at presentation
+rate, resolves interpolated matrices and lights, looks up each child,
+checks bounds, and walks caller continuations for vertex-slot liveness.
+It drains pending batches and resolves fog, texture handles, tile UVs and
+GU draw state per leaf or span. Live final slots still go through the
+compatibility vertex loader. These are the same classes of cost left by the
+November GE scenery trial, where Corneria city mean task time went from
+15.232 to 15.225 ms. Bolse's packet bypass saved 11.74 ms of frontend time
+in its heavy centre window under a different workload.
+
+The old clip label covered 48 distinct meshes. The renderer tests all eight
+corners of an inflated object-space box against positive W and the near,
+far and side limits. The wider side guard requires an eligible viewport
+and scissor or full framebuffer. A source-object audit found identical
+drawn and outgoing-slot bounds for all 48 meshes. An 8,000 by 12,000 unit
+on-rails ground mesh and a 1,808 unit highway piece can span those limits
+while visible. Close Arwing parts can also leave the conservative volume.
+The old log had no transformed bounds or rejected plane. The new labels
+indicate whether the guard band was available, with the tests preserved.
+
+Setups 27 and 34 use shade times primitive tint and primitive tint alone
+respectively. Their ordinary Arwing geometry trips the retained combiner
+allowlist. Bolse's setup 34 uses the live primitive colour. Its setup 27
+uses white in the direct path and does not reproduce the damage tint.
+The two setups stay on Corneria's compatibility path in this comparison.
+
+All 26 streamed entries under the logged setups 29 and 57 have nonzero
+normals and source vertex alpha zero. Those combiners supply alpha through
+the texture and the compatibility renderer supplies vertex alpha 255.
+The experimental alternate stream bakes that same vertex alpha under a
+64 KiB limit inside the existing retained cache. Raw-alpha streams remain
+available. The two setup 60 entries and the two setup 40 hit marks use
+the transient decal stream by design.
+
+### Corneria opaque scenery packets
+
+The packet experiment covers the positive-culling on-rails scenery loop
+between setup 29 and the boss pass. The game still emits the original
+commands and records the same matrices. Once per simulation task, it
+qualifies simple draws and records their handles in the originating
+graphics pool. Original draws remain available for each compatibility
+island. Water, reflections, specialised scenery callbacks, secondary
+light changes and later passes keep their original rendering.
+
+The consumer checks the current opaque setup 29, full world viewport,
+projection and supported inherited lights at the run boundary. For
+consecutive admitted objects it uses the live fog and exact presentation
+matrices, persistent baked material spans and direct GE calls. The
+interpolated bounds check remains per object so a clipping failure can
+return to the original commands without interrupting the rest of the
+scenery pass. Near-plane subdivision remains a follow-up if long
+highways dominate clip fallbacks. Subdivision alone would still need
+per-section clipping or a safe fallback.
+
+At exit, the packet restores the final modelview and texture image,
+render tile and size. It reproduces only the last writer of each vertex
+slot with the original loader. Untouched slots and logical projection,
+lighting, fog, depth and culling remain live across the boundary. The
+GU cache is invalidated so the next Fast3D draw rebinds device state.
+
+Compare **Off (Fast GU)** and **On** under **Graphics & Display →
+Corneria packets**. Both use the stock retained dispatch for compatibility
+draws. **On + log** adds fallback signatures and **Retained only** selects
+the earlier experiment. The log files are truncated on startup.
+
+The per-presentation overlay reports packet runs and native objects
+against packet candidates, plus clipping fallbacks. The 60-presentation
+row reports frontend, packing, mean interval and p95 in microseconds.
+Packing is averaged over distinct simulation ticks observed in the
+window. Native objects and candidates on that row are totals. Wait for
+a fresh window after changing mode. The earlier P, S, C and V counters
+still report retained and compatibility visits and restored slots.
+
+One PSPLink A/B reused the existing seeded Corneria start and collected
+the city window at 333 MHz with 60 Hz interpolation and active Async ME
+audio. Both modes ran the same diagnostic PRX. The table uses the common
+simulation ticks 2722–2856. The manually playable EBOOT uses the same
+renderer and normal game startup.
+
+| Mode | Presents | Frontend mean | Packing per simulation task | Present mean / p95 | Delivered FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock Fast GU | 233 | 14.829 ms | — | 19.336 / 26.180 ms | 51.72 |
+| Opaque packets | 240 | 13.883 ms | 0.018 ms | 18.692 / 25.015 ms | 53.50 |
+
+The packet path used 434 runs to draw 1,182 of 1,727 candidates.
+All 545 other candidates used compatibility clipping. The measured
+packing work was about 0.010 ms per presentation at the observed task
+rate. One paired run establishes a 0.946 ms frontend reduction in this
+window. Further hardware visual acceptance is pending.
+[Matching captures and report](../build/experiments/native-bolse/corneria-psplink/)
