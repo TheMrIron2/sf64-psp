@@ -6,7 +6,7 @@ extern int gWorldMode;
 typedef struct {
     const Mtx* matrix;
     const Light* light;
-    u32 prim, env, geometry;
+    u32 prim, env, geometry, textureScale;
     u16 model;
     u8 setup, ground;
 } WorldInstance;

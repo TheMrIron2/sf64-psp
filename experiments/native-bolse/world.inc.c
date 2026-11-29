@@ -2,6 +2,9 @@ extern int PspSettings_UseFastGraphics(void);
 extern int World_Gu(void);
 #include "src/psp/renderer.h"
 
+#ifdef NATIVE_BOLSE_MANUAL
+extern void World_Status(int active, u32 w0, u32 w1, int setup, u32 base);
+#endif
 u32 sOps[256], sTargets[512], sTargetCount;
 int World_Enabled(void) {
     return gCurrentLevel == LEVEL_BOLSE && gCamCount == 1 && gWorldMode && PspSettings_UseFastGraphics() && World_Gu();
@@ -27,7 +30,7 @@ unsigned gWorldShieldPhase;
 static int World_KnownSetup(unsigned setup) {
     switch (setup) {
         case 14: case 21: case 27: case 29: case 33: case 34: case 41: case 43:
-        case 46: case 49: case 64: case 66: case 67: return 1;
+        case 38: case 40: case 46: case 49: case 55: case 57: case 64: case 66: case 67: return 1;
         default: return 0;
     }
 }
@@ -52,7 +55,8 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     WorldPacket* packet = &gWorldPackets[pool];
     WorldInstance current = {0};
     const Gfx *lastSetup = NULL, *lastMatrix = NULL, *lastLight = NULL, *lastPrim = NULL, *lastEnv = NULL;
-    const Gfx *lastFog = NULL, *lastFogColor = NULL;
+    const Gfx *lastFog = NULL, *lastFogColor = NULL, *lastTexture = NULL;
+    int geometryChanged = 0;
     Gfx tail[20];
     unsigned count = 0, i;
     Gfx* cmd;
@@ -60,14 +64,16 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     packet->prep = now - startTime;
     packet->pack = 0;
     packet->tick = gGameFrameCount;
+#ifndef NATIVE_BOLSE_MANUAL
     packet->signature = World_Signature();
+#endif
     if (gWorldMode == 'a') { World_Audit(start, end, startTime); return; }
     if (gWorldMode == 'c') return;
     now = sceKernelGetSystemTimeLow();
     packet->count = 0;
     packet->hasFog = 0;
     packet->shieldPhase = gWorldShieldPhase;
-    current.prim = current.env = 0xffffffff;
+    current.prim = current.env = current.textureScale = 0xffffffff;
     for (cmd = start; cmd < *end; cmd++) {
         u32 w0 = cmd->words.w0, w1 = cmd->words.w1;
         unsigned op = w0 >> 24;
@@ -81,9 +87,13 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
                     if (!World_KnownSetup(current.setup)) goto fallback;
                     current.geometry = child[4].words.w1;
                     lastSetup = cmd;
+                    lastTexture = NULL;
+                    current.textureScale = 0xffffffff;
+                    geometryChanged = 0;
                 } else {
                     int id = World_Model(child);
-                    if (id < 0 || !lastMatrix || !lastSetup || packet->count == ARRAY_COUNT(packet->instances)) goto fallback;
+                    if (id < 0 || !lastMatrix || !lastSetup ||
+                        packet->count == ARRAY_COUNT(packet->instances)) goto fallback;
                     current.model = id;
                     packet->instances[packet->count++] = current;
                 }
@@ -101,8 +111,13 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
                     lastLight = cmd;
                 }
                 break;
-            case (u8)G_SETGEOMETRYMODE: current.geometry |= w1; break;
-            case (u8)G_CLEARGEOMETRYMODE: current.geometry &= ~w1; break;
+            case (u8)G_SETGEOMETRYMODE: current.geometry |= w1; geometryChanged = 1; break;
+            case (u8)G_CLEARGEOMETRYMODE: current.geometry &= ~w1; geometryChanged = 1; break;
+            case (u8)G_TEXTURE:
+                if ((w0 & 0x00ffffff) != 1 || !lastSetup) goto fallback;
+                current.textureScale = w1;
+                lastTexture = cmd;
+                break;
             case (u8)G_SETPRIMCOLOR: current.prim = w1; lastPrim = cmd; break;
             case (u8)G_SETENVCOLOR: current.env = w1; lastEnv = cmd; break;
             case (u8)G_SETTIMG:
@@ -128,6 +143,13 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
         packet->arc[i][2]=aBoBaseElectricArcVTX2[i].v.ob[2];
     }
     if (lastSetup) tail[count++] = *lastSetup;
+    if (lastTexture) tail[count++] = *lastTexture;
+    if (geometryChanged) {
+        tail[count].words.w0 = (u32)(u8)G_CLEARGEOMETRYMODE << 24;
+        tail[count++].words.w1 = 0xffffffff;
+        tail[count].words.w0 = (u32)(u8)G_SETGEOMETRYMODE << 24;
+        tail[count++].words.w1 = current.geometry;
+    }
     if (lastMatrix) tail[count++] = *lastMatrix;
     if (lastPrim) tail[count++] = *lastPrim;
     if (lastEnv) tail[count++] = *lastEnv;
@@ -142,7 +164,21 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     for (i=0; i<count; i++) start[1+i] = tail[i];
     *end = start+1+count;
     packet->pack = sceKernelGetSystemTimeLow()-now;
+#ifdef NATIVE_BOLSE_MANUAL
+    World_Status(1, 0, 0, -1, (u32)gRcpSetupDLs);
+#endif
     return;
 fallback:
+#ifdef NATIVE_BOLSE_MANUAL
+    {
+        u32 w0 = cmd < *end ? cmd->words.w0 : 0;
+        u32 w1 = cmd < *end ? cmd->words.w1 : 0;
+        unsigned long offset = w1 - (u32)gRcpSetupDLs;
+        int setup = -1;
+        if ((w0 >> 24) == (u8)G_DL && offset < sizeof(gRcpSetupDLs) && offset % sizeof(gRcpSetupDLs[0]) == 0)
+            setup = offset / sizeof(gRcpSetupDLs[0]);
+        World_Status(0, w0, w1, setup, (u32)gRcpSetupDLs);
+    }
+#endif
     gWorldStats.missed++;
 }

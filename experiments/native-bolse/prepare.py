@@ -1,7 +1,8 @@
 """Generate the isolated game hooks from the checked out production sources."""
 from pathlib import Path
 
-out = Path('build/experiments/native-bolse/gen')
+manual = __import__('os').environ.get('NATIVE_BOLSE_MANUAL') == '1'
+out = Path('build/experiments/native-bolse/manual-gen' if manual else 'build/experiments/native-bolse/gen')
 out.mkdir(parents=True, exist_ok=True)
 exp = 'experiments/native-bolse'
 def edit(source, changes):
@@ -14,23 +15,33 @@ def edit(source, changes):
     if not p.exists() or p.read_text() != data:
         p.write_text(data)
 
-edit('src/mods/levelselect.c', [('static PlanetId sPlanetArray', f'#include "{exp}/seed.inc.c"\nstatic PlanetId sPlanetArray'),
-    ('    nextPlanetId = (sPlanetArray', """    if (!sFixtureStarted && sMapState == MAP_IDLE) {
-        sLevelSelectMission = 5;
-        Bench_StartBolse();
-        return;
-    }
-    nextPlanetId = (sPlanetArray""")])
-edit('src/overlays/ovl_menu/fox_map.c', [('void Map_Update(void) {', 'void Map_Update(void) {\n    if (sMapState == MAP_PROLOGUE) gControllerPress[gMainController].button |= START_BUTTON;'), ('#include "../../mods/levelselect.c"',
-      f'#include "{out}/levelselect.c"')])
+if not manual:
+    edit('src/mods/levelselect.c', [('static PlanetId sPlanetArray', f'#include "{exp}/seed.inc.c"\nstatic PlanetId sPlanetArray'),
+        ('    nextPlanetId = (sPlanetArray', """    if (!sFixtureStarted && sMapState == MAP_IDLE) {
+            sLevelSelectMission = 5;
+            Bench_StartBolse();
+            return;
+        }
+        nextPlanetId = (sPlanetArray""")])
+    edit('src/overlays/ovl_menu/fox_map.c', [('void Map_Update(void) {', 'void Map_Update(void) {\n    if (sMapState == MAP_PROLOGUE) gControllerPress[gMainController].button |= START_BUTTON;'), ('#include "../../mods/levelselect.c"',
+          f'#include "{out}/levelselect.c"')])
 edit('src/engine/fox_display.c', [('void Display_Update(void) {',
     f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'),
     ('    Background_DrawSun();','    Background_DrawSun();\n    if (World_Enabled()) { worldStart = gMasterDisp; worldTime = sceKernelGetSystemTimeLow(); }'),
     ('    BonusText_DrawAll();','    if (worldStart) World_Build(worldStart, &gMasterDisp, worldTime);\n    BonusText_DrawAll();')])
-edit('src/psp/renderer_bridge.c', [('#include <stdio.h>', f'#include <stdio.h>\n#include "{exp}/bench.inc.c"'),
-    ('        PspGfxDevice_BeginFrame();','        Bench_Isolate(task,taskIndex);\n        u32 start = sceKernelGetSystemTimeLow();\n        World_ResetStats();\n        PspGfxDevice_BeginFrame();'),
-    ('        PspGfxDevice_Submit();','        u32 front = sceKernelGetSystemTimeLow();\n        PspGfxDevice_Submit();\n        u32 sync = sceKernelGetSystemTimeLow();'),
-    ('        presented = PspGfxDevice_Present();','        Bench_Image();\n        presented = PspGfxDevice_Present();\n        if (presented) Bench_Record(task, front-start, sync-front);')])
+if manual:
+    edit('src/psp/renderer_bridge.c', [
+        ('#include <stdio.h>', '#include <stdio.h>\n#include "experiments/native-bolse/manual.inc.c"'),
+        ('        PspGfxDevice_BeginFrame();', '        gWorldStats.passes = 0;\n        PspGfxDevice_BeginFrame();'),
+        ('        PspOverlay_Rect(0, 0, width * 6, 8, 0xFF000000);',
+         '        if (World_Enabled() && width > 0 && (unsigned)width < sizeof(text))\n'
+         '            width += snprintf(text + width, sizeof(text) - width, " %s", gWorldStats.passes ? "NATIVE" : "FALLBACK");\n'
+         '        PspOverlay_Rect(0, 0, width * 6, 8, 0xFF000000);')])
+else:
+    edit('src/psp/renderer_bridge.c', [('#include <stdio.h>', f'#include <stdio.h>\n#include "{exp}/bench.inc.c"'),
+        ('        PspGfxDevice_BeginFrame();','        Bench_Isolate(task,taskIndex);\n        u32 start = sceKernelGetSystemTimeLow();\n        World_ResetStats();\n        PspGfxDevice_BeginFrame();'),
+        ('        PspGfxDevice_Submit();','        u32 front = sceKernelGetSystemTimeLow();\n        PspGfxDevice_Submit();\n        u32 sync = sceKernelGetSystemTimeLow();'),
+        ('        presented = PspGfxDevice_Present();','        Bench_Image();\n        presented = PspGfxDevice_Present();\n        if (presented) Bench_Record(task, front-start, sync-front);')])
 edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {',
     f'#include "{exp}/render.inc.c"\nstatic int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {{'),
     ('        // Consume adjacent triangles', '''        if (cmd->words.w0 == WORLD_COMMAND) {
@@ -46,46 +57,47 @@ void World_GuLeave(void) {
     psp_gfx_gu_state_invalidate();
 }
 void PspGfxBackendGu_EndFrame(void) {''')])
-edit('src/psp/gfx/gfx_psp_gu_device.c', [
-    ('static u32 sDrawsUntilPublication', '''#include <pspkernel.h>
-int gBenchSerial;
-unsigned gBenchDraws, gBenchVertices, gBenchTriangles, gBenchTexBinds, gBenchFinish, gBenchWait, gBenchPublications;
-void __real_sceGuTexImage(int, int, int, int, const void*);
-void __wrap_sceGuTexImage(int level, int w, int h, int stride, const void* data) {
-    gBenchTexBinds++;
-    __real_sceGuTexImage(level,w,h,stride,data);
-}
-static u32 sDrawsUntilPublication'''),
-    ('if (sceGuStart(GU_DIRECT, sGuList) < 0) {\n        psp_gfx_gu_device_log_failure("[gu] frame','if (sceGuStart(gBenchSerial ? GU_SEND : GU_DIRECT, sGuList) < 0) {\n        psp_gfx_gu_device_log_failure("[gu] frame'),
-    ('    if (vtype) {', '''    gBenchDraws++;
-    gBenchVertices += count;
-    if (prim==GU_TRIANGLES) gBenchTriangles+=count/3;
-    else if (prim==GU_TRIANGLE_STRIP || prim==GU_TRIANGLE_FAN) gBenchTriangles+=count-2;
-    else if (prim==GU_SPRITES) gBenchTriangles+=count;
-    if (vtype) {'''),
-    ('        sceGeListUpdateStallAddr','        gBenchPublications++;\n        sceGeListUpdateStallAddr'),
-    ('    sDrawsUntilPublication = 1;', '    gBenchDraws=gBenchVertices=gBenchTriangles=gBenchTexBinds=gBenchPublications=0;\n    sDrawsUntilPublication = 1;'),
-    ('    listResult = sceGuFinish();\n    sFrameActive = 0;','    unsigned finishStart=sceKernelGetSystemTimeLow();\n    listResult = sceGuFinish();\n    sFrameActive = 0;'),
-    ('    syncResult = sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);\n    PspProfiler_PhaseEnd','    unsigned waitStart=sceKernelGetSystemTimeLow();\n    if (gBenchSerial) {\n        sceKernelDcacheWritebackRange(sGuList, listResult);\n        if (sceGuSendList(GU_TAIL,sGuList,NULL)<0) return 0;\n    }\n    gBenchFinish=sceKernelGetSystemTimeLow()-finishStart;\n    syncResult = sceGuSync(gBenchSerial ? GU_SYNC_SEND : GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);\n    PspProfiler_PhaseEnd'),
-    ('    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_FINISH_SYNC);\n    if (syncResult', '    gBenchWait=sceKernelGetSystemTimeLow()-waitStart;\n    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_FINISH_SYNC);\n    if (syncResult')])
-edit('src/psp/gfx/gfx_psp_gu_texture.c', [('int PspGfxGuTexture_Init(void) {','''void World_TextureBytes(unsigned* ram, unsigned* edram) {
-    *ram=sPspGfxGuTextureRamUsedBytes;
-    *edram=sPspGfxGuTextureEdramUsedBytes;
-}
-int PspGfxGuTexture_Init(void) {''')])
+if not manual:
+    edit('src/psp/gfx/gfx_psp_gu_device.c', [
+        ('static u32 sDrawsUntilPublication', '''#include <pspkernel.h>
+    int gBenchSerial;
+    unsigned gBenchDraws, gBenchVertices, gBenchTriangles, gBenchTexBinds, gBenchFinish, gBenchWait, gBenchPublications;
+    void __real_sceGuTexImage(int, int, int, int, const void*);
+    void __wrap_sceGuTexImage(int level, int w, int h, int stride, const void* data) {
+        gBenchTexBinds++;
+        __real_sceGuTexImage(level,w,h,stride,data);
+    }
+    static u32 sDrawsUntilPublication'''),
+        ('if (sceGuStart(GU_DIRECT, sGuList) < 0) {\n        psp_gfx_gu_device_log_failure("[gu] frame','if (sceGuStart(gBenchSerial ? GU_SEND : GU_DIRECT, sGuList) < 0) {\n        psp_gfx_gu_device_log_failure("[gu] frame'),
+        ('    if (vtype) {', '''    gBenchDraws++;
+        gBenchVertices += count;
+        if (prim==GU_TRIANGLES) gBenchTriangles+=count/3;
+        else if (prim==GU_TRIANGLE_STRIP || prim==GU_TRIANGLE_FAN) gBenchTriangles+=count-2;
+        else if (prim==GU_SPRITES) gBenchTriangles+=count;
+        if (vtype) {'''),
+        ('        sceGeListUpdateStallAddr','        gBenchPublications++;\n        sceGeListUpdateStallAddr'),
+        ('    sDrawsUntilPublication = 1;', '    gBenchDraws=gBenchVertices=gBenchTriangles=gBenchTexBinds=gBenchPublications=0;\n    sDrawsUntilPublication = 1;'),
+        ('    listResult = sceGuFinish();\n    sFrameActive = 0;','    unsigned finishStart=sceKernelGetSystemTimeLow();\n    listResult = sceGuFinish();\n    sFrameActive = 0;'),
+        ('    syncResult = sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);\n    PspProfiler_PhaseEnd','    unsigned waitStart=sceKernelGetSystemTimeLow();\n    if (gBenchSerial) {\n        sceKernelDcacheWritebackRange(sGuList, listResult);\n        if (sceGuSendList(GU_TAIL,sGuList,NULL)<0) return 0;\n    }\n    gBenchFinish=sceKernelGetSystemTimeLow()-finishStart;\n    syncResult = sceGuSync(gBenchSerial ? GU_SYNC_SEND : GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);\n    PspProfiler_PhaseEnd'),
+        ('    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_FINISH_SYNC);\n    if (syncResult', '    gBenchWait=sceKernelGetSystemTimeLow()-waitStart;\n    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_FINISH_SYNC);\n    if (syncResult')])
+    edit('src/psp/gfx/gfx_psp_gu_texture.c', [('int PspGfxGuTexture_Init(void) {','''void World_TextureBytes(unsigned* ram, unsigned* edram) {
+        *ram=sPspGfxGuTextureRamUsedBytes;
+        *edram=sPspGfxGuTextureEdramUsedBytes;
+    }
+    int PspGfxGuTexture_Init(void) {''')])
 
-edit('src/psp/frame_interpolation.c', [('s32 PspFrameInterpolation_ShouldPresent', """float World_SampleAlpha(float alpha) {
-    float previous = sPresentation.alpha;
-    if (!sPresentation.interpolated) return -1;
-    sPresentation.alpha = alpha;
-    PspStarfield_PreparePresentation(sPresentation.pool,sPresentation.previousPool,alpha);
-    return previous;
-}
-s32 PspFrameInterpolation_ShouldPresent""")])
+    edit('src/psp/frame_interpolation.c', [('s32 PspFrameInterpolation_ShouldPresent', """float World_SampleAlpha(float alpha) {
+        float previous = sPresentation.alpha;
+        if (!sPresentation.interpolated) return -1;
+        sPresentation.alpha = alpha;
+        PspStarfield_PreparePresentation(sPresentation.pool,sPresentation.previousPool,alpha);
+        return previous;
+    }
+    s32 PspFrameInterpolation_ShouldPresent""")])
 
-edit('src/engine/fox_game.c', [('void Game_Update(void) {',f'#include "{exp}/world.h"\nvoid Game_Update(void) {{\n    u32 drawStart;'),
-    ('        PspFrameInterpolation_SetWorldScope(true);','        drawStart=sceKernelGetSystemTimeLow();\n        PspFrameInterpolation_SetWorldScope(true);'),
-    ('        Audio_dummy_80016A50();','        gWorldPackets[gGfxPool-gGfxPools].gameDraw=sceKernelGetSystemTimeLow()-drawStart;\n        Audio_dummy_80016A50();')])
+    edit('src/engine/fox_game.c', [('void Game_Update(void) {',f'#include "{exp}/world.h"\nvoid Game_Update(void) {{\n    u32 drawStart;'),
+        ('        PspFrameInterpolation_SetWorldScope(true);','        drawStart=sceKernelGetSystemTimeLow();\n        PspFrameInterpolation_SetWorldScope(true);'),
+        ('        Audio_dummy_80016A50();','        gWorldPackets[gGfxPool-gGfxPools].gameDraw=sceKernelGetSystemTimeLow()-drawStart;\n        Audio_dummy_80016A50();')])
 
 edit('src/overlays/ovl_i4/fox_bo.c', [('void Bolse_BoBaseShield_Update(', 'extern unsigned gWorldShieldPhase;\nvoid Bolse_BoBaseShield_Update('),
     ('    Lib_Texture_Scroll(aBoBaseShieldTex, 16, 16, 0);\n\n', '    Lib_Texture_Scroll(aBoBaseShieldTex, 16, 16, 0);\n    gWorldShieldPhase=(gWorldShieldPhase+1)&7;\n\n')])

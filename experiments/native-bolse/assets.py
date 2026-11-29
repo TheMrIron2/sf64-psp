@@ -1,5 +1,4 @@
 """Bake the seeded Bolse world into GE triangle streams and swizzled materials."""
-from collections import defaultdict
 from pathlib import Path
 import math
 import re
@@ -50,10 +49,12 @@ def texture(group, name, w, h, wrap, palette, scroll=0):
     path = next(ROOT.glob(f'*/{name}.*.inc.c'))
     fmt = path.name.split('.')[1]
     pix = read_pixels(path.parent, name, fmt)
-    if fmt == 'ci8':
+    if fmt in ('ci4', 'ci8'):
         lut = read_pixels(group, palette, 'tlut')
+        if fmt == 'ci4':
+            pix = [index for value in pix for index in (value >> 4, value & 15)]
         pix = [lut[v] for v in pix]
-    if fmt in ('rgba16', 'ci8'):
+    if fmt in ('rgba16', 'ci4', 'ci8'):
         lut = [transfer(i, 31) for i in range(32)]
         pix = [lut[v>>11] | (lut[(v>>6)&31]<<5) | (lut[(v>>1)&31]<<10) | ((v&1)<<15) for v in pix]
     elif fmt == 'ia8':
@@ -88,17 +89,22 @@ for name, body in sorted(lists.items()):
     w=h=0
     wrap=repeat
     slots={}
-    batches=defaultdict(list)
+    batches=[]
     for cmd,args in re.findall(r'gs(\w+)\(([^\n]*)\)',body):
         fields=[s.strip() for s in args.split(',')]
-        if cmd=='DPLoadTextureBlock':
+        if cmd in ('DPLoadTextureBlock', 'DPLoadTextureBlock_4b'):
             image=fields[0]
-            w,h=map(int,fields[3:5])
-            wrap=tuple(fields[6:8])
+            dim = 2 if cmd.endswith('_4b') else 3
+            w,h=map(int,fields[dim:dim+2])
+            wrap=tuple(fields[dim+3:dim+5])
         elif cmd=='DPSetTextureImage':
             image=fields[-1]
         elif cmd=='DPLoadTLUT_pal256':
             palette=fields[0]
+        elif cmd=='DPLoadTLUT_pal16':
+            if fields[0] != '0':
+                raise ValueError((name, cmd, fields))
+            palette=fields[1]
         elif cmd=='DPSetTileSize':
             w,h=(1+int(v,0)//4 for v in fields[-2:])
         elif cmd=='DPSetTile' and fields[4]=='G_TX_RENDERTILE':
@@ -113,22 +119,25 @@ for name, body in sorted(lists.items()):
                 slots[int(slot)+i]=(v,idx)
         elif cmd in ('SP1Triangle','SP2Triangles'):
             mat=texture(group,image,w,h,wrap,palette) if image else -1
-            batches[mat].extend(slots[int(v)] for i,v in enumerate(fields) if i%4!=3)
+            if not batches or batches[-1][0] != mat:
+                batches.append((mat, []))
+            batches[-1][1].extend(slots[int(v)] for i,v in enumerate(fields) if i%4!=3)
         elif cmd not in {'DPSetTile','DPTileSync','DPLoadSync','DPPipeSync','DPLoadBlock','SPTexture','DPSetTextureLUT',
                          'SPEndDisplayList','SPClearGeometryMode','SPSetGeometryMode'}:
             raise ValueError((name,cmd))
     if name=='aBoGroundTileDL':
         # Partition the four thousand unit tile before GE clipping
         batches.clear()
+        batches.append((-1, []))
         n=8
         def tile(i,j):
             return ((400-800*i/n,0,-400+800*j/n,0,3058*(1-i/n),-2034+3057*j/n,0,127,0,255),0)
         for j in range(n):
             for i in range(n):
                 a,b,c,d=tile(i,j),tile(i+1,j),tile(i+1,j+1),tile(i,j+1)
-                batches[-1].extend((b,c,d,b,d,a))
+                batches[-1][1].extend((b,c,d,b,d,a))
     first=len(spans)
-    for mat,stream in batches.items():
+    for mat,stream in batches:
         def vertex(v):
             x,y,z,_,u,t,nx,ny,nz,_=v
             return struct.pack('<ffBBBx3f',u/32,t/32,nx&255,ny&255,nz&255,x,y,z)

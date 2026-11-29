@@ -94,7 +94,9 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
     psp_gfx_dl_resolve_fog_values(ctx,1,&fogProjection,fogColor,&fogStart,&fogEnd);
     if (fogEnd > fogStart) sceGuFog(fogStart,fogEnd,0xff000000);
     int material=-1;
+    u32 textureScale=0;
     const Mtx* lastMtx=NULL;
+    Matrix modelview __attribute__((aligned(16)));
     const Light* lastLight=NULL;
     const WorldVertex* arcs=NULL;
     for (int i=0; i<packet->count; i++) {
@@ -103,12 +105,13 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
         if (lastMtx!=inst->matrix) {
             Matrix interpolated __attribute__((aligned(16)));
             int lerp=PspFrameInterpolation_ResolveMatrix(inst->matrix,G_MTX_LOAD,&interpolated);
-            sceGuSetMatrix(GU_MODEL,(const ScePspFMatrix4*)(lerp ? (const void*)&interpolated : (const void*)inst->matrix));
+            __builtin_memcpy(&modelview, lerp ? (const void*)&interpolated : (const void*)inst->matrix, sizeof(modelview));
+            sceGuSetMatrix(GU_MODEL,(const ScePspFMatrix4*)&modelview);
             gWorldStats.interp+=lerp;
             lastMtx=inst->matrix;
         }
         int lit=(inst->geometry&G_LIGHTING)!=0;
-        int translucent=inst->setup==41 || inst->setup==49 || inst->setup==46 || inst->setup==64 ||
+        int translucent=inst->setup==38 || inst->setup==40 || inst->setup==41 || inst->setup==49 || inst->setup==46 || inst->setup==64 ||
                         inst->setup==66 || inst->setup==67 || inst->setup==14 || inst->setup==43;
         if (lit && inst->light && lastLight!=inst->light) {
             World_Light(inst->light);
@@ -117,10 +120,13 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
         if (lit) sceGuEnable(GU_LIGHTING); else sceGuDisable(GU_LIGHTING);
         if (inst->geometry&G_CULL_BACK) sceGuEnable(GU_CULL_FACE); else sceGuDisable(GU_CULL_FACE);
         if ((inst->geometry&G_FOG) && fogEnd > fogStart) sceGuEnable(GU_FOG); else sceGuDisable(GU_FOG);
+        if (inst->setup==38) sceGuDisable(GU_DEPTH_TEST); else sceGuEnable(GU_DEPTH_TEST);
         if (translucent) sceGuEnable(GU_BLEND); else sceGuDisable(GU_BLEND);
         sceGuDepthMask(translucent ? GU_TRUE : GU_FALSE);
         u32 color=(translucent || inst->setup==34) ? World_Color(inst->prim) : 0xffffffff;
-        if (inst->setup==49 || inst->setup==67) {
+        if (inst->setup==40) {
+            sceGuTexFunc(GU_TFX_REPLACE,GU_TCC_RGBA);
+        } else if (inst->setup==38 || inst->setup==49 || inst->setup==67) {
             sceGuTexFunc(GU_TFX_BLEND,GU_TCC_RGBA);
             sceGuTexEnvColor(color & 0xffffff);
             color=(World_Color(inst->env)&0xffffff) | (color&0xff000000);
@@ -138,11 +144,36 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
                 sceGuTexMode(tex->alpha4 ? GU_PSM_4444 : GU_PSM_5551,0,0,1);
                 sceGuTexImage(0,tex->width,tex->height,tex->width,worldData+tex->offset);
                 sceGuTexWrap(tex->clampS ? GU_CLAMP : GU_REPEAT,tex->clampT ? GU_CLAMP : GU_REPEAT);
-                sceGuTexScale(1.0f/tex->width,1.0f/tex->height);
                 material=m;
                 gWorldStats.materials++;
+                textureScale = ~inst->textureScale;
+            }
+            if (textureScale != inst->textureScale) {
+                sceGuTexScale((float)(inst->textureScale >> 16) / (65536.0f * tex->width),
+                              (float)(inst->textureScale & 0xffff) / (65536.0f * tex->height));
+                textureScale = inst->textureScale;
             }
             const WorldVertex* verts=(const WorldVertex*)(worldData+span->vertices);
+            if ((inst->geometry & (G_LIGHTING | G_TEXTURE_GEN)) == (G_LIGHTING | G_TEXTURE_GEN)) {
+                n64psp_packed_vertex* input = sceGuGetMemory(sizeof(*input) * span->vertexCount);
+                n64psp_texcoord_s10_5* uv = sceGuGetMemory(sizeof(*uv) * span->vertexCount);
+                WorldVertex* generated = sceGuGetMemory(sizeof(*generated) * span->vertexCount);
+                __builtin_memset(input, 0, sizeof(*input) * span->vertexCount);
+                for (int n=0; n<span->vertexCount; n++) {
+                    input[n].attribute[0] = (s8)verts[n].normal[0];
+                    input[n].attribute[1] = (s8)verts[n].normal[1];
+                    input[n].attribute[2] = (s8)verts[n].normal[2];
+                }
+                n64psp_texgen_snorm8_batch(uv, (const n64psp_mat4f*)&modelview, input,
+                    (inst->geometry & G_TEXTURE_GEN_LINEAR) ? N64PSP_TEXGEN_LINEAR : N64PSP_TEXGEN_SPHERICAL,
+                    span->vertexCount);
+                for (int n=0; n<span->vertexCount; n++) {
+                    generated[n] = verts[n];
+                    generated[n].u = (float)uv[n].s / 32.0f;
+                    generated[n].v = (float)uv[n].t / 32.0f;
+                }
+                verts = generated;
+            }
             if (inst->model==MODEL_aBoBaseElectricArcDL) {
                 if (!arcs) {
                     WorldVertex* live=sceGuGetMemory(sizeof(*live)*span->vertexCount);
