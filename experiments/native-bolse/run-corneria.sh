@@ -8,7 +8,7 @@ out=$root/captures/${1:?}
 shift
 mkdir "$out"
 mkdir -p "$app"
-cp "$root/manual/starfox64.psp.prx" "$app/"
+cp "$root/manual/starfox64.psp.prx" "$root/manual/EBOOT.PBP" "$app/"
 cp build/psp/unified/kcall.prx "$app/"
 printf '%s\n' version=2 graphics_backend=gu graphics_quality=fast ge_lighting=powered \
     ge_side_clip=off ge_persistent_vertices=on > "$app/sf64-settings.cfg"

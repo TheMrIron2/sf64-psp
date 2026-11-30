@@ -27,9 +27,27 @@
 #include <stdio.h>
 #if PSP_GFX_BACKEND_GU
 #include <stdlib.h>
+#include <pspgu.h>
+#include "src/psp/gfx/gfx_psp_gu_texture.h"
 #endif
 #if PROFILE_HW_COUNTERS
 #include <pspthreadman.h>
+#endif
+
+#ifdef WORLD_HUD_CAPTURE
+#include <pspkernel.h>
+#include "experiments/native-bolse/hud-capture.h"
+#define HUD_COUNT(field) (gHudCapture.field += gHudCaptureEnabled)
+#define HUD_START() (gHudDetailed ? sceKernelGetSystemTimeLow() : 0)
+#define HUD_TIME(field, start) do { \
+    if (start) gHudCapture.field += sceKernelGetSystemTimeLow() - (start); \
+} while (0)
+#define HUD_STATE(call) do { unsigned start = HUD_START(); call; HUD_TIME(stateUs, start); } while (0)
+#else
+#define HUD_COUNT(field) ((void) 0)
+#define HUD_START() 0
+#define HUD_TIME(field, start) ((void) (start))
+#define HUD_STATE(call) call
 #endif
 
 static int sPspGfxDlBackgroundFeedbackPrimed = 0;
@@ -1163,11 +1181,14 @@ static int psp_gfx_dl_rgba16_coverage_alpha_enabled(PspGfxDlContext* ctx) {
            (ctx->textureFormat == G_IM_FMT_RGBA) && (ctx->textureSize == G_IM_SIZ_16b);
 }
 
-static int psp_gfx_dl_soft_coverage_texture_enabled(PspGfxDlContext* ctx) {
+static int psp_gfx_dl_soft_coverage_material(PspGfxDlContext* ctx) {
     return ctx->combineUsesTextureAlpha && psp_gfx_dl_blend_enabled(ctx) &&
            ((ctx->otherModeL & CVG_DST_SAVE) == CVG_DST_SAVE) &&
-           ((ctx->otherModeL & 3U) == G_AC_NONE) &&
-           (ctx->textureFormat == G_IM_FMT_IA) &&
+           ((ctx->otherModeL & 3U) == G_AC_NONE);
+}
+
+static int psp_gfx_dl_soft_coverage_texture_enabled(PspGfxDlContext* ctx) {
+    return psp_gfx_dl_soft_coverage_material(ctx) && (ctx->textureFormat == G_IM_FMT_IA) &&
            ((ctx->textureSize == G_IM_SIZ_8b) || (ctx->textureSize == G_IM_SIZ_16b));
 }
 
@@ -2506,6 +2527,8 @@ static void psp_gfx_dl_flush_reason(PspGfxDlContext* ctx, PspProfileFlushReason 
     ownerComponent = psp_gfx_dl_batch_owner_component(ctx);
     PspProfiler_ComponentScopeBegin(ownerComponent);
 #endif
+    unsigned hudStart = HUD_START();
+    HUD_COUNT(draws);
     (void) reason;
     psp_gfx_dl_weld_flat_batch_seams(ctx);
     PspHwCounterProfile_InnerScopeBegin(PSP_HW_SCOPE_SUBMIT);
@@ -2568,6 +2591,7 @@ static void psp_gfx_dl_flush_reason(PspGfxDlContext* ctx, PspProfileFlushReason 
     PspProfiler_CountBatchComponentOwnership(ownerComponent, ownerMask, ctx->batchCount);
     PspProfiler_ComponentScopeEnd();
 #endif
+    HUD_TIME(flushUs, hudStart);
     ctx->stats.drawVertexCount += ctx->batchCount;
     ctx->batchCount = 0;
 #if PROFILE_COMPONENTS
@@ -5073,7 +5097,11 @@ static void psp_gfx_dl_build_radio_atlas(u8* pixels) {
     }
 }
 
-static int psp_gfx_dl_radio_glyph(PspGfxDlContext* ctx, float* s, float* t) {
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+static const void* World_RadioAtlas(void);
+#endif
+
+static int psp_gfx_dl_radio_glyph(PspGfxDlContext* ctx, float* s, float* t, PspGfxTextureHandle* texture) {
     uintptr_t offset = (uintptr_t) ctx->textureImage - (uintptr_t) gTextCharTextures;
     unsigned glyph;
     if (ctx->texturePalette != gTextCharPalettes || ctx->texturePaletteIndex >= 4 ||
@@ -5083,7 +5111,19 @@ static int psp_gfx_dl_radio_glyph(PspGfxDlContext* ctx, float* s, float* t) {
         return 0;
     }
 
-    if (!sRadioGlyphLookupAttempted) {
+    *texture = PspGfxTextureHandle_Null();
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+    if (PspSettings_UseFastGraphics()
+#ifdef WORLD_HUD_CAPTURE
+        && gHudNative
+#endif
+    ) {
+        const void* pixels = World_RadioAtlas();
+        if (pixels)
+            *texture = PspGfxGuTexture_Resident(pixels, PSP_RADIO_ATLAS_WIDTH, PSP_RADIO_ATLAS_HEIGHT, GU_PSM_5551);
+    }
+#endif
+    if (!PspGfxTextureHandle_IsValid(*texture) && !sRadioGlyphLookupAttempted) {
         PspGfxTextureRequest request = {
             .palette = gTextCharPalettes, .format = PSP_GFX_TEXTURE_CI4,
             .width = PSP_RADIO_ATLAS_WIDTH, .height = PSP_RADIO_ATLAS_HEIGHT,
@@ -5093,16 +5133,22 @@ static int psp_gfx_dl_radio_glyph(PspGfxDlContext* ctx, float* s, float* t) {
         if (sRadioGlyphPixels == NULL) {
             sRadioGlyphPixels = calloc(1, PSP_RADIO_ATLAS_WIDTH * PSP_RADIO_ATLAS_HEIGHT / 2);
             if (sRadioGlyphPixels == NULL) return 0;
+            unsigned atlasStart = HUD_START();
             psp_gfx_dl_build_radio_atlas(sRadioGlyphPixels);
+            HUD_TIME(atlasUs, atlasStart);
         }
         // GU CI4 decoding is identical for both premultiplication modes
         request.pixels = sRadioGlyphPixels;
         if (!PspGfxBackend_FindTexture(&request, &sRadioGlyphTexture)) {
             psp_gfx_dl_flush_texture_change(ctx, PSP_PROFILE_TEXTURE_FLUSH_CACHE_MISS_UPLOAD);
+            unsigned convertStart = HUD_START();
+            HUD_COUNT(converts);
             PspGfxBackend_CreateTexture(&request, &sRadioGlyphTexture);
+            HUD_TIME(convertUs, convertStart);
         }
     }
-    if (!PspGfxTextureHandle_IsValid(sRadioGlyphTexture.handle)) return 0;
+    if (!PspGfxTextureHandle_IsValid(*texture)) *texture = sRadioGlyphTexture.handle;
+    if (!PspGfxTextureHandle_IsValid(*texture)) return 0;
 
     glyph = offset / sizeof(gTextCharTextures[0]) * 4 + ctx->texturePaletteIndex;
     *s += glyph % PSP_RADIO_GLYPH_COLUMNS * 18 + 1;
@@ -5168,6 +5214,44 @@ static void psp_gfx_dl_emit_rect_vertex(PspGfxDlContext* ctx,
     dst->z = 0.0f;
 }
 
+#if PSP_GFX_BACKEND_GU
+static void psp_gfx_dl_emit_sprite_pair(PspGfxDlContext* ctx, float x0, float y0, float x1, float y1,
+                                       float s0, float t0, float s1, float t1) {
+    u32 r = ctx->primitiveR, g = ctx->primitiveG, b = ctx->primitiveB;
+    const n64psp_display_config* display = PspDisplay_GetConfig();
+    float side = 0.0f, width = 320.0f;
+
+    if (ctx->batchCount + 2 > PSP_GFX_DL_BATCH_CAP)
+        psp_gfx_dl_flush_reason(ctx, PSP_PROFILE_FLUSH_BUFFER_FULL);
+    if (psp_gfx_dl_baked_env_blend_texture_enabled(ctx)) r = g = b = 255;
+    u32 color = psp_gfx_dl_pack_rgba_u8(r, g, b, ctx->primitiveA, ctx->batchPremultiplied);
+    if (ctx->hudWidgetActive) {
+        x0 = x0 * ctx->hudWidget.scale_x + ctx->hudWidget.offset_x;
+        x1 = x1 * ctx->hudWidget.scale_x + ctx->hudWidget.offset_x;
+        y0 = y0 * ctx->hudWidget.scale_y + ctx->hudWidget.offset_y;
+        y1 = y1 * ctx->hudWidget.scale_y + ctx->hudWidget.offset_y;
+    }
+    if (ctx->uiLayout == PSP_GFX_DL_UI_LAYOUT_WIDE || ctx->uiLayout == PSP_GFX_DL_UI_LAYOUT_SQUARE_TEXT) {
+        side = display->side_extension;
+        width = display->logical_width;
+    }
+    if (ctx->hudCanvasScaleX != 1.0f) {
+        side = 0.0f;
+        width = 320.0f;
+        x0 = n64psp_viewport_fit_x(x0, ctx->hudCanvasAnchorX, ctx->hudCanvasScaleX);
+        x1 = n64psp_viewport_fit_x(x1, ctx->hudCanvasAnchorX, ctx->hudCanvasScaleX);
+    }
+    PspGfxVertex* dst = &PSP_GFX_DL_BATCH[ctx->batchCount];
+    dst[0] = (PspGfxVertex){s0, t0, color, (x0 + side) * 2.0f / width - 1.0f, 1.0f - y0 / 120.0f, 0.0f};
+    dst[1] = (PspGfxVertex){s1, t1, color, (x1 + side) * 2.0f / width - 1.0f, 1.0f - y1 / 120.0f, 0.0f};
+#if PSP_ORIGINAL_FOG
+    PSP_GFX_DL_BATCH_FOG_ALPHA[ctx->batchCount] = PSP_GFX_DL_BATCH_FOG_ALPHA[ctx->batchCount + 1] = 0;
+#endif
+    ctx->batchCount += 2;
+    psp_gfx_dl_mark_batch_component(ctx);
+}
+#endif
+
 static void psp_gfx_dl_snap_square_ui_rect(float* x0, float* y0, float* x1, float* y1) {
     const n64psp_display_config* display = PspDisplay_GetConfig();
     float scaleX = (float) display->viewport_width / display->logical_width;
@@ -5203,6 +5287,7 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
     int sprites;
     int pointFilter;
     int radioAtlas = 0;
+    int nativePair = 0;
     PspGfxTextureHandle texture;
     PspGfxTextureWrap wrapS, wrapT;
 
@@ -5227,7 +5312,7 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
     if (sprites && PspGfxBackend_IsGu() &&
         s0 == 2.0f && t0 == 0.0f && x1 - x0 == 13.0f && y1 - y0 == 13.0f &&
         dsdx == 1.0f && dtdy == 1.0f) {
-        radioAtlas = psp_gfx_dl_radio_glyph(ctx, &s0, &t0);
+        radioAtlas = psp_gfx_dl_radio_glyph(ctx, &s0, &t0, &texture);
     }
 #endif
     if (!radioAtlas && !PspGfxTextureHandle_IsValid(ctx->texture)) {
@@ -5250,6 +5335,17 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
         psp_gfx_dl_effective_point_filter(ctx)) {
         psp_gfx_dl_snap_square_ui_rect(&x0, &y0, &x1, &y1);
     }
+#if PSP_GFX_BACKEND_GU
+    nativePair = !flip && x1 > x0 && y1 > y0 && PspGfxBackend_IsGu() && PspSettings_UseFastGraphics()
+#ifdef WORLD_HUD_CAPTURE
+                 && gHudNative
+#endif
+                 && (!ctx->hudWidgetActive ||
+                     (ctx->hudWidget.scale_x > 0.0f && ctx->hudWidget.scale_y > 0.0f));
+    sprites |= nativePair;
+#endif
+    if (radioAtlas) HUD_COUNT(glyphs);
+    if (sprites) HUD_COUNT(sprites);
     pointFilter = psp_gfx_dl_effective_point_filter(ctx) ||
                   (ctx->uiLayout == PSP_GFX_DL_UI_LAYOUT_NATIVE);
 
@@ -5262,7 +5358,6 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
     }
 #if PSP_GFX_BACKEND_GU
     if (radioAtlas) {
-        texture = sRadioGlyphTexture.handle;
         wrapS = wrapT = PSP_GFX_WRAP_CLAMP;
         s0 *= 1.0f / PSP_RADIO_ATLAS_WIDTH;
         s1 *= 1.0f / PSP_RADIO_ATLAS_WIDTH;
@@ -5295,6 +5390,12 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
     }
     psp_gfx_dl_mark_effective_state_dirty(ctx);
 
+    unsigned emitStart = HUD_START();
+#if PSP_GFX_BACKEND_GU
+    if (nativePair) {
+        psp_gfx_dl_emit_sprite_pair(ctx, x0, y0, x1, y1, s0, t0, s1, t1);
+    } else
+#endif
     if (sprites) {
         psp_gfx_dl_emit_rect_vertex(ctx, x0, y0, s0, t0);
         psp_gfx_dl_emit_rect_vertex(ctx, x1, y1, s1, t1);
@@ -5313,6 +5414,8 @@ static void psp_gfx_dl_handle_texture_rectangle(PspGfxDlContext* ctx, const Gfx*
         psp_gfx_dl_emit_rect_vertex(ctx, x1, y1, s1, t1);
         psp_gfx_dl_emit_rect_vertex(ctx, x0, y1, s0, t1);
     }
+    HUD_TIME(emitUs, emitStart);
+    HUD_COUNT(rectangles);
     ctx->stats.textureRectangleCount++;
 }
 
@@ -6207,10 +6310,26 @@ static int psp_gfx_dl_prepare_texture(PspGfxDlContext* ctx, int premultiply) {
     PspHwCounterProfile_InnerScopeBegin(PSP_HW_SCOPE_TEXTURE);
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_TEXTURE_PREPARE);
     if (supported) {
+        unsigned lookupStart = HUD_START();
+        HUD_COUNT(prepares);
         hit = PspGfxBackend_FindTexture(&request, &textureResult);
+        HUD_TIME(lookupUs, lookupStart);
         if (!hit) {
             psp_gfx_dl_flush_texture_change(ctx, PSP_PROFILE_TEXTURE_FLUSH_CACHE_MISS_UPLOAD);
+            unsigned convertStart = HUD_START();
+            HUD_COUNT(converts);
             PspGfxBackend_CreateTexture(&request, &textureResult);
+#ifdef WORLD_HUD_CAPTURE
+            if (convertStart) {
+                unsigned elapsed = sceKernelGetSystemTimeLow() - convertStart;
+                gHudCapture.convertUs += elapsed;
+                if (elapsed > gHudCapture.largestUploadUs) {
+                    gHudCapture.largestUploadUs = elapsed;
+                    gHudCapture.largestUpload = (unsigned)(uintptr_t)ctx->textureImage;
+                }
+            }
+#endif
+            (void) convertStart;
         }
         ctx->texture = textureResult.handle;
         ctx->textureUploadWidth = textureResult.uploadWidth;
@@ -6307,6 +6426,117 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 
 #if PSP_GFX_BACKEND_GU
 #include "gfx_psp_aquas_particles.inc.c"
+#endif
+
+#if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
+enum { PSP_IA_ROW_LIST = 10, PSP_IA_ROW_LIMIT = 48 };
+
+static int psp_gfx_dl_match_ia_row(const Gfx* cmd, const Gfx* load, u32 source, u32 xy, u32 right) {
+    if (cmd->words.w0 != load->words.w0 || cmd->words.w1 != source) return 0;
+    for (unsigned i = 1; i < 7; i++) {
+        if (cmd[i].words.w0 != load[i].words.w0 || cmd[i].words.w1 != load[i].words.w1) return 0;
+    }
+    return cmd[7].words.w0 == ((G_TEXRECT << 24) | right) && cmd[7].words.w1 == xy &&
+           psp_gfx_dl_opcode(cmd + 8) == PSP_GFX_OP_F3D_RDPHALF_1 && !cmd[8].words.w1 &&
+           psp_gfx_dl_opcode(cmd + 9) == PSP_GFX_OP_F3D_RDPHALF_2 && cmd[9].words.w1 == 0x04000400;
+}
+
+static unsigned psp_gfx_dl_submit_ia_rows(PspGfxDlContext* ctx, const Gfx* cmd) {
+    Gfx load[7], *out = load;
+    PspGfxTextureResult result = {0};
+    unsigned remaining = (PSP_GFX_DL_MAX_COMMANDS - ctx->stats.commandCount + 1) / PSP_IA_ROW_LIST;
+    unsigned count = 0;
+    u32 source = cmd->words.w1;
+    u32 xy, right, width;
+    float x0, y0, x1, u0, u1;
+
+    if (((cmd->words.w0 >> 21) & 7) != G_IM_FMT_IA || !PSP_IS_NATIVE_PTR(source) ||
+        !PspGfxBackend_IsGu() || !PspSettings_UseFastGraphics()
+#ifdef WORLD_HUD_CAPTURE
+        || !gHudNative
+#endif
+        || remaining < 4 || ctx->combineMode == PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND ||
+        (ctx->hudWidgetActive && (ctx->hudWidget.scale_x <= 0.0f || ctx->hudWidget.scale_y <= 0.0f))) return 0;
+    if (psp_gfx_dl_opcode(cmd + 1) != G_SETTILE || psp_gfx_dl_opcode(cmd + 2) != G_RDPLOADSYNC ||
+        psp_gfx_dl_opcode(cmd + 3) != G_LOADBLOCK || psp_gfx_dl_opcode(cmd + 4) != G_RDPPIPESYNC ||
+        psp_gfx_dl_opcode(cmd + 5) != G_SETTILE || psp_gfx_dl_opcode(cmd + 6) != G_SETTILESIZE ||
+        psp_gfx_dl_opcode(cmd + 7) != G_TEXRECT) return 0;
+    xy = cmd[7].words.w1;
+    right = cmd[7].words.w0 & 0x00ffffffU;
+    if (xy >> 24 || (right & 0xfff) != (xy & 0xfff) + 4 ||
+        (right >> 12) <= (xy >> 12)) return 0;
+    width = ((right >> 12) - (xy >> 12)) / 4;
+    if (width < 8 || width > 256 || (width & 7) ||
+        (right >> 12) - (xy >> 12) != width * 4 || ((xy ^ right) & 0x00800000U)) return 0;
+
+    gDPLoadTextureBlock(out++, NULL, G_IM_FMT_IA, G_IM_SIZ_8b, width, 1, 0, G_TX_WRAP, G_TX_WRAP,
+                        G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
+    if (remaining > PSP_IA_ROW_LIMIT) remaining = PSP_IA_ROW_LIMIT;
+    while (count < remaining && (right & 0xfff) + count * 4 < 0x1000 &&
+           psp_gfx_dl_match_ia_row(cmd + count * PSP_IA_ROW_LIST, load, source + count * width,
+                                   xy + count * 4, right + count * 4)) {
+        count++;
+    }
+    if (count < 4) return 0;
+
+    PspGfxTextureRequest request = {
+        .pixels = (const void*)source, .width = width, .height = count, .format = PSP_GFX_TEXTURE_IA8,
+        .softCoverage = psp_gfx_dl_soft_coverage_material(ctx),
+    };
+    unsigned lookupStart = HUD_START();
+    HUD_COUNT(prepares);
+    int hit = PspGfxBackend_FindTexture(&request, &result);
+    HUD_TIME(lookupUs, lookupStart);
+    if (!hit) {
+        psp_gfx_dl_flush_texture_change(ctx, PSP_PROFILE_TEXTURE_FLUSH_CACHE_MISS_UPLOAD);
+        unsigned start = HUD_START();
+        HUD_COUNT(converts);
+        int created = PspGfxBackend_CreateTexture(&request, &result);
+        HUD_TIME(convertUs, start);
+        if (!created) return 0;
+    }
+
+    // Restore the last row as the inherited texture state
+    const Gfx* last = cmd + (count - 1) * PSP_IA_ROW_LIST;
+    psp_gfx_dl_handle_set_texture_image(ctx, last);
+    psp_gfx_dl_handle_set_tile(ctx, last + 5);
+    psp_gfx_dl_handle_set_tile_size(ctx, last + 6);
+    psp_gfx_dl_set_batch_sprites(ctx, 1);
+    psp_gfx_dl_set_batch_depth(ctx, 0, 0, 0);
+    psp_gfx_dl_set_batch_fog(ctx, 0, NULL);
+    psp_gfx_dl_set_batch_transform(ctx, 1, 1, 0, NULL);
+    psp_gfx_dl_set_batch_texture(ctx, result.handle, PSP_GFX_TEX_MODULATE, 0, ctx->combineMode,
+                                 psp_gfx_dl_primitive_color(ctx), psp_gfx_dl_environment_color(ctx),
+                                 PSP_GFX_WRAP_CLAMP, PSP_GFX_WRAP_CLAMP, psp_gfx_dl_alpha_test_enabled(ctx),
+                                 psp_gfx_dl_blend_enabled(ctx), 0,
+                                 psp_gfx_dl_effective_point_filter(ctx) || ctx->uiLayout == PSP_GFX_DL_UI_LAYOUT_NATIVE);
+    psp_gfx_dl_mark_effective_state_dirty(ctx);
+
+    s32 x = xy >> 12;
+    if (ctx->uiLayout != PSP_GFX_DL_UI_LAYOUT_AUTO && (x & 0x800)) x -= 0x1000;
+    x0 = x * 0.25f;
+    x1 = x0 + width;
+    y0 = (xy & 0xfff) * 0.25f;
+    u0 = (float)result.uploadX / result.uploadWidth;
+    u1 = (float)(result.uploadX + width) / result.uploadWidth;
+    unsigned emitStart = HUD_START();
+    for (unsigned row = 0; row < count; row++) {
+        // Sample each row at its centre to avoid filtering into adjacent rows
+        float t = (result.uploadY + row + 0.5f) / result.uploadHeight;
+        psp_gfx_dl_emit_sprite_pair(ctx, x0, y0 + row, x1, y0 + row + 1, u0, t, u1, t);
+    }
+    HUD_TIME(emitUs, emitStart);
+#ifdef WORLD_HUD_CAPTURE
+    if (gHudCaptureEnabled) {
+        gHudCapture.rectangles += count;
+        gHudCapture.sprites += count;
+        gHudCapture.stripRows += count;
+    }
+#endif
+    ctx->stats.textureRectangleCount += count;
+    ctx->stats.commandCount += count * PSP_IA_ROW_LIST - 1;
+    return count * PSP_IA_ROW_LIST;
+}
 #endif
 
 static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {
@@ -6815,12 +7045,12 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 
         if (opcode == PSP_GFX_OP_F3D_SETOTHERMODE_L) {
-            psp_gfx_dl_handle_other_mode_l(ctx, cmd);
+            HUD_STATE(psp_gfx_dl_handle_other_mode_l(ctx, cmd));
             continue;
         }
 
         if (opcode == PSP_GFX_OP_F3D_SETOTHERMODE_H) {
-            psp_gfx_dl_handle_other_mode_h(ctx, cmd);
+            HUD_STATE(psp_gfx_dl_handle_other_mode_h(ctx, cmd));
             continue;
         }
 
@@ -6845,7 +7075,18 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 
         if (opcode == G_SETTIMG) {
-            psp_gfx_dl_handle_set_texture_image(ctx, cmd);
+#if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
+            if (depth == 0) {
+                unsigned start = HUD_START();
+                unsigned rows = psp_gfx_dl_submit_ia_rows(ctx, cmd);
+                if (rows) {
+                    HUD_TIME(rectUs, start);
+                    pc = cmd + rows;
+                    continue;
+                }
+            }
+#endif
+            HUD_STATE(psp_gfx_dl_handle_set_texture_image(ctx, cmd));
             continue;
         }
 
@@ -6855,12 +7096,12 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 
         if (opcode == G_SETPRIMCOLOR) {
-            psp_gfx_dl_handle_set_primitive_color(ctx, cmd);
+            HUD_STATE(psp_gfx_dl_handle_set_primitive_color(ctx, cmd));
             continue;
         }
 
         if (opcode == G_SETENVCOLOR) {
-            psp_gfx_dl_handle_set_environment_color(ctx, cmd);
+            HUD_STATE(psp_gfx_dl_handle_set_environment_color(ctx, cmd));
             continue;
         }
 
@@ -6875,22 +7116,22 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 
         if (opcode == G_SETCOMBINE) {
-            psp_gfx_dl_handle_set_combine(ctx, cmd);
+            HUD_STATE(psp_gfx_dl_handle_set_combine(ctx, cmd));
             continue;
         }
 
         if (opcode == G_LOADTLUT) {
-            psp_gfx_dl_handle_load_tlut(ctx);
+            HUD_STATE(psp_gfx_dl_handle_load_tlut(ctx));
             continue;
         }
 
         if (opcode == G_SETTILE) {
-            psp_gfx_dl_handle_set_tile(ctx, cmd);
+            HUD_STATE(psp_gfx_dl_handle_set_tile(ctx, cmd));
             continue;
         }
 
         if (opcode == G_SETTILESIZE) {
-            psp_gfx_dl_handle_set_tile_size(ctx, cmd);
+            HUD_STATE(psp_gfx_dl_handle_set_tile_size(ctx, cmd));
             continue;
         }
 
@@ -6911,7 +7152,9 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #if PSP_RENDERER_DIAGNOSTICS
             psp_gfx_dl_trace_rectangle(ctx, cmd, depth, 1);
 #endif
+            unsigned rectStart = HUD_START();
             psp_gfx_dl_handle_texture_rectangle(ctx, cmd, half1, half2, opcode == G_TEXRECTFLIP);
+            HUD_TIME(rectUs, rectStart);
             continue;
         }
 

@@ -1364,6 +1364,13 @@ int PspGfxGuTexture_Resolve(PspGfxTextureHandle handle, const void** pixels, u32
         (psm == NULL)) {
         return 0;
     }
+    if (handle.opaque[0] == ~0U) {
+        *pixels = (const void*)(uintptr_t)handle.opaque[1];
+        *width = handle.opaque[2] >> 16;
+        *height = handle.opaque[2] & 0xffffU;
+        *psm = handle.opaque[3];
+        return *pixels != NULL;
+    }
     index = handle.opaque[0] - 1;
     if (index >= PSP_GFX_GU_TEXTURE_CACHE_SLOTS) {
         return 0;

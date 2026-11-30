@@ -1,6 +1,11 @@
 #include "experiments/native-bolse/world.h"
 #include <pspgu.h>
 #include <pspkernel.h>
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#include "sf64level.h"
+#include "src/psp/gfx/gfx_psp_gu_texture.h"
+#include "src/psp/gfx/native_world/package.inc.c"
+#endif
 extern void World_GuEnter(void);
 extern void World_GuLeave(void);
 
@@ -12,41 +17,66 @@ typedef struct { float u,v; u8 normal[4]; float x,y,z; } WorldVertex;
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
 typedef struct {
     const u16* image;
-    u16 width, height;
-    const u16* pixels;
+    const u16* tail;
+    u32 ref;
+    u16 width, height, headWords;
 } WorldTextureBank;
 typedef struct {
     const u16* pixels;
     u16 width, height;
     u8 mirrorS, clampS, mirrorT, clampT;
 } WorldCacheTexture;
+typedef struct { float center[3], extent[3]; u16 count; } WorldClipSection;
 enum { WORLD_SHARED_NONE, WORLD_SHARED_PALETTE, WORLD_SHARED_GLOW, WORLD_SHARED_ARC,
        WORLD_SHARED_LASER, WORLD_SHARED_SHADOW };
 typedef struct {
     u32 outputs;
-    u16 image, tile, size;
+    u16 image, tile, size, padding;
     float center[3], extent[3];
-    const Vtx* slots[32];
+    u16 slots[32];
     u8 expanded, coverage, automatic, shared;
-    const u16* palette;
+    u16 palette;
     u16 sharedMaterial;
     u8 inherited, cached;
 } WorldMeshInfo;
 #endif
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
 #include "build/experiments/native-bolse/manual-gen/geometry.inc.c"
-#define WORLD_DATA_PATH "build/experiments/native-bolse/manual-gen/geometry.bin"
+_Static_assert(sizeof(WorldMeshInfo) == 112 && sizeof(WorldTexture) == 12 &&
+               sizeof(WorldSpan) == 16 && sizeof(WorldClipSection) == 28 && sizeof(WorldVertex) == 24,
+               "native world package layout");
+#include "experiments/native-bolse/residency.inc.c"
 #else
 #include "build/experiments/native-bolse/gen/geometry.inc.c"
 #define WORLD_DATA_PATH "build/experiments/native-bolse/gen/geometry.bin"
-#endif
 extern const u8 worldData[];
 __asm__(".pushsection .rodata\n.balign 64\nworldData:\n.incbin \"" WORLD_DATA_PATH "\"\n.popsection");
 
+static inline const void* World_Resource(unsigned offset) { return worldData + offset; }
+static inline const WorldTexture* World_Texture(unsigned material) { return &sTextures[material]; }
+static inline const WorldSpan* World_Span(unsigned span) { return &sSpans[span]; }
+#endif
+
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
+static const void* World_RadioAtlas(void) { return World_Resource(WORLD_RADIO_ATLAS); }
+
 static const void* World_TextureBank(const void* image, unsigned width, unsigned height) {
     for (const WorldTextureBank* bank = sWorldBanks; bank->image; bank++) {
-        if (bank->image == image && bank->width == width && bank->height == height) return bank->pixels;
+        if (bank->image == image && bank->width == width && bank->height == height) {
+            const void* pixels = World_Resource(bank->ref);
+            if (pixels) return pixels;
+            // Reconstruct the compatibility load when the package is unavailable
+            static u16 sWorldBankFallback[WORLD_BANK_FALLBACK_WORDS] __attribute__((aligned(16)));
+            static const WorldTextureBank* last;
+            if (last != bank) {
+                if (last) PspGfxGuTexture_InvalidateRgba16(sWorldBankFallback);
+                __builtin_memcpy(sWorldBankFallback, image, bank->headWords * sizeof(u16));
+                __builtin_memcpy(sWorldBankFallback + bank->headWords, bank->tail,
+                                 (width * height - bank->headWords) * sizeof(u16));
+                last = bank;
+            }
+            return sWorldBankFallback;
+        }
     }
     return image;
 }
@@ -78,7 +108,11 @@ int World_Model(const Gfx* child) {
 int World_BolseModel(const Gfx* child) {
     int model = World_Model(child);
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
-    if (model >= 0 && sWorldMeshInfo[model].expanded) return -1;
+    if (model >= 0) {
+        unsigned package = sWorldModelPackages[model];
+        if ((sWorldModelFlags[model] & 1) ||
+            (package != 1 && package != World_PackageForLevel(LEVEL_BOLSE))) return -1;
+    }
 #endif
     return model;
 }
@@ -89,9 +123,9 @@ static u32 World_Color(u32 rgba) {
 }
 
 static void World_BindTexture(int material) {
-    const WorldTexture* tex = &sTextures[material];
+    const WorldTexture* tex = World_Texture(material);
     sceGuTexMode(tex->psm, 0, 0, 1);
-    sceGuTexImage(0, tex->width, tex->height, tex->width, worldData + tex->offset);
+    sceGuTexImage(0, tex->width, tex->height, tex->width, World_Resource(tex->offset));
     sceGuTexWrap(tex->clampS ? GU_CLAMP : GU_REPEAT, tex->clampT ? GU_CLAMP : GU_REPEAT);
 }
 
@@ -101,7 +135,7 @@ typedef struct {
 } WorldTextureBinding;
 
 static void World_BindSpan(WorldTextureBinding* binding, int material, u32 scale) {
-    const WorldTexture* tex = &sTextures[material];
+    const WorldTexture* tex = World_Texture(material);
     int changed = binding->material != material;
 
     if (changed) {
@@ -135,7 +169,7 @@ static void World_SetTint(u32 color, int lit, int tintDiffuse) {
 
 static void World_DrawSpan(const WorldSpan* span, const WorldVertex* vertices) {
     sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_NORMAL_8BIT | GU_VERTEX_32BITF |
-        GU_INDEX_16BIT | GU_TRANSFORM_3D, span->count, worldData + span->indices, vertices);
+        GU_INDEX_16BIT | GU_TRANSFORM_3D, span->count, World_Resource(span->indices), vertices);
     gWorldStats.draws++;
     gWorldStats.indices += span->count;
 }
@@ -253,11 +287,11 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
         }
         World_SetTint(color, lit, inst->setup == 27);
         for (int j=0;j<model->count;j++) {
-            const WorldSpan* span=sSpans+model->first+j;
+            const WorldSpan* span=World_Span(model->first+j);
             int m=span->material<0 ? sGroundMaterials[inst->ground] : span->material;
             if (inst->model==MODEL_aBoBaseShieldDL) m=sShieldMaterials[packet->shieldPhase];
             World_BindSpan(&binding, m, inst->textureScale);
-            const WorldVertex* verts=(const WorldVertex*)(worldData+span->vertices);
+            const WorldVertex* verts=(const WorldVertex*)(World_Resource(span->vertices));
             if ((inst->geometry & (G_LIGHTING | G_TEXTURE_GEN)) == (G_LIGHTING | G_TEXTURE_GEN)) {
                 WorldVertex* generated = sceGuGetMemory(sizeof(*generated) * span->vertexCount);
                 World_GenerateUv(generated, verts, span->vertexCount, (const n64psp_mat4f*)&modelview, inst->geometry);

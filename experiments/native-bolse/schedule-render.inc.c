@@ -1,14 +1,19 @@
 #include "src/psp/gfx/gfx_psp_gu_texture.h"
+#include "experiments/native-bolse/clip-render.inc.c"
+
+extern Gfx aCoGroundAllRangeDL[];
+static WorldClipPlan sWorldClipPlan;
 extern void World_GuLights(const PspGfxGuMeshLighting* lighting);
 
 int World_CorneriaModel(const Gfx* child) {
     int model = World_Model(child);
-    const WorldMeshInfo* asset = model >= 0 ? &sWorldMeshInfo[model] : NULL;
-    return asset && asset->outputs && (gWorldExpanded || (!asset->expanded && !asset->shared)) ? model : -1;
+    const unsigned writes = model >= 0 ? sWorldModelWrites[model] : 0;
+    if (model >= 0 && !gWorldClipEnabled && sWorldClipAdditions[model]) return -1;
+    return writes && (gWorldExpanded || !sWorldModelFlags[model]) ? model : -1;
 }
 
 u32 World_ModelWrites(unsigned model) {
-    return sWorldMeshInfo[model].outputs;
+    return sWorldModelWrites[model];
 }
 
 int World_ContinuationWrites(const Gfx* cmd, u32* writes) {
@@ -151,30 +156,39 @@ static int World_SharedSetup(const PspGfxDlContext* ctx, unsigned shared) {
     return -1;
 }
 
-static int World_SelectSetup(PspGfxDlContext* ctx, const WorldMeshInfo* asset) {
+static int World_SelectSetup(PspGfxDlContext* ctx, const WorldMeshInfo* asset, int ground) {
+    if (ground) {
+        const u32 geometry = G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH;
+        const u32 high = G_AD_PATTERN | G_CD_MAGICSQ | G_TC_FILT | G_TD_CLAMP | G_TP_PERSP | G_CYC_2CYCLE;
+        if (ctx->geometryMode == geometry && !ctx->terrainDepthBias && ctx->textureEnabled &&
+            ctx->textureScaleS == 0xffff && ctx->textureScaleT == 0xffff &&
+            (ctx->otherModeH & ~(3u << G_MDSFT_TEXTFILT)) == high &&
+            ctx->otherModeL == (G_RM_FOG_SHADE_A | G_RM_AA_OPA_SURF2) &&
+            ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA) return 20;
+    }
     return asset->shared ? World_SharedSetup(ctx, asset->shared) :
         World_CorneriaSetup(ctx, asset->coverage, asset->automatic);
 }
 
 static void World_RestoreTexture(PspGfxDlContext* ctx, const WorldDraw* draw) {
-    const WorldMeshInfo* asset = &sWorldMeshInfo[draw->model];
+    const WorldMeshInfo* asset = World_MeshInfo(draw->model);
     const Gfx* source = sModels[draw->model].source;
     if (asset->inherited) return;
-    if (asset->palette) ctx->texturePalette = asset->palette;
+    if (asset->palette) ctx->texturePalette = sWorldOriginalPalettes[asset->palette];
     psp_gfx_dl_handle_set_texture_image(ctx, source + asset->image);
     psp_gfx_dl_handle_set_tile(ctx, source + asset->tile);
     psp_gfx_dl_handle_set_tile_size(ctx, source + asset->size);
 }
 
 static void World_RestoreSlots(PspGfxDlContext* ctx, const WorldDraw* draw) {
-    const WorldMeshInfo* asset = &sWorldMeshInfo[draw->model];
+    const WorldMeshInfo* asset = World_MeshInfo(draw->model);
     u32 mask = draw->live;
     while (mask) {
         unsigned first = __builtin_ctz(mask), slot = first;
         do {
             mask &= ~(1u << slot++);
-        } while (slot < 32 && (mask & (1u << slot)) && asset->slots[slot] == asset->slots[slot - 1] + 1);
-        psp_gfx_dl_load_vertices(ctx, asset->slots[first], slot - first, first);
+        } while (slot < 32 && (mask & (1u << slot)) && sWorldOriginalVertices[asset->slots[slot]] == sWorldOriginalVertices[asset->slots[slot - 1]] + 1);
+        psp_gfx_dl_load_vertices(ctx, sWorldOriginalVertices[asset->slots[first]], slot - first, first);
         gWorldStats.restoredSlots += slot - first;
     }
 }
@@ -248,7 +262,7 @@ enum { WORLD_CACHE_SPAN_LIMIT = 16 };
 
 static int World_ResolveCached(PspGfxDlContext* ctx, const WorldModel* model, WorldBoundTexture* bindings) {
     for (unsigned i = 0; i < model->count; i++) {
-        int material = sSpans[model->first + i].material;
+        int material = World_Span(model->first + i)->material;
         if (material >= -1) continue;
         const WorldCacheTexture* source = &sWorldCacheTextures[-material - 2];
         PspGfxTextureRequest request = {
@@ -290,7 +304,7 @@ static void World_BindOrderedTexture(WorldRunState* state, const WorldScrollPhas
     unsigned slot = sWorldScrollMaterials[material];
     unsigned offsetKey = slot ? (unsigned)material + 1 : 0;
     if (state->scrollMaterial != offsetKey) {
-        const WorldTexture* texture = &sTextures[material];
+        const WorldTexture* texture = World_Texture(material);
         sceGuTexOffset(slot ? (float)scroll[slot - 1].s / texture->width : 0.0f,
                        slot ? (float)scroll[slot - 1].t / texture->height : 0.0f);
         state->scrollMaterial = offsetKey;
@@ -300,12 +314,13 @@ static void World_BindOrderedTexture(WorldRunState* state, const WorldScrollPhas
 static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const WorldDraw* draw, int setup,
                            const PspGfxGuMeshLighting* lighting, int lightChanged, const n64psp_mat4f* modelview,
                            WorldVertex* generated, const WorldScrollPhase* scroll,
-                           const WorldBoundTexture* inherited, const WorldBoundTexture* bindings) {
+                           const WorldBoundTexture* inherited, const WorldBoundTexture* bindings, const WorldClipPlan* plan,
+                           const WorldVertex* clipped) {
     const WorldModel* model = &sModels[draw->model];
     u32 geometry = ctx->geometryMode;
     int cull = geometry & G_CULL_BOTH;
     int lit = lighting != NULL;
-    const WorldMeshInfo* asset = &sWorldMeshInfo[draw->model];
+    const WorldMeshInfo* asset = World_MeshInfo(draw->model);
     int glow = setup == WORLD_SETUP_GLOW || setup == WORLD_SETUP_GLOW_EDGE;
     int sharedBlend = glow || setup == WORLD_SETUP_SHADOW || setup == WORLD_SETUP_ARC || setup == 46 || setup == 47;
     int coverage = asset->coverage || sharedBlend;
@@ -317,18 +332,21 @@ static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const Wor
     int filter = (ctx->otherModeH & (3u << G_MDSFT_TEXTFILT)) == G_TF_POINT ? GU_NEAREST : GU_LINEAR;
     int first = !state->active;
     int biased = modelview != &ctx->alignedMatrices.modelview;
-    unsigned j;
+    unsigned j, runIndex = 0;
 
     if (first) {
         psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
         World_GuLeave();
         World_SetProjection(ctx);
-        sceGuEnable(GU_DEPTH_TEST);
         state->binding.material = -1;
         state->scrollMaterial = 0;
     }
-    if (first || state->coverage != coverage) {
-        sceGuDepthMask(coverage ? GU_TRUE : GU_FALSE);
+    if (first || (state->setup == 20) != (setup == 20)) {
+        if (setup == 20) sceGuDisable(GU_DEPTH_TEST);
+        else sceGuEnable(GU_DEPTH_TEST);
+    }
+    if (first || state->coverage != coverage || (state->setup == 20) != (setup == 20)) {
+        sceGuDepthMask(coverage || setup == 20 ? GU_TRUE : GU_FALSE);
         if (coverage) sceGuEnable(GU_BLEND);
         else sceGuDisable(GU_BLEND);
         state->premultiplied = -1;
@@ -397,10 +415,11 @@ static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const Wor
         } else sceGuDisable(GU_FOG);
     }
     for (j = 0; j < model->count; j++) {
-        const WorldSpan* span = &sSpans[model->first + j];
+        if (plan && (runIndex == plan->runCount || plan->runs[runIndex].span != model->first + j)) continue;
+        const WorldSpan* span = World_Span(model->first + j);
         int material = (asset->sharedMaterial && setup != WORLD_SETUP_GLOW_EDGE) ? asset->sharedMaterial - 1 : span->material;
-        const WorldVertex* vertices = (const WorldVertex*)(worldData + span->vertices);
-        if (asset->coverage) World_ApplyCoverage(ctx, state, &sTextures[material], setup);
+        const WorldVertex* vertices = (const WorldVertex*)World_Resource(span->vertices);
+        if (asset->coverage) World_ApplyCoverage(ctx, state, World_Texture(material), setup);
         World_BindOrderedTexture(state, scroll, material, textureScale,
                                  material < -1 ? &bindings[j] : inherited);
         if (generated) {
@@ -408,7 +427,22 @@ static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const Wor
             vertices = generated;
             generated += span->vertexCount;
         }
-        World_DrawSpan(span, vertices);
+        if (!plan) {
+            World_DrawSpan(span, vertices);
+        } else {
+            while (runIndex < plan->runCount && plan->runs[runIndex].span == model->first + j) {
+                const WorldClipRun* slice = &plan->runs[runIndex++];
+                int flags = GU_TEXTURE_32BITF | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D;
+                if (slice->dynamic) {
+                    sceGuDrawArray(GU_TRIANGLES, flags, slice->count, NULL, clipped + slice->start);
+                } else {
+                    const u16* indices = (const u16*)World_Resource(span->indices);
+                    sceGuDrawArray(GU_TRIANGLES, flags | GU_INDEX_16BIT, slice->count, indices + slice->start, vertices);
+                }
+                gWorldStats.draws++;
+                gWorldStats.indices += slice->count;
+            }
+        }
     }
     state->last = *draw;
     state->hasLast = 1;
@@ -465,50 +499,6 @@ static void World_ApplyState(PspGfxDlContext* ctx, const Gfx* cmd, const Gfx** l
     }
 }
 
-enum { WORLD_CLIP_FALLBACK, WORLD_CLIP_INSIDE, WORLD_CLIP_OUTSIDE };
-
-static int World_ClassifyMesh(const WorldMeshInfo* asset, const n64psp_mat4f* mv,
-                              const n64psp_mat4f* projection, float side) {
-    n64psp_mat4f clip __attribute__((aligned(16)));
-    float center[4], wMin;
-    int inside = 1;
-    unsigned axis, component;
-
-    if (mv->m[0][3] || mv->m[1][3] || mv->m[2][3] || mv->m[3][3] != 1) return WORLD_CLIP_FALLBACK;
-    n64psp_mat4f_mul(&clip, projection, mv);
-    for (component = 0; component < 4; component++) {
-        center[component] = clip.m[3][component] + asset->center[0] * clip.m[0][component] +
-            asset->center[1] * clip.m[1][component] + asset->center[2] * clip.m[2][component];
-    }
-    wMin = center[3] - (__builtin_fabsf(clip.m[0][3]) * asset->extent[0] +
-                        __builtin_fabsf(clip.m[1][3]) * asset->extent[1] +
-                        __builtin_fabsf(clip.m[2][3]) * asset->extent[2]);
-    if (!(wMin > 0.001f)) inside = 0;
-    for (component = 0; component < 3; component++) {
-        float extent = component == 2 ? 1.0f : side;
-        float span = extent - 0.0005f;
-        int sign;
-        for (sign = -1; sign <= 1; sign += 2) {
-            float coord = center[component] * sign;
-            float radius = 0.0f;
-            for (axis = 0; axis < 3; axis++)
-                radius += __builtin_fabsf(clip.m[axis][3] * span + clip.m[axis][component] * sign) *
-                    asset->extent[axis];
-            if (!(center[3] * span + coord - radius > 0.0f)) inside = 0;
-
-            // Reject only beyond the original N64 plane
-            if (center[3] + coord < 0.0f) {
-                radius = 0.0f;
-                for (axis = 0; axis < 3; axis++)
-                    radius += __builtin_fabsf(clip.m[axis][3] + clip.m[axis][component] * sign) *
-                        asset->extent[axis];
-                if (center[3] + coord + radius < -0.001f) return WORLD_CLIP_OUTSIDE;
-            }
-        }
-    }
-    return inside ? WORLD_CLIP_INSIDE : WORLD_CLIP_FALLBACK;
-}
-
 static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx, const Gfx* cmd, u32 depth) {
     unsigned pool = cmd->words.w1 >> 16, index = cmd->words.w1 & 0xffff;
     const WorldSchedule* schedule;
@@ -536,10 +526,14 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
         const WorldDraw* draw = &schedule->draws[run->first + i];
         WorldDraw alternate;
         const WorldModel* model = &sModels[draw->model];
-        const WorldMeshInfo* asset = &sWorldMeshInfo[draw->model];
+        const WorldMeshInfo* asset = World_MeshInfo(draw->model);
         const PspGfxGuMeshLighting* lighting = NULL;
         const char* reason;
-        int setup;
+        int setup, ground = model->source == aCoGroundAllRangeDL;
+        unsigned failed = 0;
+#ifdef WORLD_CLIP_BENCH
+        unsigned failedForStats = 0;
+#endif
 #ifdef NATIVE_WORLD_CENSUS
         unsigned censusOutcome;
 #endif
@@ -549,12 +543,13 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
 #ifdef NATIVE_WORLD_CENSUS
         sCensusSource = draw->source;
 #endif
-        setup = allowed ? World_SelectSetup(ctx, asset) : -1;
-        if (allowed && setup < 0 && sWorldAlternates[draw->model]) {
+        int resident = asset && World_ModelAvailable(draw->model);
+        setup = allowed && resident ? World_SelectSetup(ctx, asset, ground) : -1;
+        if (allowed && resident && setup < 0 && sWorldAlternates[draw->model]) {
             alternate = *draw;
             alternate.model = sWorldAlternates[draw->model] - 1;
-            const WorldMeshInfo* other = &sWorldMeshInfo[alternate.model];
-            setup = World_SelectSetup(ctx, other);
+            const WorldMeshInfo* other = World_MeshInfo(alternate.model);
+            setup = World_SelectSetup(ctx, other, ground);
             if (setup >= 0) {
                 draw = &alternate;
                 asset = other;
@@ -563,9 +558,9 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
         }
         if (setup < 0) {
             gWorldStats.rejectedState++;
-            reason = "packet-state";
+            reason = resident ? "packet-state" : "packet-residency";
 #ifdef NATIVE_WORLD_CENSUS
-            censusOutcome = allowed ? WC_MATERIAL : WC_VIEW;
+            censusOutcome = !resident ? WC_RESIDENCY : allowed ? WC_MATERIAL : WC_VIEW;
 #endif
         } else {
             const n64psp_mat4f* mv = &ctx->alignedMatrices.modelview;
@@ -587,9 +582,39 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
                 biased.m[3][2] += PSP_GFX_DL_DEPTH_BIAS_VIEW;
                 mv = &biased;
             }
-            clip = World_ClassifyMesh(asset, mv, pr, guardBand ? 4.0f : 1.0f);
+            const WorldClipPlan* plan = NULL;
+            WorldVertex* clipped = NULL;
+            float side = guardBand ? 4.0f : 1.0f;
+            if (mv->m[0][3] || mv->m[1][3] || mv->m[2][3] || mv->m[3][3] != 1) {
+                clip = WORLD_CLIP_FALLBACK;
+            } else {
+                n64psp_mat4f transform __attribute__((aligned(16)));
+                n64psp_mat4f_mul(&transform, pr, mv);
+                clip = World_ClassifyBounds(asset->center, asset->extent, &transform, side, &failed);
+                if (clip == WORLD_CLIP_FALLBACK && gWorldClipEnabled && sWorldClipModels[draw->model] && !texgen) {
+#ifdef WORLD_CLIP_BENCH
+                    unsigned begin = sceKernelGetSystemTimeLow();
+#endif
+                    if (World_BuildClipPlan(&sWorldClipPlan, model, &transform, side, ground)) {
+                        plan = &sWorldClipPlan;
+                        clip = plan->runCount ? WORLD_CLIP_INSIDE : WORLD_CLIP_OUTSIDE;
+                    }
+#ifdef WORLD_CLIP_BENCH
+                    gWorldStats.clipPlanUs += sceKernelGetSystemTimeLow() - begin;
+#endif
+                }
+            }
+#ifdef WORLD_CLIP_BENCH
+            failedForStats = failed;
+#endif
+            if (failed) {
+                gWorldStats.clipW += (failed & WORLD_CLIP_W) != 0;
+                gWorldStats.clipNear += (failed & WORLD_CLIP_NEAR) != 0;
+                gWorldStats.clipFar += (failed & WORLD_CLIP_FAR) != 0;
+                gWorldStats.clipSide += (failed & WORLD_CLIP_SIDE) != 0;
+            }
             if (clip == WORLD_CLIP_OUTSIDE) {
-                if (asset->palette) ctx->texturePalette = asset->palette;
+                if (asset->palette) ctx->texturePalette = sWorldOriginalPalettes[asset->palette];
                 state.last = *draw;
                 state.hasLast = 1;
 #ifdef NATIVE_WORLD_CENSUS
@@ -632,8 +657,10 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
 #ifdef NATIVE_WORLD_CENSUS
                 censusOutcome = WC_TEXTURE;
 #endif
-            } else if (texgen ?
-                       !(generated = PspGfxBackendGu_AllocateMeshVertices(sSpans[model->first].vertexCount,
+            } else if (plan ? (plan->vertexCount ?
+                            !(clipped = PspGfxBackendGu_AllocateMeshVertices(plan->vertexCount, plan->runCount, sizeof(*clipped))) :
+                            !PspGfxBackendGu_BeginStaticMesh(plan->runCount)) : texgen ?
+                       !(generated = PspGfxBackendGu_AllocateMeshVertices(World_Span(model->first)->vertexCount,
                                                                           model->count, sizeof(*generated))) :
                        !PspGfxBackendGu_BeginStaticMesh(model->count)) {
                 gWorldStats.rejectedSpace++;
@@ -646,9 +673,15 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
                 World_CensusPoint(ctx, model->source, WC_NATIVE);
 #endif
                 if (!state.active) gWorldStats.runs++;
-                if (asset->palette) ctx->texturePalette = asset->palette;
+                if (asset->palette) ctx->texturePalette = sWorldOriginalPalettes[asset->palette];
+                if (plan) {
+                    if (clipped) __builtin_memcpy(clipped, plan->vertices, plan->vertexCount * sizeof(*clipped));
+                    gWorldStats.rescued++;
+                    gWorldStats.clippedVertices += plan->vertexCount;
+                }
                 World_DrawMesh(ctx, &state, draw, setup, lighting, lightChanged, mv, generated,
-                               schedule->scroll, hasInherited ? &inherited : NULL, bindings);
+                               schedule->scroll, hasInherited ? &inherited : NULL, bindings, plan, clipped);
+                gWorldStats.allRangeGround += ground;
                 if (draw->live) {
                     World_RestoreTexture(ctx, draw);
                     World_RestoreSlots(ctx, draw);
@@ -670,9 +703,19 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
 #endif
 #ifdef NATIVE_WORLD_CENSUS
         WorldCensusScope censusScope;
-        if (sCensusMode) World_CensusOpen(&censusScope, ctx, model->source, depth, censusOutcome);
+        if (sCensusMode) {
+            World_CensusOpen(&censusScope, ctx, model->source, depth, censusOutcome);
+            if (censusOutcome == WC_CLIP) censusScope.key.material |= failed << 20;
+        }
+#endif
+#ifdef WORLD_CLIP_BENCH
+        unsigned fallbackStart = sceKernelGetSystemTimeLow();
 #endif
         psp_gfx_dl_run_internal(ctx, model->source, depth + 1);
+#ifdef WORLD_CLIP_BENCH
+        if (ground || (failedForStats && sWorldClipModels[draw->model]))
+            gWorldStats.clipFallbackUs += sceKernelGetSystemTimeLow() - fallbackStart;
+#endif
 #ifdef NATIVE_WORLD_CENSUS
         if (sCensusMode) World_CensusClose(&censusScope, depth, 1);
 #endif

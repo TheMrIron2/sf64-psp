@@ -1,10 +1,11 @@
-#include "build/experiments/native-bolse/gen/ground.inc.c"
-
 extern Gfx aCoGroundOnRailsDL[];
 extern Vtx ast_corneria_seg6_vtx_1B660[];
 extern u16 aCoGroundGrassTex[], aCoGroundRockTex[];
 
 static const Gfx* World_RenderGround(PspGfxDlContext* ctx, const Gfx* next) {
+    const PspGfxGuLitVertex* vertices = World_Resource(WORLD_GROUND_VERTICES);
+    const u16* indices = World_Resource(WORLD_GROUND_INDICES);
+    const Vtx* fallback = World_Resource(WORLD_GROUND_FALLBACK);
     PspGfxDrawState state = {0};
     PspGfxGuMeshUv uv;
     PspGfxDlFogProjection fogProjection;
@@ -17,7 +18,7 @@ static const Gfx* World_RenderGround(PspGfxDlContext* ctx, const Gfx* next) {
     float xStep[4], zStep[4], origin[4];
     u32 required = G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH;
 
-    if (!ctx->worldRegion || (next->words.w0 >> 24) != (u8) G_DL ||
+    if (!vertices || !ctx->worldRegion || (next->words.w0 >> 24) != (u8) G_DL ||
         (const Gfx*) next->words.w1 != aCoGroundOnRailsDL || !ctx->hasProjection ||
         (ctx->textureImage != aCoGroundGrassTex && ctx->textureImage != aCoGroundRockTex) ||
         (ctx->geometryMode & (required | G_CULL_FRONT | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR)) != required ||
@@ -100,12 +101,12 @@ static const Gfx* World_RenderGround(PspGfxDlContext* ctx, const Gfx* next) {
     for (row = 0; row < 16; row++) {
         if (classes[row] != 1) {
             if (count) {
-                PspGfxBackendGu_DrawMesh(sCorneriaGroundVertices, sCorneriaGroundIndices + first * 96,
+                PspGfxBackendGu_DrawMesh(vertices, indices + first * 96,
                     count * 96, &state, &ctx->alignedMatrices.modelview.m[0][0], 0, 1, lighting, &uv);
                 count = 0;
             }
             if (classes[row] == 2) {
-                psp_gfx_dl_load_vertices(ctx, sCorneriaGroundFallback + row * 4, 4, 0);
+                psp_gfx_dl_load_vertices(ctx, fallback + row * 4, 4, 0);
                 psp_gfx_dl_emit_tri(ctx, 0, 2, 3);
                 psp_gfx_dl_emit_tri(ctx, 0, 3, 1);
                 software = 1;
@@ -121,7 +122,7 @@ static const Gfx* World_RenderGround(PspGfxDlContext* ctx, const Gfx* next) {
     }
     if (software) psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
     if (count) {
-        PspGfxBackendGu_DrawMesh(sCorneriaGroundVertices, sCorneriaGroundIndices + first * 96,
+        PspGfxBackendGu_DrawMesh(vertices, indices + first * 96,
             count * 96, &state, &ctx->alignedMatrices.modelview.m[0][0], 0, 1, lighting, &uv);
     }
     psp_gfx_dl_load_vertices(ctx, ast_corneria_seg6_vtx_1B660, 6, 0);

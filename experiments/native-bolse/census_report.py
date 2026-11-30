@@ -15,7 +15,7 @@ PHASES = ('intro', 'rails', 'arena', 'boss', 'clear')
 SOURCES = ('other', 'player', 'actor', 'scenery', 'reflected', 'ground', 'boss', 'effects',
            'shots', 'sprites', 'items', 'hud', 'backdrop', 'player-details')
 OUTCOMES = ('native', 'culled', 'material', 'viewport', 'clip', 'lighting', 'list-space',
-            'unbaked', 'outside-packet', 'setup', 'folded-setup', 'unresolved', 'inline', 'native-ground', 'texture-binding')
+            'unbaked', 'outside-packet', 'setup', 'folded-setup', 'unresolved', 'inline', 'native-ground', 'texture-binding', 'residency', 'native-2d')
 CATEGORIES = {
     1: 'Automatically convertible',
     2: 'Reusable renderer or material support',
@@ -75,7 +75,7 @@ def symbol_map(path, runtime_anchor):
 
 
 def resolve(target, outcome, anchor, symbols):
-    if outcome == 'inline':
+    if outcome in ('inline', 'native-2d'):
         return INLINE.get(target, 'Unknown inline operation')
     offset = target - anchor
     if outcome in ('setup', 'folded-setup') and offset >= 0 and offset % 72 == 0:
@@ -86,7 +86,7 @@ def resolve(target, outcome, anchor, symbols):
 
 
 def classify(asset, outcome, material, inventory, source):
-    if outcome in ('native', 'culled', 'native-ground', 'folded-setup'):
+    if outcome in ('native', 'culled', 'native-ground', 'folded-setup', 'native-2d'):
         return None
     if outcome == 'setup':
         return 2, 'compatibility state dispatch'
@@ -98,7 +98,7 @@ def classify(asset, outcome, material, inventory, source):
         return 3, 'inline or runtime-generated commands'
     if outcome in ('outside-packet', 'lighting'):
         return 2, 'ordered extraction boundary' if outcome == 'outside-packet' else 'lighting state'
-    if outcome in ('viewport', 'clip', 'list-space', 'texture-binding'):
+    if outcome in ('viewport', 'clip', 'list-space', 'texture-binding', 'residency'):
         return 2, outcome
     info = inventory.get(asset)
     if not info:
@@ -129,6 +129,11 @@ def classify(asset, outcome, material, inventory, source):
     return category, ', '.join(sorted(reasons)) or 'unqualified list'
 
 
+def clip_planes(material):
+    return ', '.join(name for bit, name in enumerate(('positive W', 'near', 'far', 'side guard'), 20)
+                     if material & (1 << bit))
+
+
 def compatibility_groups(asset, outcome, geometry, material, low, source, action):
     if outcome == 'inline':
         return (('Reason', 'inline commands'), ('Material', asset),
@@ -157,6 +162,8 @@ def compatibility_groups(asset, outcome, geometry, material, low, source, action
     else:
         capability = 'world mesh submission'
     reason = f'unbaked · {action}' if outcome == 'unbaked' else outcome
+    if outcome == 'clip' and (planes := clip_planes(material)):
+        reason += f' · {planes}'
     return (('Reason', reason), ('Material', family), ('Capability', capability))
 
 
@@ -187,7 +194,7 @@ def report(args):
             detail.writerow(('window', 'phase', 'boss', 'first_tick', 'last_tick', 'asset', 'asset_group',
                              'address', 'draw_source', 'outcome', 'geometry', 'other_h', 'other_l',
                              'combine', 'textured', 'texture_alpha', 'texture_format', 'texture_size',
-                             'opaque_match', 'coverage_match', 'visits', 'timed_visits', 'exclusive_us'))
+                             'opaque_match', 'coverage_match', 'clip_planes', 'visits', 'timed_visits', 'exclusive_us'))
         for window in windows:
             seq = window['seq']
             for target, source_id, result, geometry, high, low, material, visits, timed, us in window['rows']:
@@ -200,7 +207,7 @@ def report(args):
                                      asset, group, f'{target:08x}', source, outcome, f'{geometry:08x}',
                                      f'{high:08x}', f'{low:08x}', material & 15, (material >> 4) & 1,
                                      (material >> 5) & 1, (material >> 6) & 7, (material >> 9) & 3,
-                                     (material >> 16) & 1, (material >> 17) & 1, visits, timed, us))
+                                     (material >> 16) & 1, (material >> 17) & 1, clip_planes(material), visits, timed, us))
                 decision = classify(asset, outcome, material, inventory, source)
                 if decision:
                     category, action = decision
@@ -217,7 +224,7 @@ def report(args):
     frames = sum(w['frames'] for w in windows)
     samples = sum(w['samples'] for w in windows)
     by_id = {w['seq']: w for w in windows}
-    ordered = sum(totals[reason] for reason in OUTCOMES[:7]) + totals['texture-binding']
+    ordered = sum(totals[reason] for reason in OUTCOMES[:7]) + totals['texture-binding'] + totals['residency']
     dropped = sum(w['dropped'] for w in windows)
     missed = max(w['missed'] for w in windows)
     print('# Native rendering coverage')

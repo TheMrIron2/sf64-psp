@@ -43,6 +43,9 @@ static int World_KnownSetup(unsigned setup) {
     }
 }
 WorldPacket gWorldPackets[GFX_TASK_POOL_COUNT];
+#ifdef NATIVE_BOLSE_MANUAL
+Gfx gWorldBolseTail[GFX_TASK_POOL_COUNT][21];
+#endif
 
 static u32 World_Signature(void) {
     extern s32 sRandSeed1, sRandSeed2, sRandSeed3;
@@ -65,7 +68,12 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     const Gfx *lastSetup = NULL, *lastMatrix = NULL, *lastLight = NULL, *lastPrim = NULL, *lastEnv = NULL;
     const Gfx *lastFog = NULL, *lastFogColor = NULL, *lastTexture = NULL;
     int geometryChanged = 0;
+#ifdef NATIVE_BOLSE_MANUAL
+    Gfx* marker = start++;
+    Gfx* tail = gWorldBolseTail[pool];
+#else
     Gfx tail[20];
+#endif
     unsigned count = 0, i;
     Gfx* cmd;
     gWorldStats.prep = now - startTime;
@@ -166,11 +174,17 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     if (lastLight && lastLight > start && lastLight+8 <= *end) {
         for (i=0; i<9; i++) tail[count++] = (lastLight-1)[i];
     }
+#ifdef NATIVE_BOLSE_MANUAL
+    gSPEndDisplayList(&tail[count]);
+    marker->words.w0 = WORLD_COMMAND;
+    marker->words.w1 = ((unsigned)(*end - start) << 8) | pool;
+#else
     if ((unsigned)(*end-start) < count+1) goto fallback;
     start->words.w0 = WORLD_COMMAND;
     start->words.w1 = pool;
     for (i=0; i<count; i++) start[1+i] = tail[i];
     *end = start+1+count;
+#endif
     packet->pack = sceKernelGetSystemTimeLow()-now;
 #ifdef NATIVE_BOLSE_MANUAL
     World_Status(gCurrentLevel, 1, 0, 0, -1, (u32)gRcpSetupDLs);

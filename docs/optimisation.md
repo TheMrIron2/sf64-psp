@@ -3395,3 +3395,101 @@ and the USB device detached at the end of the test.
 For the manual sweep, check moving cockpit
 reflections, the waterfall, Garuda tracks, the Granga surfaces and boss
 explosion, then seal the census with SELECT.
+
+#### Ordered clipping and Corneria all-range ground
+
+The ordered renderer shares one object-to-clip transform per mesh. The
+coarse bounds test separates the positive-W, near, far and side guard
+checks. Ordinary side crossings still go to the GE under the existing
+viewport and scissor conditions. A near-only triangle can also go to the
+GE once its vertices satisfy the other guard checks. The GE has a near
+clipper. Its side cull and finite screen-coordinate range still require
+the guard checks, and its depth clamp is insufficient for a far crossing.
+[PSP GE vertex pipeline measurements](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/)
+
+Selected high-cost immutable spans are baked into consecutive groups of
+up to 12 triangles, each with compact bounds. The compiler keeps the
+original triangle and material order, and does not add subdivisions to
+the persistent mesh. Only draws that fail the coarse test visit the
+groups. Interior groups retain the original indices. For boundary
+groups, the planner projects each referenced vertex once and clips
+only triangles that still need it. It emits object-space positions, UVs
+and interpolated packed normals for the GE. Lighting, texture binding
+and drawing stay in the ordered renderer. Adjacent ranges batch
+together. The existing live vertex-slot restoration remains in use.
+Requests beyond 40 ranges, 288 generated vertices, or the GU list
+reservation fall back as an entire draw.
+
+`aCoGroundAllRangeDL` retains the game's shifting tile positions and
+matrix interpolation. It uses the original 32-triangle tile whenever
+the bounds pass. At a crossing, the planner clips up to four planar
+regions from that tile. The baker verifies the constant normals and
+affine UVs against the original geometry. The resulting coarser tile
+can vary slightly in fog interpolation at crossings. The material
+preserves the engine's fog and distinguishes setup 20, with depth tests
+and writes off, from setup 29, with both on. The original Corneria
+on-rails ground path still uses its accepted strip implementation.
+
+Both remaining `aCoGoodLuckTex` meshes, `ast_corneria_seg6_gfx_168D0`
+and `ast_corneria_seg6_gfx_BBD0`, use the existing live-scroll path.
+The pilot-head and Garuga debris initializer audits checked the
+specific tables and their display-list readers. The ending's Falco
+and Peppy entries use the branch that treats the first field as a
+display list and leaves the animation field null. The compiler still
+checks the mesh, textures and other aliases after this narrow audit.
+
+The package uses 196,400 bytes of the original 192 KiB allowance. This
+includes a 3 KiB reserve for clip metadata. The baked blob is 822,060
+bytes. The clipping planner needs about 7 KiB of scratch RAM and can
+stage up to 6.75 KiB of generated vertices per draw in the existing GU
+list. Fox, Slippy and Falco heads fit. Peppy and all ten Garuga debris
+lists qualified but exceeded the package budget. The existing automatic
+variants remain resident.
+
+For the bounded arena comparison, the existing neutral input fixture
+uses the game's all-range transition after the intro. Both arms use
+the same GU Fast PRX at 333 MHz with 60 Hz interpolation and Async ME
+audio. Mode `k` keeps the live-texture baseline. Mode `g` enables the
+new paths. Stop HostFS and detach the PSP when the comparison finishes.
+
+```sh
+NATIVE_WORLD_CENSUS=1 NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh
+bash experiments/native-bolse/run-corneria.sh arena-ground-ab k g
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh
+python3 experiments/native-bolse/assets.py
+```
+
+Both physical PSP arms completed with 440 presentations, matching tick
+counts and four framebuffer captures each. Across ticks 1700–1915
+(431 presentations per arm), mean frontend time fell from 5.198 to
+4.228 ms. The last 31 presentations (ticks 1900–1915) fell from 8.104
+to 6.840 ms. Clip and terrain planning averaged 0.234 ms overall and
+0.413 ms in the last window. The timed compatibility fallback bucket
+for clipping and all-range ground went from 0.982 and 1.278 ms,
+respectively, to zero. The new arm submitted 937 native ground tiles
+over the 431 presentations. Mean GU draw submissions rose from 31.75
+to 42.55 and native indices rose from 685 to 1,416 per presentation.
+Mean presentation intervals remained near 16.7 ms across the window.
+These submission counts describe GE workload. The fixture did not
+isolate GE execution time or cover the entire Granga fight.
+
+The standalone Bolse payload still compares byte for byte. The manual
+EBOOT uses normal mission progression. In the next sweep, check the
+arena floor as the camera turns and near the edge, clipping around
+terrain and highways, and the large translucent boss explosion. The
+census detail CSV now includes the clip planes responsible for a
+compatibility rejection.
+
+#### Native world asset residency
+
+The manual GU Fast build now streams shared and mission-specific native
+packages from EBOOT DATA.PSAR. See
+[native world asset residency](native-world-residency.md) for package
+ownership, GE lifetime, measured PSP memory and mission validation.
+
+#### Native Fast GU 2D submission
+
+The display-list frontend can batch adjacent rectangles as GU sprites
+and combine runs of single-row IA8 uploads. See
+[native 2D submission](native-world-2d.md) for the title-card workload,
+shared radio atlas and the PSPLink comparison.

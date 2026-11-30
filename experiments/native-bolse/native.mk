@@ -18,7 +18,7 @@ $(BUILD_DIR)/gfx-layout-aquas.json: $(EXP)/probe_layout.py $(PSP_LAYOUT_BASE_PLA
 
 $(BUILD_DIR)/src/psp/renderer_bridge.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: CFLAGS += -std=gnu99
 $(eval $(call hook,src/psp/gfx/gfx_psp_backend_gu,))
-$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(GEN)/geometry.bin $(GEN)/geometry.inc.c
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(if $(MANUAL),$(GEN)/native-world.pak,$(GEN)/geometry.bin) $(GEN)/geometry.inc.c
 ifndef MANUAL
 $(eval $(call hook,src/psp/gfx/gfx_psp_gu_device,))
 $(eval $(call hook,src/psp/gfx/gfx_psp_gu_texture,))
@@ -33,6 +33,8 @@ endif
 $(eval $(call hook,src/overlays/ovl_i4/fox_bo,))
 
 ifdef MANUAL
+$(eval $(call hook,src/psp/gfx/gfx_psp_gu_device,$(EXP)/hud-capture.h))
+$(eval $(call hook,src/sys/sys_main,))
 $(eval $(call hook,src/engine/fox_bg,))
 $(eval $(call hook,src/engine/fox_std_lib,))
 $(eval $(call hook,src/engine/fox_game,))
@@ -41,15 +43,16 @@ $(eval $(call hook,src/psp/main,))
 $(BUILD_DIR)/src/engine/fox_display.o: CFLAGS += -DNATIVE_BOLSE_MANUAL
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_retained_sources.o \
 $(BUILD_DIR)/src/psp/settings.o $(BUILD_DIR)/src/psp/menu.o: CFLAGS += -DPSP_NATIVE_WORLD_EXPERIMENT
-$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/regions.inc.c $(EXP)/schedule-render.inc.c $(EXP)/ground-render.inc.c build/experiments/native-bolse/gen/ground.inc.c
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/regions.inc.c $(EXP)/schedule-render.inc.c $(EXP)/clip-render.inc.c $(EXP)/ground-render.inc.c $(EXP)/residency.inc.c src/psp/gfx/native_world/package.inc.c
 $(BUILD_DIR)/src/psp/menu.o: $(EXP)/world.h
 $(BUILD_DIR)/retained_assets.h $(BUILD_DIR)/retained_assets.inc.c: $(EXP)/corneria-models.txt $(EXP)/corneria-shared.txt
 NATIVE_RETAINED_ARGS := --experimental-retained src/assets/ast_corneria/ast_corneria.c $(EXP)/corneria-models.txt $(EXP)/corneria-shared.txt
 endif
 
 ifdef CAPTURE
-$(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/corneria-capture.inc.c
-$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/compat-profile.inc.c
+$(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/corneria-capture.inc.c $(EXP)/hud-capture.h
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: CFLAGS += -DWORLD_HUD_CAPTURE
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/compat-profile.inc.c $(EXP)/hud-capture.h
 endif
 
 ifdef CENSUS

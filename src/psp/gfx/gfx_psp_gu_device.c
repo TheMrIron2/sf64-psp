@@ -59,7 +59,14 @@ static inline void psp_gfx_gu_draw_command(u32 command, u32 argument) {
 }
 
 // Publish the first draw immediately then every eight draws
+#ifdef WORLD_HUD_CAPTURE
+#include "experiments/native-bolse/hud-capture.h"
+#endif
+
 void sceGuDrawArray(int prim, int vtype, int count, const void* indices, const void* vertices) {
+#ifdef WORLD_HUD_CAPTURE
+    gHudCapture.gePrimitives += gHudCaptureEnabled;
+#endif
     if (vtype) {
         psp_gfx_gu_draw_command(0x12, vtype);
     }

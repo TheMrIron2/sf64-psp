@@ -18,12 +18,20 @@ parser.add_argument('--inventory', type=Path)
 parser.add_argument('--inventory-only', action='store_true')
 parser.add_argument('--auto-group', action='append', default=[])
 parser.add_argument('--selection', type=Path, action='append', default=[])
-parser.add_argument('--budget-kib', type=int, default=192)
+parser.add_argument('--budget-kib', type=int)
+parser.add_argument('--residency', action='store_true')
 args = parser.parse_args()
+if args.residency and args.budget_kib is not None:
+    parser.error('--budget-kib applies to the legacy static compiler only')
+if args.budget_kib is None:
+    args.budget_kib = 192
 if args.budget_kib < 0 or (args.inventory_only and not args.inventory):
     parser.error('use a nonnegative budget and supply --inventory with --inventory-only')
 if (args.auto_group or args.selection) and not args.corneria:
     parser.error('automatic selection currently plugs into the Corneria ordered renderer')
+
+if args.residency and not (args.corneria and args.inventory and not args.inventory_only):
+    parser.error('--residency requires --corneria and --inventory')
 
 OUT = Path('build/experiments/native-bolse') / ('manual-gen' if args.corneria else 'gen')
 names = set((HERE/'models.txt').read_text().split())
@@ -39,6 +47,10 @@ shared_models = dict(line.split() for line in (HERE/'shared-materials.txt').read
 texture_models = dict(line.split() for line in (HERE/'texture-models.txt').read_text().splitlines()) if args.corneria else {}
 if set(texture_models.values()) - {'opaque', 'coverage', 'inherited'}:
     raise ValueError('unsupported texture model variant')
+audited_models = ['aAwSlippyHeadDL', 'aAwFalcoHeadDL', 'aAwPeppyHeadDL', 'aAwFoxHeadDL',
+                  *(f'aCoGarugaDebris{i}DL' for i in (7, 10, 3, 1, 6, 2, 4, 5, 8, 9))] if args.corneria else []
+texture_models.update(dict.fromkeys(audited_models, 'opaque'))
+clip_models = set((HERE/'clip-models.txt').read_text().split()) if args.corneria else set()
 corneria_models.update(extra_models)
 names |= corneria_models
 lists, arrays, sources = extract_assets(ROOT)
@@ -48,7 +60,11 @@ if not args.inventory_only and names - lists.keys():
 blob, header = bytearray(), []
 baked_offsets = {}
 unpacked_bytes = 0
-deduplicate = args.corneria and args.budget_kib > 0 and bool(args.selection or args.auto_group)
+deduplicate = args.residency or (args.corneria and args.budget_kib > 0 and bool(args.selection or args.auto_group))
+data_sizes = {}
+
+def over_budget(size):
+    return not args.residency and size > args.budget_kib * 1024
 
 def store(data):
     global unpacked_bytes
@@ -59,6 +75,7 @@ def store(data):
     blob.extend(bytes(-len(blob) % 16))
     offset = len(blob)
     blob.extend(data)
+    data_sizes[offset] = len(data)
     if deduplicate:
         baked_offsets[data] = offset
     return offset
@@ -66,7 +83,10 @@ def store(data):
 textures, materials, spans, models = {}, [], [], []
 scroll_slots, scroll_materials = {}, {}
 texture_banks = {}
+texture_bank_parts = {}
 cached_materials = {}
+clip_sections = {}
+ground_quads = []
 @cache
 def pixel_file(group, name, fmt=None):
     pattern = f'{name}.{fmt or "*"}' + '.inc.c'
@@ -174,6 +194,7 @@ def rows(data):
 repeat=('G_TX_WRAP','G_TX_WRAP')
 arcmap=[]
 corneria_rows = []
+mesh_records = []
 alternates = {}
 corneria_vertices = set()
 corneria_palettes = set()
@@ -382,6 +403,44 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
     return batches, final_slots, (image_index, tile_index, size_index), dependencies
 
 
+def planar_ground_quads(decoded):
+    batches, _, _, _ = decoded
+    if len(batches) != 1:
+        raise AssetRejected('terrain', 'plane needs one material')
+    vertices = [v for v, _ in batches[0][1]]
+    lo_x, hi_x = min(v[0] for v in vertices), max(v[0] for v in vertices)
+    lo_z, hi_z = min(v[2] for v in vertices), max(v[2] for v in vertices)
+    samples = {(v[0], v[2]): v for v in vertices}
+    front = samples.get((lo_x, hi_z))
+    right = samples.get((hi_x, hi_z))
+    back = samples.get((lo_x, lo_z))
+    if not front or not right or not back or lo_x == hi_x or lo_z == hi_z:
+        raise AssetRejected('terrain', 'missing rectangle corners')
+
+    def uv(x, z, axis):
+        return (front[axis] + (right[axis] - front[axis]) * (x - lo_x) / (hi_x - lo_x) +
+                (back[axis] - front[axis]) * (hi_z - z) / (hi_z - lo_z))
+
+    twice_area = 0
+    for i in range(0, len(vertices), 3):
+        a, b, c = vertices[i:i+3]
+        area = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
+        if area <= 0:
+            raise AssetRejected('terrain', 'plane needs consistent triangle facing')
+        twice_area += area
+    if (twice_area != (hi_x - lo_x) * (hi_z - lo_z) * 2 or
+            any(v[1] != front[1] or v[6:10] != front[6:10] or
+                any(abs(uv(v[0], v[2], axis) - v[axis]) > 0.001 for axis in (4, 5)) for v in vertices)):
+        raise AssetRejected('terrain', 'plane needs flat normals and affine UVs')
+    mx, mz = (lo_x + hi_x) / 2, (lo_z + hi_z) / 2
+    quads = []
+    for left, right_x in ((lo_x, mx), (mx, hi_x)):
+        for bottom, top in ((hi_z, mz), (mz, lo_z)):
+            for x, z in ((left, bottom), (right_x, bottom), (right_x, top), (left, top)):
+                normal = '{' + ', '.join(str(v & 255) for v in front[6:9]) + ', 0}'
+                quads.append((uv(x, z, 4) / 32, uv(x, z, 5) / 32, normal, x, front[1], z))
+    return quads
+
 def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alternate=False, inherited=False, cached_sources=None):
     model_id = name + '__' + ('coverage' if coverage else 'opaque') if alternate else name
     batches, final_slots, (image_index, tile_index, size_index), _ = decoded
@@ -423,6 +482,15 @@ def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alter
             indices.append(verts[key])
         vo=store(b''.join(data for data,_ in verts))
         io=store(struct.pack(f'<{len(indices)}H',*indices))
+        if name in clip_models and name != 'aCoGroundAllRangeDL' and len(indices) > 36:
+            sections = []
+            for start in range(0, len(stream), 36):
+                group = stream[start:start + 36]
+                bounds = [[func(v[axis] for v, _ in group) for axis in range(3)] for func in (min, max)]
+                center = [(lo + hi) * 0.5 for lo, hi in zip(*bounds)]
+                extent = [(hi - lo) * 0.5 + 0.01 for lo, hi in zip(*bounds)]
+                sections.append((len(group), center, extent))
+            clip_sections[len(spans)] = sections
         spans.append((vo,io,mat,len(indices),len(verts)))
     models.append((model_id, name, first, len(spans)-first))
     if strict:
@@ -447,6 +515,8 @@ def emit_mesh_info(model_id, decoded, coverage, expanded, automatic, shared=None
     if palette:
         corneria_palettes.add(palette)
     material = texture(*batches[0][0], soft_ia8=True) + 1 if shared in ('GLOW', 'SHADOW') else 0
+    mesh_records.append((model_id, mask, image_index, tile_index, size_index, center, extent,
+                         final_slots, expanded, coverage, automatic, shared, palette, material, inherited, cached))
     corneria_rows.append(f'    [MODEL_{model_id}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
                         f'{vectors}, {{{", ".join(outputs)}}}, '
                         f'{int(expanded)}, {int(coverage)}, {int(automatic)}, WORLD_SHARED_{shared or "NONE"}, {palette or "NULL"}, {material}, {int(inherited)}, {int(cached)} }},')
@@ -513,6 +583,7 @@ if args.inventory or args.auto_group or args.selection:
             row['ordered'] = name in corneria_models
 
     requested = {}
+    deferred = {}
     selected_names = set()
     for path in args.selection:
         selection = json.loads(path.read_text())
@@ -528,12 +599,16 @@ if args.inventory or args.auto_group or args.selection:
         if row['group'] in args.auto_group and row['variants'] and name not in selected_names:
             requested[name, next(iter(row['variants']))] = None
 
-    added_metadata = 0
+    clip_metadata = 3072 if args.corneria and args.budget_kib >= 3 and not args.inventory_only else 0
+    added_metadata = clip_metadata
     if not args.inventory_only:
         for name, variant in requested:
             row = catalogue[name]
             if name in names:
                 row['selection'] = 'already resident'
+                continue
+            if args.residency and name in texture_models:
+                deferred.setdefault(name, []).append(variant)
                 continue
             coverage = variant == 'coverage'
             alternate = row.get('resident') == 'automatic'
@@ -541,10 +616,11 @@ if args.inventory or args.auto_group or args.selection:
             old_textures = textures.copy()
             emit_model(name, decode(name, True, coverage, True, risks), True, coverage, True, automatic=True, alternate=alternate)
             metadata = 192 + (len(spans) - before[1]) * 16 + (len(materials) - before[2]) * 12
-            if len(blob) - baseline_bytes + added_metadata + metadata > args.budget_kib * 1024:
+            if over_budget(len(blob) - baseline_bytes + added_metadata + metadata):
                 del blob[before[0]:]
                 baked_offsets = {data: offset for data, offset in baked_offsets.items() if offset < before[0]}
                 del spans[before[1]:]
+                clip_sections = {span: sections for span, sections in clip_sections.items() if span < before[1]}
                 del materials[before[2]:]
                 textures = old_textures
                 models.pop()
@@ -568,7 +644,7 @@ if args.inventory or args.auto_group or args.selection:
             old_textures = textures.copy()
             emit_mesh_info(name, decoded, False, False, True, shared=profile)
             metadata = 192 + (len(materials) - before[1]) * 12
-            if len(blob) - baseline_bytes + added_metadata + metadata > args.budget_kib * 1024:
+            if over_budget(len(blob) - baseline_bytes + added_metadata + metadata):
                 del blob[before[0]:]
                 baked_offsets = {data: offset for data, offset in baked_offsets.items() if offset < before[0]}
                 del materials[before[1]:]
@@ -595,6 +671,7 @@ if args.inventory or args.auto_group or args.selection:
                 len(tail) == next_width * next_height and len(head) < 1024 <= len(head) + len(tail) and
                 first not in risks and next_image not in risks):
                 texture_banks[first, 32, 32] = (head + tail)[:1024]
+                texture_bank_parts[first, 32, 32] = (next_image, len(head))
         for name, mode in texture_models.items():
             row = catalogue[name]
             try:
@@ -604,6 +681,22 @@ if args.inventory or args.auto_group or args.selection:
                 row['texture_model_failure'] = (error if isinstance(error, AssetRejected) else
                     AssetRejected('unsupported-arguments', str(error))).as_dict()
                 continue
+            if name in names:
+                if mode != 'opaque' or name in corneria_models or decoded[:2] != decode(name, False, False)[:2]:
+                    row['texture_model_failure'] = {'reason': 'resident mesh has a different representation'}
+                elif over_budget(len(blob) - baseline_bytes + added_metadata + 192):
+                    row['texture_model_failure'] = {'reason': 'package budget'}
+                else:
+                    emit_mesh_info(name, decoded, False, False, True)
+                    added_metadata += 192
+                    row.update(ordered=True, texture_model=mode, texture_model_bindings={'resident mesh': 'baked'})
+                continue
+            if name == 'aCoGroundAllRangeDL':
+                try:
+                    ground_quads = planar_ground_quads(decoded)
+                except AssetRejected as error:
+                    row['texture_model_failure'] = error.as_dict()
+                    continue
             if len(decoded[0]) > 16:
                 row['texture_model_failure'] = {'reason': 'live texture span limit'}
                 continue
@@ -621,10 +714,11 @@ if args.inventory or args.auto_group or args.selection:
             metadata += sum(len(texture_banks[image, w, h]) * 2 for image, w, h in
                             ({(image, w, h) for image, w, h, _ in new_cached} -
                              {(image, w, h) for image, w, h, _ in old_cached}) if (image, w, h) in texture_banks)
-            if len(blob) - baseline_bytes + added_metadata + metadata > args.budget_kib * 1024:
+            if over_budget(len(blob) - baseline_bytes + added_metadata + metadata):
                 del blob[before[0]:]
                 baked_offsets = {data: offset for data, offset in baked_offsets.items() if offset < before[0]}
                 del spans[before[1]:]
+                clip_sections = {span: sections for span, sections in clip_sections.items() if span < before[1]}
                 del materials[before[2]:]
                 textures = old_textures
                 cached_materials = old_cached
@@ -649,13 +743,26 @@ if args.inventory or args.auto_group or args.selection:
                            'cache' if (image, w, h, wrap) in cached_materials else 'baked')
                 bindings[f'{image} {w}x{h}'] = binding
             row['texture_model_bindings'] = bindings
+            for variant in deferred.pop(name, ()):
+                if variant == mode:
+                    continue
+                coverage = variant == 'coverage'
+                alternate = decode(name, True, coverage, True, risks)
+                first_span, first_material = len(spans), len(materials)
+                emit_model(name, alternate, True, coverage, True, automatic=True, alternate=True)
+                added_metadata += 192 + (len(spans) - first_span) * 16 + (len(materials) - first_material) * 12
+                alternates[name] = models[-1][0]
+                row['resident_variants'] = [mode, variant]
+    if deferred:
+        raise ValueError(f'cannot attach variants to unqualified texture models: {sorted(deferred)}')
+
     if args.inventory:
         args.inventory.parent.mkdir(parents=True, exist_ok=True)
         args.inventory.write_text(json.dumps(dict(
             version=1, scope='extracted US asset translation units',
-            budget_kib=args.budget_kib, extra_bytes=len(blob) - baseline_bytes + added_metadata,
+            budget_kib=None if args.residency else args.budget_kib, extra_bytes=len(blob) - baseline_bytes + added_metadata,
             reviewed_baseline_bytes=baseline_bytes, reviewed_deduplicated_bytes=baseline_bytes - compact_base_bytes,
-            baked_bytes=len(blob), estimated_additional_metadata_bytes=added_metadata,
+            baked_bytes=len(blob), estimated_additional_metadata_bytes=added_metadata, clip_metadata_reserve=clip_metadata,
             assets=list(catalogue.values())), indent=2) + '\n')
         print('Inventory', dict(Counter('convertible' if r['variants'] else 'rejected' for r in catalogue.values())),
               f'with {sum(r.get("resident") == "automatic" for r in catalogue.values())} automatic residents')
@@ -665,8 +772,9 @@ if args.inventory_only:
 header.append('static const unsigned sShieldMaterials[] = {'+', '.join(map(str,shield))+'};')
 header.extend([f'extern Gfx {name}[];' for name in dict.fromkeys(row[1] for row in models)])
 header.append('enum { '+', '.join('MODEL_'+n for n,_,_,_ in models)+', MODEL_COUNT };')
-header.append('static const WorldTexture sTextures[] = {\n'+rows(materials)+'\n};')
-header.append('static const WorldSpan sSpans[] = {\n'+rows(spans)+'\n};')
+if not args.residency:
+    header.append('static const WorldTexture sTextures[] = {\n'+rows(materials)+'\n};')
+    header.append('static const WorldSpan sSpans[] = {\n'+rows(spans)+'\n};')
 header.append('static const WorldModel sModels[] = {\n'+rows(row[1:] for row in models)+'\n};')
 header.append('static const u8 sArcMap[] = {'+', '.join(map(str,arcmap))+'};')
 header.append('static const unsigned sGroundMaterials[] = {'+', '.join(map(str,ground))+'};')
@@ -678,14 +786,15 @@ if args.corneria:
         ''.join(f'    {{ {name}, {w}, {h} }},\n' for name, (w, h) in scroll_slots.items()) +
         '    { NULL, 0, 0 }\n};\n')
     used_banks = sorted({(image, w, h) for image, w, h, _ in cached_materials} & texture_banks.keys())
-    for image, w, h in used_banks:
-        label = f'sWorldBank_{image}_{w}_{h}'
-        header.append(f'extern u16 {image}[];')
-        header.append(f'static const u16 {label}[] = {{ ' +
-                      ', '.join(f'0x{v:04x}' for v in texture_banks[image, w, h]) + ' };')
-    header.append('static const WorldTextureBank sWorldBanks[] = {')
-    header.extend(f'    {{ {image}, {w}, {h}, sWorldBank_{image}_{w}_{h} }},' for image, w, h in used_banks)
-    header.append('    { NULL, 0, 0, NULL }\n};')
+    if not args.residency:
+        for image, w, h in used_banks:
+            label = f'sWorldBank_{image}_{w}_{h}'
+            header.append(f'extern u16 {image}[];')
+            header.append(f'static const u16 {label}[] = {{ ' +
+                          ', '.join(f'0x{v:04x}' for v in texture_banks[image, w, h]) + ' };')
+        header.append('static const WorldTextureBank sWorldBanks[] = {')
+        header.extend(f'    {{ {image}, {w}, {h}, sWorldBank_{image}_{w}_{h} }},' for image, w, h in used_banks)
+        header.append('    { NULL, 0, 0, NULL }\n};')
     header.extend(f'extern u16 {name}[];' for name in sorted({key[0] for key in cached_materials}))
     header.append('static const WorldCacheTexture sWorldCacheTextures[] = {')
     for image, w, h, (wrap_s, wrap_t) in cached_materials:
@@ -694,17 +803,47 @@ if args.corneria:
             wrap.extend([str(int(mode.startswith('G_TX_MIRROR'))), str(int('CLAMP' in mode))])
         header.append(f'    {{ {image}, {w}, {h}, {", ".join(wrap)} }},')
     header.append('    { NULL, 0, 0, 0, 0, 0, 0 }\n};')
-    header.append('static const u8 sWorldScrollMaterials[ARRAY_COUNT(sTextures)] = { ' +
+    header.append('static const u8 sWorldClipModels[MODEL_COUNT] = { ' +
+                  ', '.join(f'[MODEL_{model}] = 1' for model, name, _, _ in models if name in clip_models) + ' };')
+    header.append('static const u8 sWorldClipAdditions[MODEL_COUNT] = { ' +
+                  ', '.join(f'[MODEL_{model}] = 1' for model, name, _, _ in models
+                            if name in {'aCoGroundAllRangeDL', 'ast_corneria_seg6_gfx_168D0',
+                                        'ast_corneria_seg6_gfx_BBD0'} or name in audited_models) + ' };')
+    if not args.residency:
+        offset = 0
+        header.append('static const WorldVertex sWorldGroundQuads[16] = {\n' + rows(ground_quads) + '\n};')
+        header.append('static const WorldClipSection sWorldClipSections[] = {')
+        for sections in clip_sections.values():
+            for count, center, extent in sections:
+                vec = lambda v: '{' + ', '.join(f'{value}f' for value in v) + '}'
+                header.append(f'    {{ {vec(center)}, {vec(extent)}, {count} }},')
+        header.append('    {{0}, {0}, 0}\n};')
+        header.append('static const u16 sWorldClipSectionFirst[' + str(len(spans)) + '] = {')
+        for span, sections in clip_sections.items():
+            if span >= len(spans):
+                continue
+            header.append(f'    [{span}] = {offset + 1},')
+            offset += len(sections)
+        header.append('};')
+    header.append('static const u8 sWorldScrollMaterials[' + str(len(materials)) + '] = { ' +
                   ', '.join(f'[{material}] = {slot + 1}' for material, slot in sorted(scroll_materials.items())) + ' };')
 if corneria_models:
     header.append('static const u16 sWorldAlternates[MODEL_COUNT] = { ' +
                   ', '.join(f'[MODEL_{base}] = MODEL_{alt} + 1' for base, alt in alternates.items()) + ' };')
     header.extend(f'extern u16 {name}[];' for name in sorted(corneria_palettes))
     header.extend(f'extern Vtx {name}[];' for name in sorted(corneria_vertices))
-    header.append('static const WorldMeshInfo sWorldMeshInfo[MODEL_COUNT] = {\n' +
+    if not args.residency:
+        header.append('static const WorldMeshInfo sWorldMeshInfo[MODEL_COUNT] = {\n' +
                   '\n'.join(corneria_rows) + '\n};')
+if args.residency:
+    from residency import emit_packages
+
+    emit_packages(OUT, header, args.inventory, sources, models, spans, materials, blob,
+                  data_sizes, mesh_records, clip_sections, ground_quads, used_banks, texture_banks,
+                  texture_bank_parts, ground, shield)
 OUT.mkdir(parents=True, exist_ok=True)
 (OUT/'geometry.inc.c').write_text('\n'.join(header)+'\n')
-(OUT/'geometry.bin').write_bytes(blob)
+if not args.residency:
+    (OUT/'geometry.bin').write_bytes(blob)
 print(f'{len(models)} models, {len(spans)} spans, {len(materials)} textures, {len(blob)} bytes, '
       f'{sum(t[1]*t[2]*(4 if t[3] == "GU_PSM_8888" else 2) for t in materials)} texture bytes')

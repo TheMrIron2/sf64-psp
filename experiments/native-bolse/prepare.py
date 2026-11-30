@@ -37,22 +37,53 @@ elif manual:
     edit('src/overlays/ovl_menu/fox_map.c', [])
 if manual:
     edit('src/engine/fox_game.c', [
-        ('#include "global.h"', '#define MODS_BOOT_STATE 4\n#include "global.h"')
+        ('#include "global.h"', '#define MODS_BOOT_STATE 4\n#include "global.h"'),
+        ('    Game_SetGameState();\n\n    if (gGameStandby)',
+         '    extern int Bench_HudRequested(void);\n'
+         '    extern void Bench_Arm(void);\n'
+         '    if (gSysFrameCount == 180 && gGameState != GSTATE_PLAY && Bench_HudRequested()) {\n'
+         '        gNextGameState = GSTATE_PLAY;\n'
+         '        gNextLevel = LEVEL_CORNERIA;\n'
+         '        Bench_Arm();\n'
+         '    }\n'
+         '    Game_SetGameState();\n'
+         '    extern int Bench_Arena(void);\n'
+         '    if (Bench_Arena() && gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_CORNERIA &&\n'
+         '        gPlayState == PLAY_UPDATE && gLevelMode == LEVELMODE_ON_RAILS && gPlayer &&\n'
+         '        gPlayer[0].state == PLAYERSTATE_ACTIVE && gGameFrameCount >= 500) {\n'
+         '        gCsFrameCount = 0;\n'
+         '        gPlayer[0].csState = 0;\n'
+         '        gPlayer[0].state = PLAYERSTATE_START_360;\n'
+         '    }\n\n'
+         '    if (gGameStandby)')
     ] if capture else [])
+
 if manual:
+    edit('src/sys/sys_main.c', [
+        ('static void Graphics_PrepareTask(void) {', f'#include "{exp}/world.h"\n'
+         'static void Graphics_PrepareTask(void) {\n'
+         '    gGfxPool->masterDL[0].words.w1 = gGameState == GSTATE_PLAY ? (u32)gCurrentLevel : WORLD_REGION_END;'),
+        ('    gMasterDisp = gGfxPool->masterDL;', '    gMasterDisp = gGfxPool->masterDL;\n'
+         '    gMasterDisp->words.w0 = WORLD_MISSION_COMMAND;\n'
+         '    (gMasterDisp++)->words.w1 = WORLD_REGION_END;')])
     edit('src/psp/main.c', [
         ('    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);',
          '    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);\n'
-         '    extern void World_CensusInit(const char* executable);\n'
-         '    World_CensusInit(argc > 0 ? argv[0] : "EBOOT.PBP");')
-    ] if census else [])
+         '    extern void World_ResidencyInit(const char* executable);\n'
+         '    World_ResidencyInit(argc > 0 ? argv[0] : "EBOOT.PBP");' +
+         ('\n    extern void World_CensusInit(const char* executable);\n'
+          '    World_CensusInit(argc > 0 ? argv[0] : "EBOOT.PBP");' if census else ''))
+    ])
 edit('src/engine/fox_display.c', [('void Display_Update(void) {',
     census_define + f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'
     + ('\n    Gfx* corneriaStart = NULL;' if manual else '')),
     *([('    sDrawCockpit = false;',
         '    if (gCurrentLevel == LEVEL_CORNERIA) World_CensusTag();\n    sDrawCockpit = false;')] if census else []),
-    ('    Background_DrawSun();','    Background_DrawSun();\n    if (World_Enabled()) { worldStart = gMasterDisp; worldTime = sceKernelGetSystemTimeLow(); }'
-    + ('''
+    ('    Background_DrawSun();', '    Background_DrawSun();\n'
+     '    if (World_Enabled()) { worldStart = gMasterDisp; worldTime = sceKernelGetSystemTimeLow();'
+     + (' gMasterDisp++; worldStart->words.w0 = 0; worldStart->words.w1 = 0;' if manual else '')
+     + ' }'
+     + ('''
     if (World_RegionEnabled()) {
         gMasterDisp->words.w0 = WORLD_REGION_COMMAND;
         (gMasterDisp++)->words.w1 = LEVEL_CORNERIA;
@@ -122,7 +153,10 @@ if manual:
         ('#include <stdio.h>', '#include <stdio.h>\n' +
          ('#define NATIVE_CORNERIA_CAPTURE\n' if capture else '') + profile_define + f'#include "{exp}/manual.inc.c"'),
         ('    sRendererInitAttempted = 1;', '    sRendererInitAttempted = 1;\n    World_ResetLogs();'),
-        ('        PspGfxDevice_BeginFrame();', '        World_BeginPresentation();\n'
+        ('        PspGfxDevice_BeginFrame();',
+         '        if (PspGfxBackend_IsGu()) World_ResidencyBegin(task ? (const Gfx*)task->task.t.data_ptr : NULL);\n'
+         '        World_BeginPresentation();\n'
+         '#ifdef NATIVE_CORNERIA_CAPTURE\n        HudCapture_Begin(task);\n#endif\n'
          '#ifdef NATIVE_WORLD_CENSUS\n        World_CensusFrameStart(PspMenu_Visible());\n'
          '        u32 censusStarted = sceKernelGetSystemTimeLow();\n#endif\n'
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        u32 captureStart = sceKernelGetSystemTimeLow();\n#endif\n'
@@ -151,7 +185,7 @@ else:
         ('        PspGfxDevice_Submit();','        u32 front = sceKernelGetSystemTimeLow();\n        PspGfxDevice_Submit();\n        u32 sync = sceKernelGetSystemTimeLow();'),
         ('        presented = PspGfxDevice_Present();','        Bench_Image();\n        presented = PspGfxDevice_Present();\n        if (presented) Bench_Record(task, front-start, sync-front);')])
 edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {',
-    profile_define + f'#include "{exp}/render.inc.c"\n'
+    ('#define WORLD_CLIP_BENCH\n' if manual and capture else '') + profile_define + f'#include "{exp}/render.inc.c"\n'
     + (f'#include "{exp}/compat-profile.inc.c"\n' if profile else '')
     + (f'#include "{exp}/census-hooks.inc.c"\n' if census else '')
     + (f'#include "{exp}/schedule-render.inc.c"\n#include "{exp}/ground-render.inc.c"\n' if manual else '')
@@ -165,6 +199,7 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
         '        cache = PSP_HW_TEXTURE_CACHE_RGBA16;')] if manual else []),
     *([('        if (World_TryRegionMarker(ctx, cmd)) continue;',
          '        if (World_TryRegionMarker(ctx, cmd)) continue;\n'
+         '        if (cmd->words.w0 == WORLD_MISSION_COMMAND) continue;\n'
          '        if (cmd->words.w0 == WORLD_SOURCE_COMMAND) {\n'
          '#ifdef NATIVE_WORLD_CENSUS\n            sCensusSource = cmd->words.w1;\n#endif\n'
          '            continue;\n'
@@ -189,6 +224,16 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
          '            pc = ground;\n'
          '            continue;\n'
          '        }')] if manual else []),
+    *([('            ctx->stats.nestedDlFollowed++;',
+        '            unsigned groundTime = child == aCoGroundAllRangeDL ? sceKernelGetSystemTimeLow() : 0;\n'
+        '            ctx->stats.nestedDlFollowed++;'),
+       ('            if (noPush) {\n                return 1;',
+        '            if (groundTime) gWorldStats.clipFallbackUs += sceKernelGetSystemTimeLow() - groundTime;\n'
+        '            if (noPush) {\n                return 1;'),
+       ('    psp_gfx_dl_flush_all(ctx, PSP_PROFILE_FLUSH_END_OF_TASK);',
+        '    psp_gfx_dl_flush_all(ctx, PSP_PROFILE_FLUSH_END_OF_TASK);\n'
+        '    gWorldStats.compatibilityVertices = ctx->stats.drawVertexCount;\n'
+        '    if (gHudCaptureEnabled) gHudCapture.commands = ctx->stats.commandCount;')] if manual and capture else []),
     *([('            ctx->stats.nestedDlFollowed++;',
         '            WorldProfileCall call = World_ProfileBegin(ctx, depth);\n'
         '            unsigned profileCommands = ctx->stats.commandCount;\n'
@@ -223,17 +268,30 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
         '            if (sCensusMode && !depth) World_CensusOpen(&censusRect, ctx, (const Gfx*)WC_RECTANGLE, depth, WC_INLINE);\n'
         '            psp_gfx_dl_handle_texture_rectangle(ctx, cmd, half1, half2, opcode == G_TEXRECTFLIP);\n'
         '            if (sCensusMode && !depth) World_CensusClose(&censusRect, depth, 1);'),
+       ('                    pc = cmd + rows;',
+        '                    if (sCensusMode) {\n'
+        '                        WorldCensusKey key = World_CensusKeyFor(ctx, (const Gfx*)WC_RECTANGLE, WC_NATIVE_2D);\n'
+        '                        World_CensusRecord(&key, rows / PSP_IA_ROW_LIST, 0, 0);\n'
+        '                    }\n'
+        '                    pc = cmd + rows;'),
        ('            psp_gfx_dl_handle_fill_rectangle(ctx, cmd);',
         '            WorldCensusScope censusFill;\n'
         '            if (sCensusMode && !depth) World_CensusOpen(&censusFill, ctx, (const Gfx*)WC_FILL, depth, WC_INLINE);\n'
         '            psp_gfx_dl_handle_fill_rectangle(ctx, cmd);\n'
         '            if (sCensusMode && !depth) World_CensusClose(&censusFill, depth, 1);')] if census else []),
-    ('        // Consume adjacent triangles', '''        if (cmd->words.w0 == WORLD_COMMAND) {
-            psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+    ('        // Consume adjacent triangles', """        if (cmd->words.w0 == WORLD_COMMAND) {
+""" + ("""            unsigned pool = cmd->words.w1 & 255;
+            if (World_CanRenderBolse(pool)) {
+                psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+                World_Render(ctx, pool);
+                psp_gfx_dl_run_internal(ctx, gWorldBolseTail[pool], depth + 1);
+                pc += cmd->words.w1 >> 8;
+            }
+""" if manual else """            psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
             World_Render(ctx, cmd->words.w1);
-            continue;
+""") + """            continue;
         }
-        // Consume adjacent triangles''')])
+        // Consume adjacent triangles""")])
 edit('src/psp/gfx/gfx_psp_backend_gu.c', [('void PspGfxBackendGu_EndFrame(void) {','''void World_GuEnter(void) {
     psp_gfx_gu_select_viewport(PSP_GFX_VIEWPORT_FULL);
 }
@@ -247,6 +305,10 @@ void World_GuLights(const PspGfxGuMeshLighting* lighting) {
 }
 ''' if manual else '') + '''
 void PspGfxBackendGu_EndFrame(void) {''')])
+if manual:
+    edit('src/psp/gfx/gfx_psp_gu_device.c', [
+        ('#include <n64psp/display.h>',
+         ('#define WORLD_HUD_CAPTURE\n' if capture else '') + '#include <n64psp/display.h>')])
 if not manual:
     edit('src/psp/gfx/gfx_psp_gu_device.c', [
         ('static u32 sDrawsUntilPublication', '''#include <pspkernel.h>

@@ -1,0 +1,13 @@
+{
+  "shared_groups": ["ast_common", "ast_arwing"],
+  "missions": {
+    "corneria": {
+      "level": "LEVEL_CORNERIA",
+      "groups": ["ast_corneria", "ast_bg_planet", "ast_enmy_planet"]
+    },
+    "bolse": {
+      "level": "LEVEL_BOLSE",
+      "groups": ["ast_bolse", "ast_bg_space", "ast_enmy_space", "ast_star_wolf"]
+    }
+  }
+}

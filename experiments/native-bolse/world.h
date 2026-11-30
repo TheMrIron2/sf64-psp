@@ -8,12 +8,14 @@ unsigned int sceKernelGetSystemTimeLow(void);
 #define WORLD_INFO_COMMAND 0x0057494eU
 #define WORLD_SOURCE_COMMAND 0x00535243U
 #define WORLD_GROUND_COMMAND 0x00475244U
+#define WORLD_MISSION_COMMAND 0x004d534eU
 #define WORLD_CENSUS_COMMAND 0x0043454eU
 extern int gWorldMode;
 enum { WORLD_CORNERIA_STOCK, WORLD_CORNERIA_TRIAL, WORLD_CORNERIA_LOG, WORLD_CORNERIA_RETAINED,
        WORLD_CORNERIA_MODE_COUNT };
 extern volatile int gCorneriaTrial;
 extern int gWorldExpanded;
+extern int gWorldClipEnabled;
 typedef struct {
     const Mtx* matrix;
     const Light* light;
@@ -28,6 +30,7 @@ typedef struct {
     u32 fog, shieldPhase;
     u32 prep, pack, gameDraw, signature;
 } WorldPacket;
+extern Gfx gWorldBolseTail[GFX_TASK_POOL_COUNT][21];
 extern WorldPacket gWorldPackets[GFX_TASK_POOL_COUNT];
 int World_BolseModel(const Gfx* child);
 
@@ -78,6 +81,8 @@ typedef struct {
     unsigned runs, nativeMeshes, rejectedClip, packUs, tick, candidates;
     unsigned rejectedState, rejectedLight, rejectedSpace, culled, groundFallback, groundNative, groundSoftware;
     unsigned expandedMeshes, coverageMeshes;
+    unsigned clipPlanUs, clipFallbackUs, rescued, clippedVertices, allRangeGround;
+    unsigned clipW, clipNear, clipFar, clipSide, compatibilityVertices;
     unsigned nativeBySource[WORLD_SOURCE_COUNT];
     const WorldSchedule* schedule;
 } WorldStats;
@@ -85,5 +90,6 @@ extern WorldStats gWorldStats;
 void World_ResetStats(void);
 int World_Enabled(void);
 int World_RegionEnabled(void);
+void World_ResidencyBegin(const Gfx* dl);
 void World_Build(Gfx* start, Gfx** end, u32 startTime);
 #endif

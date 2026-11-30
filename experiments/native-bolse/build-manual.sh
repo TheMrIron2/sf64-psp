@@ -2,19 +2,25 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 features=()
-assets=(--corneria)
+assets=(--corneria --residency --inventory build/experiments/native-bolse/inventory.json
+    --selection experiments/native-bolse/corneria-selection.json)
 if [[ ${NATIVE_CORNERIA_CAPTURE:-0} == 1 ]]; then
     features+=(CAPTURE=1)
 fi
 if [[ ${NATIVE_WORLD_CENSUS:-0} == 1 ]]; then
     features+=(CENSUS=1)
-    assets+=(--inventory build/experiments/native-bolse/inventory.json --selection experiments/native-bolse/corneria-selection.json)
 fi
-python3 experiments/native-bolse/assets.py "${assets[@]}" "$@"
 python3 experiments/native-bolse/ground-assets.py
+python3 experiments/native-bolse/radio-atlas.py build/experiments/native-bolse/gen/radio-atlas.bin
+python3 experiments/native-bolse/assets.py "${assets[@]}" "$@"
 NATIVE_BOLSE_MANUAL=1 python3 experiments/native-bolse/prepare.py
+gen=build/experiments/native-bolse/manual-gen
 make -f Makefile -f experiments/native-bolse/native.mk -j12 MANUAL=1 "${features[@]}" PSP_GFX_BACKEND=gu \
-    BUILD_DIR=build/experiments/native-bolse/manual psp
+    PSP_EBOOT_PSAR="$gen/native-world.pak" BUILD_DIR=build/experiments/native-bolse/manual psp
+manual=build/experiments/native-bolse/manual
+cp "$gen/native-package-report.json" "$manual/"
+python3 experiments/native-bolse/residency.py "$manual/native-package-report.json" "$manual/EBOOT.PBP" \
+    "$gen/native-world.pak" "$manual/starfox64.psp.elf"
 if [[ ${NATIVE_WORLD_CENSUS:-0} == 1 ]]; then
     cp build/experiments/native-bolse/inventory.json build/experiments/native-bolse/manual/native-census-inventory.json
     psp-nm -S -n --defined-only build/experiments/native-bolse/manual/starfox64.psp.elf \

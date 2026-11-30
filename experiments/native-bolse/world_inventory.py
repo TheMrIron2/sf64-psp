@@ -102,6 +102,10 @@ def source_risks(lists, arrays, sources, root):
         try:
             uses = source_uses(text, hits, writers)
         except ValueError:
+            if path == Path('src/engine/fox_bg.c'):
+                direct = 'gSPDisplayList(gMasterDisp++, aCoGroundAllRangeDL);'
+                if not re.search(r'\baCoGroundAllRangeDL\b', text.replace(direct, '')):
+                    hits.discard('aCoGroundAllRangeDL')
             other_risks.update(hits)
             for name in hits:
                 risk.setdefault(name, AssetRejected('unverified-alias', f'unparsed references in {path}'))
@@ -116,6 +120,18 @@ def source_risks(lists, arrays, sources, root):
                 if not re.search(r'\bdList\b', alias.sub('', body)) and body.count('dList = aOrbDL;') == 1:
                     read_only_orb_line = text.count('\n', 0, group.start() + body.index('dList = aOrbDL;')) + 1
         lines = text.splitlines()
+        table_ranges = []
+        for table in {
+            Path('src/engine/fox_display.c'): ('sFaceDL', 'sExpertFaceDL'),
+            Path('src/engine/fox_edisplay.c'): ('sMechDebrisDLs',),
+        }.get(path, ()):
+            initializer = re.search(rf'Gfx\* {table}\[\] = \{{[^}}]*\}};', text)
+            if initializer:
+                remainder = text[:initializer.start()] + text[initializer.end():]
+                remainder = re.sub(rf'gSPDisplayList\(gMasterDisp\+\+, {table}\[[^\]\n]+\]\);', '', remainder)
+                if not re.search(rf'\b{table}\b', remainder):
+                    table_ranges.append((text.count('\n', 0, initializer.start()) + 1,
+                                         text.count('\n', 0, initializer.end()) + 1))
         for use in uses:
             name = use['name']
             kind, call = use['kind'], use.get('call')
@@ -136,6 +152,13 @@ def source_risks(lists, arrays, sources, root):
                         continue
             if kind == 'call_alias' and call in read_args and use.get('argument') == read_args[call]:
                 continue
+            if name in lists and kind == 'initializer_alias':
+                if any(first <= use['line'] <= last for first, last in table_ranges):
+                    continue
+                if path == Path('src/overlays/ovl_ending/fox_end2_data.c') and re.match(
+                        r'\s*\{\s*' + re.escape(name) + r', NULL,', lines[use['line'] - 1]
+                ) and name in ('aAwPeppyHeadDL', 'aAwFalcoHeadDL'):
+                    continue
             if name in lists and kind == 'initializer_alias' and (path in asset_files or
                     path.name in ('fox_edata_info.c', 'fox_enmy2.c')):
                 continue
