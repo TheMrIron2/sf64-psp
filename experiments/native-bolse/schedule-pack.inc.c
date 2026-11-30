@@ -1,3 +1,5 @@
+#include "src/psp/aquas_particles.h"
+
 #ifdef NATIVE_WORLD_CENSUS
 #include "experiments/native-bolse/mission-census.h"
 
@@ -10,10 +12,12 @@ static void World_CensusTag(void) {
 
     if (playerState == PLAYERSTATE_LEVEL_INTRO) phase = WC_INTRO;
     else if (playerState == PLAYERSTATE_LEVEL_COMPLETE || playerState == PLAYERSTATE_NEXT) phase = WC_CLEAR;
-    else if (gLevelMode == LEVELMODE_ALL_RANGE) phase = boss ? WC_BOSS : WC_ARENA;
+    else if (boss && (gBossActive || gLevelMode == LEVELMODE_ALL_RANGE)) phase = WC_BOSS;
+    else if (gLevelMode == LEVELMODE_ALL_RANGE) phase = WC_ARENA;
 
     schedule->tick = gGameFrameCount;
     schedule->phase = phase;
+    schedule->level = gCurrentLevel;
     schedule->boss = boss;
     gMasterDisp->words.w0 = WORLD_CENSUS_COMMAND;
     (gMasterDisp++)->words.w1 = pool;
@@ -92,7 +96,7 @@ static void World_CloseRun(WorldSchedule* schedule, WorldRun* run, const Gfx* en
     }
 }
 
-void World_BuildCorneria(Gfx* start, Gfx* end) {
+void World_BuildOrdered(Gfx* start, Gfx* end) {
     unsigned pool = gGfxPool - gGfxPools;
     WorldSchedule* schedule = &gWorldSchedules[pool];
     unsigned source = WORLD_SOURCE_OTHER, i;
@@ -102,6 +106,10 @@ void World_BuildCorneria(Gfx* start, Gfx* end) {
     u32 begin;
 
     schedule->tick = gGameFrameCount;
+#ifdef NATIVE_METEO_BENCH
+    if (gCurrentLevel == LEVEL_METEO && gGameFrameCount >= 2288 && gGameFrameCount <= 2594)
+        schedule->signature = World_Signature();
+#endif
     schedule->count = schedule->runCount = 0;
     schedule->packUs = 0;
     for (i = 0; i < WORLD_SOURCE_COUNT; i++)
@@ -118,14 +126,24 @@ void World_BuildCorneria(Gfx* start, Gfx* end) {
             source = cmd->words.w1;
             continue;
         }
+        if (w0 == ((u32) G_NOOP << 24) && cmd->words.w1 == PSP_AQUAS_PARTICLE_MARKER) {
+            World_CloseRun(schedule, run, end);
+            run = NULL;
+            startOfRun = NULL;
+            if (cmd + 1 < end) cmd++;
+            continue;
+        }
         if (World_IsRunState(cmd) ||
             ((w0 >> 16) == ((u32)(u8)G_DL << 8) && World_SetupId(cmd->words.w1) >= 0)) {
             if (!startOfRun) startOfRun = cmd;
             continue;
         }
-        if ((w0 >> 16) == ((u32)(u8)G_DL << 8)) {
-            int model = World_CorneriaModel((const Gfx*)cmd->words.w1);
-            if (model >= 0) {
+        unsigned prefix = w0 & 15;
+        if ((w0 >> 16) == ((u32)(u8)G_DL << 8) &&
+            (!(w0 & 0xffff) || ((w0 & 0xfff0) == PSP_RENDERER_DL_REUSE_TEXTURE_TAG &&
+                                prefix >= 5 && prefix <= 8))) {
+            int model = World_OrderedModel((const Gfx*)cmd->words.w1);
+            if (model >= 0 && World_UsesModel(model, gCurrentLevel)) {
                 schedule->candidates[source]++;
                 if (schedule->count == ARRAY_COUNT(schedule->draws)) break;
                 if (!run) {

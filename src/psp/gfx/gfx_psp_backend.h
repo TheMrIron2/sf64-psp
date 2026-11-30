@@ -312,6 +312,7 @@ typedef struct {
 // Each allocation starts one model instance shared by the following mesh spans
 void* PspGfxBackendGu_AllocateMeshVertices(u32 count, u32 draws, u32 vertexSize);
 int PspGfxBackendGu_BeginStaticMesh(u32 draws);
+int PspGfxBackendGu_MeshViewportSupported(PspGfxViewportPolicy policy);
 int PspGfxBackendGu_MeshSideClipSupported(PspGfxViewportPolicy viewport);
 void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 count,
                              const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,

@@ -103,9 +103,10 @@ def source_risks(lists, arrays, sources, root):
             uses = source_uses(text, hits, writers)
         except ValueError:
             if path == Path('src/engine/fox_bg.c'):
-                direct = 'gSPDisplayList(gMasterDisp++, aCoGroundAllRangeDL);'
-                if not re.search(r'\baCoGroundAllRangeDL\b', text.replace(direct, '')):
-                    hits.discard('aCoGroundAllRangeDL')
+                for name in ('aCoGroundAllRangeDL', 'aMeBackdropDL'):
+                    direct = f'gSPDisplayList(gMasterDisp++, {name});'
+                    if not re.search(rf'\b{name}\b', text.replace(direct, '')):
+                        hits.discard(name)
             other_risks.update(hits)
             for name in hits:
                 risk.setdefault(name, AssetRejected('unverified-alias', f'unparsed references in {path}'))
@@ -150,6 +151,14 @@ def source_risks(lists, arrays, sources, root):
                         continue
                     if kind == 'call_alias' and line == 'gSPDisplayList(output++, draw ? aOrbDL : orbState);':
                         continue
+            if name == 'aMeCrusherRingLaserDL' and path == Path('src/overlays/ovl_i2/fox_me.c'):
+                line = lines[use['line'] - 1].strip()
+                if kind == 'call_alias' and line in (
+                    'unsigned repeat = PspRenderer_RepeatTextureBlock(aMeCrusherRingLaserDL, 8);',
+                    'PSP_RENDERER_DL_TEXTURE_INSTANCE(gMasterDisp++, aMeCrusherRingLaserDL, i == 0 ? 0 : repeat);',
+                    'PSP_RENDERER_DL_TEXTURE_INSTANCE(gMasterDisp++, aMeCrusherRingLaserDL, repeat);',
+                ):
+                    continue
             if kind == 'call_alias' and call in read_args and use.get('argument') == read_args[call]:
                 continue
             if name in lists and kind == 'initializer_alias':

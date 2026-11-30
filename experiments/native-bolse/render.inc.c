@@ -222,6 +222,10 @@ static void World_Light(const Light* light) {
     }
 }
 
+#ifdef NATIVE_WORLD_CENSUS
+static void World_CensusBolse(const WorldInstance* instance, const Gfx* asset);
+#endif
+
 static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 pool) {
     if (pool>=GFX_TASK_POOL_COUNT) return;
     const WorldPacket* packet=&gWorldPackets[pool];
@@ -256,6 +260,9 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
     for (int i=0; i<packet->count; i++) {
         const WorldInstance* inst=packet->instances+i;
         const WorldModel* model=sModels+inst->model;
+#ifdef NATIVE_WORLD_CENSUS
+        World_CensusBolse(inst, model->source);
+#endif
         if (lastMtx!=inst->matrix) {
             int lerp=World_ResolveModelview(inst->matrix, &modelview);
             sceGuSetMatrix(GU_MODEL,(const ScePspFMatrix4*)&modelview);

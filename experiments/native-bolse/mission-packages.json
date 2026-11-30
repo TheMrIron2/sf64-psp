@@ -1,13 +1,67 @@
 {
-  "shared_groups": ["ast_common", "ast_arwing"],
+  "shared_groups": [
+    "ast_common",
+    "ast_arwing",
+    "ast_enmy_space",
+    "ast_great_fox"
+  ],
   "missions": {
     "corneria": {
       "level": "LEVEL_CORNERIA",
-      "groups": ["ast_corneria", "ast_bg_planet", "ast_enmy_planet"]
+      "groups": [
+        "ast_corneria",
+        "ast_bg_planet",
+        "ast_enmy_planet"
+      ],
+      "renderer": "ordered"
     },
     "bolse": {
       "level": "LEVEL_BOLSE",
-      "groups": ["ast_bolse", "ast_bg_space", "ast_enmy_space", "ast_star_wolf"]
+      "groups": [
+        "ast_bolse",
+        "ast_bg_space",
+        "ast_star_wolf"
+      ],
+      "renderer": "bolse"
+    },
+    "meteo": {
+      "level": "LEVEL_METEO",
+      "renderer": "ordered",
+      "groups": [
+        "ast_meteo"
+      ],
+      "auto_groups": [
+        "ast_meteo",
+        "ast_enmy_space"
+      ],
+      "clip_groups": [
+        "ast_meteo"
+      ],
+      "variants": {
+        "aMeFireballDL": [
+          "coverage"
+        ],
+        "aMeCrusherShieldChargeDL": [
+          "coverage"
+        ],
+        "aMeCrusherRingLaserDL": [
+          "coverage"
+        ]
+      },
+      "ordered_reuse": [
+        "aSpaceArwingAllRangeDL",
+        "aSpaceArwingOnRailsDL"
+      ],
+      "defer_assets": {
+        "aMeBackdropDL": "draws before the ordered region in a separate depth-off backdrop pass"
+      }
+    },
+    "aquas": {
+      "level": "LEVEL_AQUAS",
+      "renderer": "ordered",
+      "groups": ["ast_aquas", "ast_blue_marine"],
+      "auto_groups": ["ast_aquas", "ast_blue_marine"],
+      "clip_groups": ["ast_aquas", "ast_blue_marine"]
     }
   }
 }

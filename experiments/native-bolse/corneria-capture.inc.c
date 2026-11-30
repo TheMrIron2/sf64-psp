@@ -11,16 +11,24 @@ extern Gfx gRcpSetupDLs[][9];
 HudCapture gHudCapture;
 int gHudCaptureEnabled, gHudDetailed, gHudNative = 1;
 unsigned gHudCaptureTick;
-static int sCaptureHud, sHudProfile, sHudAspect;
+static int sCaptureHud, sHudProfile, sHudAspect, sMeteo, sMeteoViewport;
 
 static void HudCapture_Begin(const SPTask* task) {
     unsigned pool = task ? Graphics_GetTaskPool(task) : GFX_TASK_POOL_COUNT;
     gHudCaptureTick = pool < GFX_TASK_POOL_COUNT ? gWorldSchedules[pool].tick : 0;
     gHudCaptureEnabled = sCaptureHud && gHudCaptureTick >= 1600 && gHudCaptureTick <= 1850;
+    if (sMeteo && gHudCaptureTick >= 2288 && gHudCaptureTick <= 2600) gHudCaptureEnabled = 1;
+    if (sMeteoViewport && gHudCaptureTick >= 2300) {
+        int aspect = gHudCaptureTick >= 2390 ? 2 : 1;
+        if (aspect != sHudAspect) {
+            sHudAspect = aspect;
+            PspSettings_SetDisplayMode(aspect == 1 ? N64PSP_DISPLAY_PSP_320X240 : N64PSP_DISPLAY_PSP_362X272);
+        }
+    }
     gHudDetailed = gHudCaptureEnabled && sHudProfile &&
                    (gHudCaptureTick == 1661 || gHudCaptureTick % 7 == 0);
     gHudCapture = (HudCapture){0};
-    if (gHudCaptureEnabled && !sHudProfile) {
+    if (sCaptureHud && gHudCaptureEnabled && !sHudProfile) {
         int aspect = gHudCaptureTick >= 1790 ? 2 : gHudCaptureTick >= 1700;
         if (aspect != sHudAspect) {
             sHudAspect = aspect;
@@ -35,6 +43,7 @@ typedef struct {
     unsigned clipPlanUs, clipFallbackUs, rescued, clippedVertices, allRangeGround;
     unsigned clipW, clipNear, clipFar, clipSide, compatibilityVertices, geDraws;
     HudCapture hud;
+    unsigned signature, displayMode;
     u16 native[WORLD_SOURCE_COUNT], candidates[WORLD_SOURCE_COUNT], missing[WORLD_SOURCE_COUNT];
 } CorneriaSample;
 
@@ -46,7 +55,8 @@ static unsigned sSampleCount, sLastPresentation;
 static int sCaptureArmed, sCaptureArena;
 int Bench_Arena(void) { return sCaptureArena; }
 
-int Bench_Scene(void) { return 'c'; }
+static int Bench_ReadMode(void);
+int Bench_Scene(void) { int mode = Bench_ReadMode(); return (mode == 'm' || mode == 'n' || mode == 'd') ? 'm' : 'c'; }
 
 static int Bench_ReadMode(void) {
     FILE* file = fopen("host0:/corneria-mode.txt", "r");
@@ -59,13 +69,23 @@ static int Bench_IsHudMode(int mode) {
     return mode == 'h' || mode == 'j' || mode == 'u' || mode == 'v';
 }
 
-int Bench_HudRequested(void) {
-    return Bench_IsHudMode(Bench_ReadMode());
+int Bench_BootLevel(void) {
+    int mode = Bench_ReadMode();
+    if (mode == 'm' || mode == 'n' || mode == 'd') return LEVEL_METEO;
+    return Bench_IsHudMode(mode) ? LEVEL_CORNERIA : -1;
 }
 
 void Bench_Arm(void) {
     int mode = Bench_ReadMode();
-    gCorneriaTrial = mode == '0' ? WORLD_CORNERIA_STOCK : WORLD_CORNERIA_TRIAL;
+    sMeteo = mode == 'm' || mode == 'n' || mode == 'd';
+    sMeteoViewport = mode == 'd';
+    if (sMeteo) {
+        sImageTicks[0] = 2310;
+        sImageTicks[1] = 2360;
+        sImageTicks[2] = 2440;
+        sImageTicks[3] = 2490;
+    }
+    gCorneriaTrial = mode == '0' || mode == 'm' ? WORLD_CORNERIA_STOCK : WORLD_CORNERIA_TRIAL;
     gWorldExpanded = mode != 'b';
     gWorldClipEnabled = mode != 'k';
     sCaptureArena = mode == 'k' || mode == 'g';
@@ -116,7 +136,7 @@ static void Corneria_SaveCapture(void) {
         fprintf(file, ",native_%s,candidate_%s,missing_%s", names[j], names[j], names[j]);
     fputs(",clip_plan_us,clip_compat_us,rescued,clipped_vertices,allrange_ground,clip_w,clip_near,clip_far,clip_side,compat_vertices,ge_draws", file);
     fputs(",rectangles,sprites,glyphs,commands,draws,rect_us,emit_us,state_us,lookup_us,convert_us,flush_us,atlas_us,"
-          "prepares,converts,largest_upload_us,largest_upload,ge_primitives,strip_rows\n", file);
+          "prepares,converts,largest_upload_us,largest_upload,ge_primitives,strip_rows,signature,display_mode\n", file);
     for (i = 0; i < sSampleCount; i++) {
         const CorneriaSample* r = &sSamples[i];
         fprintf(file, "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u", r->tick, r->interval,
@@ -127,10 +147,10 @@ static void Corneria_SaveCapture(void) {
                 r->clippedVertices, r->allRangeGround, r->clipW, r->clipNear, r->clipFar, r->clipSide,
                 r->compatibilityVertices, r->geDraws);
         const HudCapture* h = &r->hud;
-        fprintf(file, ",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%x,%u,%u\n",
+        fprintf(file, ",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%x,%u,%u,%u,%u\n",
                 h->rectangles, h->sprites, h->glyphs, h->commands, h->draws, h->rectUs, h->emitUs, h->stateUs,
                 h->lookupUs, h->convertUs, h->flushUs, h->atlasUs, h->prepares, h->converts, h->largestUploadUs,
-                h->largestUpload ? h->largestUpload - (unsigned)(uintptr_t)gRcpSetupDLs : 0, h->gePrimitives, h->stripRows);
+                h->largestUpload ? h->largestUpload - (unsigned)(uintptr_t)gRcpSetupDLs : 0, h->gePrimitives, h->stripRows, r->signature, r->displayMode);
     }
     fclose(file);
     for (i = 0; i < ARRAY_COUNT(sImageTicks); i++) {
@@ -159,7 +179,7 @@ static void Corneria_CaptureRow(unsigned frontend) {
     unsigned now = sceKernelGetSystemTimeLow(), i;
     CorneriaSample* sample;
     if (!sCaptureArmed) return;
-    if (!stats->schedule || (int)stats->tick < (sCaptureHud ? 1600 : sCaptureArena ? 1695 : 2000) ||
+    if (!stats->schedule || (int)stats->tick < (sMeteo ? 2288 : sCaptureHud ? 1600 : sCaptureArena ? 1695 : 2000) ||
         (!sCaptureHud && !sCaptureArena && Bench_SimulationFrame() < 0) ||
         scePowerGetCpuClockFrequencyInt() != 333 || PspAudioMode_GetActive() != PSP_AUDIO_ASYNC ||
         !PspAudioMe_IsActive()) {
@@ -174,7 +194,7 @@ static void Corneria_CaptureRow(unsigned frontend) {
             stats->compatibilityLeaves, stats->groundNative, stats->groundFallback, stats->groundSoftware, stats->indices, stats->culled, stats->expandedMeshes, stats->coverageMeshes,
             stats->clipPlanUs, stats->clipFallbackUs, stats->rescued, stats->clippedVertices, stats->allRangeGround,
             stats->clipW, stats->clipNear, stats->clipFar, stats->clipSide, stats->compatibilityVertices, stats->draws,
-            gHudCapture,
+            gHudCapture, stats->schedule->signature, PspDisplay_GetConfig()->mode,
         };
         for (i = 0; i < WORLD_SOURCE_COUNT; i++) {
             sample->native[i] = stats->nativeBySource[i];
@@ -183,7 +203,7 @@ static void Corneria_CaptureRow(unsigned frontend) {
         }
     }
     sLastPresentation = now;
-    if (stats->tick >= (sCaptureHud ? 1848 : sCaptureArena ? 1915 : 3000) || sSampleCount == ARRAY_COUNT(sSamples)) {
+    if (stats->tick >= (sMeteo ? 2594 : sCaptureHud ? 1848 : sCaptureArena ? 1915 : 3000) || sSampleCount == ARRAY_COUNT(sSamples)) {
         sCaptureArmed = 0;
         Corneria_SaveCapture();
     }

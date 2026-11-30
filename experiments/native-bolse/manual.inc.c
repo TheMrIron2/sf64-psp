@@ -80,9 +80,9 @@ static void World_BeginPresentation(void) {
     gWorldStats.corneriaTrial = gCorneriaTrial;
 }
 
-static void World_DrawCorneriaOverlay(void) {
+static void World_DrawOrderedOverlay(void) {
     char text[80];
-    unsigned count = snprintf(text, sizeof(text), "CO %s N%u/%u",
+    unsigned count = snprintf(text, sizeof(text), "%s %s N%u/%u", World_MissionLabel(gWorldStats.level),
         gWorldStats.corneriaTrial == WORLD_CORNERIA_LOG ? "LOG" :
         gWorldStats.corneriaTrial == WORLD_CORNERIA_TRIAL ? "NATIVE" :
         gWorldStats.corneriaTrial == WORLD_CORNERIA_RETAINED ? "RETAINED" : "FAST GU",

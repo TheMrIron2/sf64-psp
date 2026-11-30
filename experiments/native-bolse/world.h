@@ -10,6 +10,9 @@ unsigned int sceKernelGetSystemTimeLow(void);
 #define WORLD_GROUND_COMMAND 0x00475244U
 #define WORLD_MISSION_COMMAND 0x004d534eU
 #define WORLD_CENSUS_COMMAND 0x0043454eU
+enum { WORLD_POLICY_ORDERED = 1, WORLD_POLICY_CENSUS = 2, WORLD_POLICY_BOLSE = 4 };
+unsigned World_MissionFlags(int level);
+const char* World_MissionLabel(int level);
 extern int gWorldMode;
 enum { WORLD_CORNERIA_STOCK, WORLD_CORNERIA_TRIAL, WORLD_CORNERIA_LOG, WORLD_CORNERIA_RETAINED,
        WORLD_CORNERIA_MODE_COUNT };
@@ -21,7 +24,7 @@ typedef struct {
     const Light* light;
     u32 prim, env, geometry, textureScale;
     u16 model;
-    u8 setup, ground;
+    u8 setup, ground, source;
 } WorldInstance;
 typedef struct {
     WorldInstance instances[384];
@@ -60,24 +63,25 @@ void World_NoteTextureScroll(const u16* pixels, int width, int height, unsigned 
 typedef struct {
     WorldDraw draws[512];
     WorldRun runs[512];
-    unsigned count, runCount, packUs, tick, phase, boss;
+    unsigned count, runCount, packUs, tick, phase, boss, level, signature;
     WorldScrollPhase scroll[WORLD_SCROLL_SLOTS];
     u16 candidates[WORLD_SOURCE_COUNT], missing[WORLD_SOURCE_COUNT];
 } WorldSchedule;
 extern WorldSchedule gWorldSchedules[GFX_TASK_POOL_COUNT];
-int World_CorneriaModel(const Gfx* child);
+int World_OrderedModel(const Gfx* child);
+int World_UsesModel(unsigned model, int level);
 u32 World_ModelWrites(unsigned model);
 int World_ContinuationWrites(const Gfx* cmd, u32* writes);
-void World_BuildCorneria(Gfx* start, Gfx* end);
+void World_BuildOrdered(Gfx* start, Gfx* end);
 #define WORLD_SOURCE(source) do { \
-    if (gCurrentLevel == LEVEL_CORNERIA) { \
+    if (World_MissionFlags(gCurrentLevel) & (WORLD_POLICY_ORDERED | WORLD_POLICY_CENSUS)) { \
         gMasterDisp->words.w0 = WORLD_SOURCE_COMMAND; \
         (gMasterDisp++)->words.w1 = (source); \
     } \
 } while (0)
 typedef struct {
     unsigned prep, pack, draws, indices, materials, passes, missed, objects, interp, worldUs;
-    unsigned region, corneriaTrial, nativeLeaves, streamedLeaves, compatibilityLeaves, restoredSlots;
+    unsigned region, level, corneriaTrial, nativeLeaves, streamedLeaves, compatibilityLeaves, restoredSlots;
     unsigned runs, nativeMeshes, rejectedClip, packUs, tick, candidates;
     unsigned rejectedState, rejectedLight, rejectedSpace, culled, groundFallback, groundNative, groundSoftware;
     unsigned expandedMeshes, coverageMeshes;

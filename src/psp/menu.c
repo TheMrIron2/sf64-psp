@@ -648,7 +648,7 @@ void PspMenu_Publish(void) {
 #endif
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
         static const char* const trialModes[] = { "Off (Fast GU)", "On", "On + log", "Retained only" };
-        ROW("Corneria packets: %s", trialModes[gCorneriaTrial]);
+        ROW("World packets: %s", trialModes[gCorneriaTrial]);
 #endif
     } else if (sScreen == MENU_DIAGNOSTICS) {
         snprintf(view.title, MENU_TEXT, "%s", "Performance / Diagnostics");

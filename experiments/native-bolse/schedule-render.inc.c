@@ -5,7 +5,7 @@ extern Gfx aCoGroundAllRangeDL[];
 static WorldClipPlan sWorldClipPlan;
 extern void World_GuLights(const PspGfxGuMeshLighting* lighting);
 
-int World_CorneriaModel(const Gfx* child) {
+int World_OrderedModel(const Gfx* child) {
     int model = World_Model(child);
     const unsigned writes = model >= 0 ? sWorldModelWrites[model] : 0;
     if (model >= 0 && !gWorldClipEnabled && sWorldClipAdditions[model]) return -1;
@@ -28,7 +28,7 @@ int World_ContinuationWrites(const Gfx* cmd, u32* writes) {
             *writes = 0;
             return 1;
         }
-        model = World_CorneriaModel(child);
+        model = World_OrderedModel(child);
         if (model >= 0) {
             *writes = World_ModelWrites(model);
             return 1;
@@ -70,7 +70,7 @@ static void World_ScheduleInfo(const Gfx* cmd) {
     gWorldStats.candidates += schedule->count;
 }
 
-static int World_CorneriaSetup(PspGfxDlContext* ctx, int coverage, int automatic) {
+static int World_OrderedSetup(PspGfxDlContext* ctx, int coverage, int automatic) {
     const u32 required = G_ZBUFFER | G_SHADE | G_SHADING_SMOOTH;
     const u32 flags = G_ZBUFFER | G_SHADE | G_SHADING_SMOOTH | G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR;
     const u32 opaque = G_RM_FOG_SHADE_A | G_RM_AA_ZB_OPA_SURF2;
@@ -97,6 +97,11 @@ static int World_CorneriaSetup(PspGfxDlContext* ctx, int coverage, int automatic
         (ctx->otherModeH & ~(3u << G_MDSFT_TEXTFILT)) == (high & ~(3u << G_MDSFT_TEXTFILT)) &&
         low == (G_RM_FOG_SHADE_A | G_RM_AA_ZB_XLU_SURF2) &&
         ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA && ctx->combineUsesTextureAlpha) return 47;
+    if ((ctx->geometryMode & ~G_CULL_BOTH) == G_ZBUFFER &&
+        (ctx->otherModeH & ~(3u << G_MDSFT_TEXTFILT)) ==
+            ((high & ~((3u << G_MDSFT_TEXTFILT) | (3u << G_MDSFT_CYCLETYPE))) | G_CYC_1CYCLE) &&
+        low == (G_RM_AA_ZB_XLU_SURF | G_RM_AA_ZB_XLU_SURF2) &&
+        ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA && ctx->combineUsesTextureAlpha) return 41;
     if (automatic && !(ctx->geometryMode & G_LIGHTING) && ctx->combineMode != PSP_GFX_DL_COMBINE_DECAL_RGBA &&
         ctx->combineMode != PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA) return -1;
     if ((ctx->geometryMode & flags) != required ||
@@ -167,7 +172,7 @@ static int World_SelectSetup(PspGfxDlContext* ctx, const WorldMeshInfo* asset, i
             ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA) return 20;
     }
     return asset->shared ? World_SharedSetup(ctx, asset->shared) :
-        World_CorneriaSetup(ctx, asset->coverage, asset->automatic);
+        World_OrderedSetup(ctx, asset->coverage, asset->automatic);
 }
 
 static void World_RestoreTexture(PspGfxDlContext* ctx, const WorldDraw* draw) {
@@ -322,7 +327,7 @@ static void World_DrawMesh(PspGfxDlContext* ctx, WorldRunState* state, const Wor
     int lit = lighting != NULL;
     const WorldMeshInfo* asset = World_MeshInfo(draw->model);
     int glow = setup == WORLD_SETUP_GLOW || setup == WORLD_SETUP_GLOW_EDGE;
-    int sharedBlend = glow || setup == WORLD_SETUP_SHADOW || setup == WORLD_SETUP_ARC || setup == 46 || setup == 47;
+    int sharedBlend = glow || setup == WORLD_SETUP_SHADOW || setup == WORLD_SETUP_ARC || setup == 41 || setup == 46 || setup == 47;
     int coverage = asset->coverage || sharedBlend;
     u32 textureScale = ((u32)ctx->textureScaleS << 16) | ctx->textureScaleT;
     u32 color = setup == 27 || setup == 34 ? psp_gfx_dl_primitive_color(ctx) : 0xffffffff;
@@ -508,15 +513,20 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
     WorldRunState state = {0};
     unsigned i;
     int allowed, guardBand;
+    enum { VIEW_OK, VIEW_REGION, VIEW_PROJECTION, VIEW_RSP, VIEW_CANVAS, VIEW_POLICY } view = VIEW_OK;
 
     if (pool >= GFX_TASK_POOL_COUNT || index >= gWorldSchedules[pool].runCount) return cmd + 1;
     schedule = &gWorldSchedules[pool];
     run = &schedule->runs[index];
     if (run->start != cmd) return cmd + 1;
 
-    allowed = ctx->worldRegion && ctx->hasProjection && !psp_gfx_dl_has_subviewport(ctx) &&
-        ctx->hudCanvasScaleX == 1.0f &&
-        psp_gfx_dl_resolve_viewport(ctx, NULL, 0, &ctx->projection[0][0]) == PSP_GFX_VIEWPORT_FULL;
+    if (!ctx->worldRegion) view = VIEW_REGION;
+    else if (!ctx->hasProjection) view = VIEW_PROJECTION;
+    else if (psp_gfx_dl_has_subviewport(ctx)) view = VIEW_RSP;
+    else if (ctx->hudCanvasScaleX != 1.0f) view = VIEW_CANVAS;
+    else if (!PspGfxBackendGu_MeshViewportSupported(
+                 psp_gfx_dl_resolve_viewport(ctx, NULL, 0, &ctx->projection[0][0]))) view = VIEW_POLICY;
+    allowed = view == VIEW_OK;
     guardBand = allowed && PspGfxBackendGu_MeshSideClipSupported(PSP_GFX_VIEWPORT_FULL);
     if (pc < schedule->draws[run->first].call) {
         World_ApplyState(ctx, &run->head, &lastSetup);
@@ -558,9 +568,12 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
         }
         if (setup < 0) {
             gWorldStats.rejectedState++;
-            reason = resident ? "packet-state" : "packet-residency";
+            reason = !resident ? "packet-residency" : allowed ? "packet-state" : "packet-viewport";
 #ifdef NATIVE_WORLD_CENSUS
-            censusOutcome = !resident ? WC_RESIDENCY : allowed ? WC_MATERIAL : WC_VIEW;
+            static const unsigned viewOutcomes[] = {
+                WC_MATERIAL, WC_VIEW_REGION, WC_VIEW_PROJECTION, WC_VIEW_RSP, WC_VIEW_CANVAS, WC_VIEW_POLICY
+            };
+            censusOutcome = !resident ? WC_RESIDENCY : viewOutcomes[view];
 #endif
         } else {
             const n64psp_mat4f* mv = &ctx->alignedMatrices.modelview;

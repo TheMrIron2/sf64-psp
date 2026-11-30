@@ -39,14 +39,18 @@ if manual:
     edit('src/engine/fox_game.c', [
         ('#include "global.h"', '#define MODS_BOOT_STATE 4\n#include "global.h"'),
         ('    Game_SetGameState();\n\n    if (gGameStandby)',
-         '    extern int Bench_HudRequested(void);\n'
+         '    extern int Bench_BootLevel(void);\n'
          '    extern void Bench_Arm(void);\n'
-         '    if (gSysFrameCount == 180 && gGameState != GSTATE_PLAY && Bench_HudRequested()) {\n'
+         '    int fixtureLevel = gSysFrameCount == 180 && gGameState != GSTATE_PLAY ? Bench_BootLevel() : -1;\n'
+         '    if (fixtureLevel >= 0) {\n'
          '        gNextGameState = GSTATE_PLAY;\n'
-         '        gNextLevel = LEVEL_CORNERIA;\n'
+         '        gNextLevel = fixtureLevel;\n'
+         '        if (fixtureLevel == LEVEL_METEO) Rand_SetSeed(1234, 5678, 9012);\n'
          '        Bench_Arm();\n'
          '    }\n'
          '    Game_SetGameState();\n'
+         '    if (gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_METEO && gPlayState == PLAY_UPDATE && gPlayer &&\n'
+         '        gPlayer[0].state == PLAYERSTATE_ACTIVE) gPlayer[0].shields = 255;\n'
          '    extern int Bench_Arena(void);\n'
          '    if (Bench_Arena() && gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_CORNERIA &&\n'
          '        gPlayState == PLAY_UPDATE && gLevelMode == LEVELMODE_ON_RAILS && gPlayer &&\n'
@@ -75,10 +79,10 @@ if manual:
           '    World_CensusInit(argc > 0 ? argv[0] : "EBOOT.PBP");' if census else ''))
     ])
 edit('src/engine/fox_display.c', [('void Display_Update(void) {',
-    census_define + f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'
-    + ('\n    Gfx* corneriaStart = NULL;' if manual else '')),
+    ('#define NATIVE_METEO_BENCH\n' if capture else '') + census_define + f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'
+    + ('\n    Gfx* orderedStart = NULL;' if manual else '')),
     *([('    sDrawCockpit = false;',
-        '    if (gCurrentLevel == LEVEL_CORNERIA) World_CensusTag();\n    sDrawCockpit = false;')] if census else []),
+        '    if (gCamCount == 1 && (World_MissionFlags(gCurrentLevel) & WORLD_POLICY_CENSUS)) World_CensusTag();\n    sDrawCockpit = false;')] if census else []),
     ('    Background_DrawSun();', '    Background_DrawSun();\n'
      '    if (World_Enabled()) { worldStart = gMasterDisp; worldTime = sceKernelGetSystemTimeLow();'
      + (' gMasterDisp++; worldStart->words.w0 = 0; worldStart->words.w1 = 0;' if manual else '')
@@ -86,14 +90,14 @@ edit('src/engine/fox_display.c', [('void Display_Update(void) {',
      + ('''
     if (World_RegionEnabled()) {
         gMasterDisp->words.w0 = WORLD_REGION_COMMAND;
-        (gMasterDisp++)->words.w1 = LEVEL_CORNERIA;
-        corneriaStart = gMasterDisp++;
-        gSPNoOp(corneriaStart);
+        (gMasterDisp++)->words.w1 = gCurrentLevel;
+        orderedStart = gMasterDisp++;
+        gSPNoOp(orderedStart);
     }''' if manual else '')),
     ('    BonusText_DrawAll();','    if (worldStart) World_Build(worldStart, &gMasterDisp, worldTime);'
     + ('''
-    if (corneriaStart) {
-        World_BuildCorneria(corneriaStart, gMasterDisp);
+    if (orderedStart) {
+        World_BuildOrdered(orderedStart, gMasterDisp);
         gMasterDisp->words.w0 = WORLD_REGION_COMMAND;
         (gMasterDisp++)->words.w1 = WORLD_REGION_END;
     }''' if manual else '') + '\n    BonusText_DrawAll();')]
@@ -125,7 +129,7 @@ if manual:
         ('void Background_DrawGround(void) {',
          f'#include "{exp}/world.h"\nvoid Background_DrawGround(void) {{'),
         ('                gSPDisplayList(gMasterDisp++, aCoGroundOnRailsDL);',
-         '''                if (gGroundSurface != SURFACE_WATER && World_RegionEnabled() &&
+         '''                if (gCurrentLevel == LEVEL_CORNERIA && gGroundSurface != SURFACE_WATER && World_RegionEnabled() &&
                     (gCorneriaTrial == WORLD_CORNERIA_TRIAL || gCorneriaTrial == WORLD_CORNERIA_LOG)) {
                     gMasterDisp->words.w0 = WORLD_GROUND_COMMAND;
                     (gMasterDisp++)->words.w1 = 0;
@@ -172,7 +176,7 @@ if manual:
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        if (presented) Corneria_CaptureRow(captureFrontend);\n#endif\n'
          '        World_FlushFallbacks();'),
         ('    PspOverlay_End();\n    return 1;',
-         '    if (perf && gWorldStats.region) World_DrawCorneriaOverlay();\n'
+         '    if (perf && gWorldStats.region) World_DrawOrderedOverlay();\n'
          '#ifdef NATIVE_WORLD_CENSUS\n    if (menu) World_CensusMenu();\n#endif\n'
          '    PspOverlay_End();\n    return 1;'),
         ('        PspOverlay_Rect(0, 0, width * 6, 8, 0xFF000000);',
@@ -224,7 +228,12 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
          '            pc = ground;\n'
          '            continue;\n'
          '        }')] if manual else []),
-    *([('            ctx->stats.nestedDlFollowed++;',
+    *([('#include "gfx_psp_aquas_particles.inc.c"',
+        'static void World_CensusAquasParticles(unsigned count);\n'
+        '#define PSP_AQUAS_PARTICLE_CENSUS World_CensusAquasParticles\n'
+        '#include "gfx_psp_aquas_particles.inc.c"\n'
+        '#undef PSP_AQUAS_PARTICLE_CENSUS'),
+       ('            ctx->stats.nestedDlFollowed++;',
         '            unsigned groundTime = child == aCoGroundAllRangeDL ? sceKernelGetSystemTimeLow() : 0;\n'
         '            ctx->stats.nestedDlFollowed++;'),
        ('            if (noPush) {\n                return 1;',

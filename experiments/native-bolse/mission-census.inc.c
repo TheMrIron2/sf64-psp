@@ -12,7 +12,7 @@ typedef struct {
 
 typedef struct {
     u32 sequence, phase, boss, firstTick, lastTick, frames, presented, sampled;
-    u32 frontUs, peakUs, peakTick, overBudget, droppedVisits, droppedFrames, rows;
+    u32 frontUs, peakUs, peakTick, overBudget, droppedVisits, droppedFrames, rows, level;
 } WorldCensusHeader;
 
 typedef struct {
@@ -21,7 +21,7 @@ typedef struct {
     volatile int state;
 } WorldCensusWindow;
 
-_Static_assert(sizeof(WorldCensusHeader) == 60 && sizeof(WorldCensusRow) == 40, "census file layout");
+_Static_assert(sizeof(WorldCensusHeader) == 64 && sizeof(WorldCensusRow) == 40, "census file layout");
 
 static WorldCensusWindow sCensusWindows[WC_WINDOWS];
 static u16 sCensusLookup[WC_ROWS * 2];
@@ -80,7 +80,7 @@ void World_CensusInit(const char* executable) {
     extern Gfx gRcpSetupDLs[][9];
     SceUID fd = -1, writer;
     unsigned slot;
-    const u32 header[] = {0x5345434e, 1, (u32)(uintptr_t)gRcpSetupDLs, WC_STRIDE};
+    const u32 header[] = {0x5345434e, 2, (u32)(uintptr_t)gRcpSetupDLs, WC_STRIDE};
 
     for (slot = 0; slot < 1000; slot++) {
         SceIoStat existing;
@@ -131,7 +131,7 @@ static void World_CensusMenu(void) {
     else if (saved < sCensusSequence)
         snprintf(text, sizeof(text), "Census saving - %u saved - %s", saved, sCensusName);
     else if (saved) snprintf(text, sizeof(text), "Census paused - %u saved - %s", saved, sCensusName);
-    else snprintf(text, sizeof(text), "Census ready - Waiting for Corneria");
+    else snprintf(text, sizeof(text), "Census ready - Waiting for mission");
     PspOverlay_Rect(0, 260, 480, 12, 0xFF000000);
     PspOverlay_Text(4, 262, error ? 0xFF8080FF : 0xFFFFFFFF, text);
 }
@@ -142,10 +142,10 @@ static void World_CensusFrameStart(int paused) {
     if (paused) World_CensusSeal();
 }
 
-int World_CensusBegin(unsigned tick, unsigned phase, unsigned boss) {
+int World_CensusBegin(unsigned level, unsigned tick, unsigned phase, unsigned boss) {
     WorldCensusHeader* head;
     if (sCensusActive || sCensusPaused || sCensusError) return 0;
-    if (sCensusWindow && (sCensusWindow->header.phase != phase ||
+    if (sCensusWindow && (sCensusWindow->header.level != level || sCensusWindow->header.phase != phase ||
         sCensusWindow->header.boss != boss || tick < sCensusWindow->header.lastTick)) World_CensusSeal();
     if (!sCensusWindow) {
         for (unsigned i = 0; i < WC_WINDOWS; i++) {
@@ -159,7 +159,8 @@ int World_CensusBegin(unsigned tick, unsigned phase, unsigned boss) {
             return 0;
         }
         sCensusWindow->state = WC_RECORDING;
-        sCensusWindow->header = (WorldCensusHeader) { ++sCensusSequence, phase, boss, tick };
+        sCensusWindow->header = (WorldCensusHeader) { .sequence = ++sCensusSequence, .phase = phase, .boss = boss,
+                                                      .firstTick = tick, .level = level };
         __builtin_memset(sCensusLookup, 0, sizeof(sCensusLookup));
     }
 

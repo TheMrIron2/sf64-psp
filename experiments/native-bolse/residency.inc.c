@@ -39,6 +39,11 @@ void World_ResidencyBegin(const Gfx* dl) {
     if (sWorldPackageMemory[desired].data) sWorldMissionPackage = desired;
 }
 
+int World_UsesModel(unsigned model, int level) {
+    unsigned package = sWorldModelPackages[model];
+    return package == 1 || package == World_PackageForLevel(level);
+}
+
 static inline int World_ModelAvailable(unsigned model) {
     unsigned package = sWorldModelPackages[model];
     return package == 1 ? sWorldPackageMemory[1].data != NULL :

@@ -7,3 +7,4 @@ ast_corneria_seg6_gfx_23420 opaque
 aCoGroundAllRangeDL opaque
 ast_corneria_seg6_gfx_168D0 opaque
 ast_corneria_seg6_gfx_BBD0 opaque
+aMeteoWarpDL opaque

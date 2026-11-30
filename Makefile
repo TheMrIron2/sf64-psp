@@ -585,7 +585,7 @@ endif
 $(MIO0):
 	$(MAKE) -s -C $(TOOLS)
 
-$(PSP_EBOOT): $(PSP_ELF) $(PSP_SFO)
+$(PSP_EBOOT): $(PSP_ELF) $(PSP_SFO) $(filter-out NULL,$(PSP_EBOOT_PSAR))
 	$(call print,Packaging PSP EBOOT:,$<,$@)
 	$(V)$(PSP_PRXGEN) $(PSP_ELF) $(PSP_PRX)
 	$(V)$(PACK_PBP) $@ $(PSP_SFO) $(PSP_EBOOT_ICON) $(PSP_EBOOT_ICON1) NULL $(PSP_EBOOT_PIC0) $(PSP_EBOOT_SND0) $(PSP_PRX) $(PSP_EBOOT_PSAR)

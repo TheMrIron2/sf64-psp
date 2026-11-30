@@ -338,6 +338,20 @@ static int psp_gfx_gu_is_hud_anchor_viewport(PspGfxViewportPolicy policy) {
            (policy == PSP_GFX_VIEWPORT_HUD_SCALED_BOTTOM_RIGHT);
 }
 
+static PspGfxViewportPolicy psp_gfx_gu_effective_viewport(PspGfxViewportPolicy policy,
+                                                           n64psp_display_mode mode) {
+    if (policy == PSP_GFX_VIEWPORT_WIDE_UI ||
+        (policy == PSP_GFX_VIEWPORT_CENTERED_UI && mode != N64PSP_DISPLAY_PSP_480X272))
+        return PSP_GFX_VIEWPORT_FULL;
+    return policy;
+}
+
+int PspGfxBackendGu_MeshViewportSupported(PspGfxViewportPolicy policy) {
+    if (policy == PSP_GFX_VIEWPORT_FULL) return 1;
+    return policy == PSP_GFX_VIEWPORT_CENTERED_UI &&
+           psp_gfx_gu_effective_viewport(policy, PspDisplay_GetConfig()->mode) == PSP_GFX_VIEWPORT_FULL;
+}
+
 static int psp_gfx_gu_select_viewport(PspGfxViewportPolicy policy) {
     const n64psp_display_config* display = PspDisplay_GetConfig();
     int x;
@@ -345,12 +359,7 @@ static int psp_gfx_gu_select_viewport(PspGfxViewportPolicy policy) {
     int width;
     int height;
 
-    if (policy == PSP_GFX_VIEWPORT_WIDE_UI) {
-        policy = PSP_GFX_VIEWPORT_FULL;
-    }
-    if ((policy == PSP_GFX_VIEWPORT_CENTERED_UI) && (display->mode != N64PSP_DISPLAY_PSP_480X272)) {
-        policy = PSP_GFX_VIEWPORT_FULL;
-    }
+    policy = psp_gfx_gu_effective_viewport(policy, display->mode);
 
     if (policy == PSP_GFX_VIEWPORT_NATIVE_HUD) {
         x = ((int) display->framebuffer_width - 320) / 2;

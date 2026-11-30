@@ -11,6 +11,7 @@ static int World_TryRegionMarker(PspGfxDlContext* ctx, const Gfx* cmd) {
         ctx->worldLevel = cmd->words.w1;
         ctx->worldSetup = -1;
         gWorldStats.region = 1;
+        gWorldStats.level = ctx->worldLevel;
     }
     return 1;
 }

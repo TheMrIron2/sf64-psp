@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "selection": [
+    {
+      "asset": "aGreatFoxIntactDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aMeSmallRockDL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "aBlueSphereDL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "aMeCrusherCoreSegment2DL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "aMeCrusherCoreSegment1DL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "aEnmySpMeMora2DL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "aEnmySpMeMora1DL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "aEnmySpMeMora3DL",
+      "variant": "coverage"
+    }
+  ]
+}

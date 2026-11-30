@@ -54,6 +54,20 @@ clip_models = set((HERE/'clip-models.txt').read_text().split()) if args.corneria
 corneria_models.update(extra_models)
 names |= corneria_models
 lists, arrays, sources = extract_assets(ROOT)
+auto_groups = set(args.auto_group)
+policy_variants = {}
+deferred_assets = {}
+ordered_reuse = set()
+if args.residency:
+    from residency import POLICY
+    for mission in POLICY['missions'].values():
+        auto_groups.update(mission.get('auto_groups', ()))
+        policy_variants.update(mission.get('variants', {}))
+        deferred_assets.update(mission.get('defer_assets', {}))
+        ordered_reuse.update(mission.get('ordered_reuse', ()))
+        clip_groups = set(mission.get('clip_groups', ()))
+        clip_models.update(name for name in lists if sources[name].parent.name in clip_groups)
+
 if not args.inventory_only and names - lists.keys():
     raise ValueError(f'missing reviewed assets {sorted(names - lists.keys())}')
 
@@ -455,6 +469,19 @@ def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alter
             for i in range(n):
                 a,b,c,d=tile(i,j),tile(i+1,j),tile(i+1,j+1),tile(i,j+1)
                 batches[-1][1].extend((b,c,d,b,d,a))
+    if name in clip_models:
+        # Keep projected vertices within the shared clipping workspace
+        partitioned = []
+        for material, stream in batches:
+            start, seen = 0, set()
+            for index in range(0, len(stream), 3):
+                triangle = {vertex for vertex, _ in stream[index:index + 3]}
+                if len(seen | triangle) > 256:
+                    partitioned.append((material, stream[start:index]))
+                    start, seen = index, set()
+                seen.update(triangle)
+            partitioned.append((material, stream[start:]))
+        batches = partitioned
     first=len(spans)
     material_ids = []
     for material, _ in batches:
@@ -501,7 +528,7 @@ def emit_mesh_info(model_id, decoded, coverage, expanded, automatic, shared=None
     batches, final_slots, (image_index, tile_index, size_index), _ = decoded
     vertices = [v for _, stream in batches for v, _ in stream]
     if not vertices or (not coverage and not shared and any(not any(v[6:9]) for v in vertices)) or max(final_slots) >= 32:
-        raise ValueError((name, 'Corneria vertex format'))
+        raise ValueError((model_id, 'ordered vertex format'))
     bounds = [[fn(v[axis] for v in vertices) for axis in range(3)] for fn in (min,max)]
     center = [(lo + hi) * 0.5 for lo, hi in zip(*bounds)]
     extent = [(hi - lo) * 0.5 + 1 for lo, hi in zip(*bounds)]
@@ -584,7 +611,20 @@ if args.inventory or args.auto_group or args.selection:
 
     requested = {}
     deferred = {}
-    selected_names = set()
+
+    def request_defaults(row):
+        if row['group'] not in auto_groups or not row['variants']:
+            return
+        name = row['name']
+        if name in deferred_assets:
+            row['compilation_deferred'] = deferred_assets[name]
+            return
+        requested[name, next(iter(row['variants']))] = None
+        for variant in policy_variants.get(name, ()):
+            if variant not in row['variants']:
+                raise ValueError(f'mission variant is not qualified: {name} / {variant}')
+            requested[name, variant] = None
+
     for path in args.selection:
         selection = json.loads(path.read_text())
         if selection.get('version') != 1 or not isinstance(selection.get('selection'), list):
@@ -593,11 +633,20 @@ if args.inventory or args.auto_group or args.selection:
             name, variant = entry['asset'], entry['variant']
             if name not in catalogue or variant not in catalogue[name]['variants']:
                 raise ValueError(f'selection is not qualified by the current inventory: {name} / {variant}')
+            request_defaults(catalogue[name])
             requested[name, variant] = None
-            selected_names.add(name)
-    for name, row in catalogue.items():
-        if row['group'] in args.auto_group and row['variants'] and name not in selected_names:
-            requested[name, next(iter(row['variants']))] = None
+    for row in catalogue.values():
+        request_defaults(row)
+
+    for name in sorted(ordered_reuse):
+        row = catalogue[name]
+        if name not in names or name in corneria_models or 'opaque' not in row['variants']:
+            raise ValueError(f'cannot reuse reviewed model in ordered renderer: {name}')
+        decoded = decode(name, True, False, True, risks)
+        if decoded[:2] != decode(name, False, False)[:2]:
+            raise ValueError(f'ordered and reviewed geometry differ: {name}')
+        emit_mesh_info(name, decoded, False, False, True)
+        row['ordered'] = True
 
     clip_metadata = 3072 if args.corneria and args.budget_kib >= 3 and not args.inventory_only else 0
     added_metadata = clip_metadata

@@ -6,16 +6,22 @@ extern int World_Gu(void);
 extern void World_Status(int level, int active, u32 w0, u32 w1, int setup, u32 base);
 
 int World_RegionEnabled(void) {
-    return gCurrentLevel == LEVEL_CORNERIA && gCamCount == 1 && gWorldMode &&
+    return (World_MissionFlags(gCurrentLevel) & WORLD_POLICY_ORDERED) && gCamCount == 1 && gWorldMode &&
            PspSettings_UseFastGraphics() && World_Gu();
 }
 #endif
 u32 sOps[256], sTargets[512], sTargetCount;
 #ifdef NATIVE_BOLSE_MANUAL
+static u32 World_Signature(void);
 #include "experiments/native-bolse/schedule-pack.inc.c"
 #endif
 int World_Enabled(void) {
-    return gCurrentLevel == LEVEL_BOLSE && gCamCount == 1 && gWorldMode && PspSettings_UseFastGraphics() && World_Gu();
+#ifdef NATIVE_BOLSE_MANUAL
+    int enabled = World_MissionFlags(gCurrentLevel) & WORLD_POLICY_BOLSE;
+#else
+    int enabled = gCurrentLevel == LEVEL_BOLSE;
+#endif
+    return enabled && gCamCount == 1 && gWorldMode && PspSettings_UseFastGraphics() && World_Gu();
 }
 static void World_Audit(Gfx* start, Gfx** end, u32 startTime) {
     Gfx* cmd;
@@ -93,6 +99,10 @@ void World_Build(Gfx* start, Gfx** end, u32 startTime) {
     for (cmd = start; cmd < *end; cmd++) {
         u32 w0 = cmd->words.w0, w1 = cmd->words.w1;
         unsigned op = w0 >> 24;
+        if (w0 == WORLD_SOURCE_COMMAND) {
+            current.source = w1;
+            continue;
+        }
         switch (op) {
             case (u8)G_DL: {
                 Gfx* child = (Gfx*)w1;

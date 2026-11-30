@@ -8,10 +8,10 @@ $(BUILD_DIR)/$(1).o: $(GEN)/$(notdir $(1)).c $(EXP)/world.h $(2) Makefile $(COMP
 	@mkdir -p $$(@D)
 	$$(CC) $$(CFLAGS) $$(source_warning_flags) -I$(dir $(1)) -c -o $$@ $$<
 endef
-$(eval $(call hook,src/engine/fox_display,$(EXP)/world.inc.c $(if $(MANUAL),$(EXP)/schedule-pack.inc.c $(GEN)/texture-scroll.inc.c)))
+$(eval $(call hook,src/engine/fox_display,$(EXP)/world.inc.c $(if $(MANUAL),$(EXP)/schedule-pack.inc.c $(GEN)/texture-scroll.inc.c src/psp/aquas_particles.h)))
 $(eval $(call hook,src/overlays/ovl_menu/fox_map,$(if $(or $(if $(MANUAL),,1),$(CAPTURE)),$(GEN)/levelselect.c $(EXP)/seed.inc.c)))
 $(eval $(call hook,src/psp/renderer_bridge,$(if $(MANUAL),$(EXP)/manual.inc.c,$(EXP)/bench.inc.c)))
-$(eval $(call hook,src/psp/gfx/gfx_psp_dl,$(EXP)/render.inc.c))
+$(eval $(call hook,src/psp/gfx/gfx_psp_dl,$(EXP)/render.inc.c src/psp/gfx/gfx_psp_aquas_particles.inc.c))
 LAYOUT_OBJECTS := $(addprefix $(BUILD_DIR)/src/psp/gfx/,gfx_psp_dl.o gfx_psp_gu_device.o gfx_psp_backend_gu.o gfx_psp_gu_texture.o)
 $(BUILD_DIR)/gfx-layout-aquas.json: $(EXP)/probe_layout.py $(PSP_LAYOUT_BASE_PLAN) $(LAYOUT_OBJECTS)
 	$(PYTHON) $< --base $(PSP_LAYOUT_BASE_PLAN) --object $(LAYOUT_OBJECTS) --output $@
