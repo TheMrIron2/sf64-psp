@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-capture=()
+features=()
+assets=(--corneria)
 if [[ ${NATIVE_CORNERIA_CAPTURE:-0} == 1 ]]; then
-    capture=(CAPTURE=1)
+    features+=(CAPTURE=1)
 fi
-python3 experiments/native-bolse/assets.py --corneria
+if [[ ${NATIVE_WORLD_CENSUS:-0} == 1 ]]; then
+    features+=(CENSUS=1)
+    assets+=(--inventory build/experiments/native-bolse/inventory.json --selection experiments/native-bolse/corneria-selection.json)
+fi
+python3 experiments/native-bolse/assets.py "${assets[@]}" "$@"
 python3 experiments/native-bolse/ground-assets.py
 NATIVE_BOLSE_MANUAL=1 python3 experiments/native-bolse/prepare.py
-make -f Makefile -f experiments/native-bolse/native.mk -j12 MANUAL=1 "${capture[@]}" PSP_GFX_BACKEND=gu \
+make -f Makefile -f experiments/native-bolse/native.mk -j12 MANUAL=1 "${features[@]}" PSP_GFX_BACKEND=gu \
     BUILD_DIR=build/experiments/native-bolse/manual psp
+if [[ ${NATIVE_WORLD_CENSUS:-0} == 1 ]]; then
+    cp build/experiments/native-bolse/inventory.json build/experiments/native-bolse/manual/native-census-inventory.json
+    psp-nm -S -n --defined-only build/experiments/native-bolse/manual/starfox64.psp.elf \
+        > build/experiments/native-bolse/manual/native-census-symbols.nm
+fi

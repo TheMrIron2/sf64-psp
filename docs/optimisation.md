@@ -3131,3 +3131,267 @@ The GU-only Bolse check averaged 59.94 FPS in the centre and 59.81 FPS
 at the edge. Both windows used one native pass per presentation with
 matching gameplay signatures against the accepted Bolse capture.
 [Bolse regression data](../build/experiments/native-bolse/captures/city-bolse-check/frames.csv)
+
+### Native asset inventory and mission census
+
+Build the playable GU Fast diagnostic with the extracted US assets and
+PSP toolchain already set up.
+
+```sh
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh
+```
+
+The build writes `EBOOT.PBP`, `native-census-inventory.json` and
+`native-census-symbols.nm` to `build/experiments/native-bolse/manual/`.
+Keep the inventory and symbol map from the same build as the executable.
+The diagnostic currently records Corneria. The US inventory also covers
+shared and level assets that Corneria never visits.
+
+1. Start the EBOOT through the PSP menu. Play Corneria in Fast GU at
+   333 MHz with interpolation, Async ME audio and Corneria `Native` mode.
+   Include the city, the route to Granga and the all-range battle. An
+   enabled performance overlay shows `REC` and the saved window count.
+2. Early in the mission, press SELECT. The footer on every settings page
+   shows the capture filename and saved window count or a recorder error.
+   Confirm at least one window has saved, then close settings to resume.
+   After the last scene, open settings again and wait for `Census paused`
+   and a saved count. Copy the new `native-census-NNN.bin` beside the EBOOT.
+   The file number advances on each launch. Send the capture with its
+   matching inventory and map if the build has changed.
+3. Generate a ranked backlog and a detailed CSV. To focus on Granga, add
+   `--phase boss`. Add `--advancing-only` to exclude windows containing
+   a single simulation tick, such as idle or paused views.
+
+```sh
+build=build/experiments/native-bolse/manual
+python3 experiments/native-bolse/census_report.py native-census-000.bin \
+    --symbols "$build/native-census-symbols.nm" \
+    --inventory "$build/native-census-inventory.json" \
+    --details census-details.csv --selection native-selection.json \
+    --threshold-ms 0.2 > native-backlog.md
+```
+
+The census counts visits every rendered frame and samples exclusive
+compatibility dispatch costs every seventh frame. Nested dispatches
+are charged separately, and a draw that flushes an existing batch may
+include that flush. Windows contain up to 120 renders and split at phase
+or boss transitions. The report shows rendered and presented frame counts,
+frontend peaks and ticks, ordered candidates, native draws, culls and
+compatibility visits. The CSV retains draw source, incoming RDP and geometry
+state, outcome and timing. The game uses three fixed buffers for the rolling
+windows and a background writer that closes the file after each saved
+window. The first frame is saved as its own window. Overflow and dropped
+frames appear in the report when recorded. Use a separate uninstrumented
+build for FPS comparisons.
+
+The backlog ranks by the larger of sampled mean cost and worst adequately
+sampled local window. Each row is assigned to automatic conversion,
+reusable renderer or material work, specialised or dynamic handling, or
+compatibility retention. The default local minimum is three samples. The
+JSON selection contains qualified above-threshold assets with an incoming
+material the ordered renderer already accepts. Compilation rechecks its
+entries against the current sources.
+
+```sh
+# Inventory the extracted US assets without changing the baked package
+python3 experiments/native-bolse/assets.py --inventory-only --inventory us-inventory.json
+
+# Add qualified variants from the backlog to the existing Corneria selections
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh \
+    --selection native-selection.json --budget-kib 192
+```
+
+The compiler records unsupported commands, missing local vertex or texture
+state, mutable storage, unverified aliases and unsupported material semantics.
+Automatic entries share textures across asset groups and reuse the ordered
+renderer’s opaque and coverage paths. The diagnostic build starts with the
+checked-in cumulative selection. Further `--selection` arguments append
+variants in priority order. The inventory lists each resident variant and
+any variant excluded by the package budget.
+The default 192 KiB allowance covers additional baked data and estimated
+registry overhead. Existing reviewed entries keep their slots. Separate
+build profiles can choose different groups and selections. Runtime loading
+and eviction of per-level packages are future work for PSP-1000 residency.
+
+Current coverage excludes dynamic texture rewrites, inherited vertices,
+nested lists and texture or material combinations the existing baker and GE
+path cannot reproduce. Review alias rejections with source evidence before
+qualifying new variants. The compiler and runtime both keep their checks.
+The census leaves the accepted strip ground, reflections, smoke, Tripod and
+Bolse rendering paths in place.
+
+#### PSP validation
+
+The inventory found 1,450 extracted display lists and qualified 666 in at
+least one variant. The diagnostic package added 30 meshes and 107,958
+bytes including estimated metadata. The on-rails census produced a JSON
+selection that rebuilt three shared assets from `ast_enmy_planet`,
+`ast_arwing` and `ast_bg_planet`. A zero-budget build produced the original
+Corneria geometry payload byte for byte.
+
+The neutral run covered the intro, city and a clear sequence. For the
+arena check, the seeded build set `PLAYERSTATE_START_360` once after the
+on-rails intro so the game ran its existing all-range transition. That
+hook was local to the generated validation source. Granga was recorded as
+boss ID 292. Four new Granga meshes executed natively during the 480
+renders in advancing boss windows. In those windows the highest sampled
+local costs included all-range ground (1.009 ms), the mutable texture in
+`ast_corneria_seg6_gfx_7610` (0.864 ms) and clipping for `aCoBump1AllRangeDL`
+(0.612 ms). HUD and backdrop rectangles reached 1.972 ms in an earlier
+transition window. Follow up with a full manual capture to establish which
+of these persist during the fight. [Arena census report](../build/experiments/native-bolse/census-arena-validation/boss-advancing.md)
+
+The normal-startup diagnostic PRX booted through PSPLink and created its
+census header. A subsequent manual run returned only that 16-byte header.
+The revised recorder reports status on all settings pages and appends each
+window using PSP filesystem calls. For the write check, the seeded diagnostic
+was copied to `ms0:/native-census-fix-check/` and launched from that path.
+The census copied back through PSPLink contained 47 windows and 5,415
+presentations. Opening settings saved the final partial 57-render window,
+and the footer showed the same saved count as the report.
+[Memory Stick report](../build/experiments/native-bolse/census-fix-validation/backlog.md)
+
+The GU-only Bolse regression captured one native pass on
+every tested presentation with matching gameplay signatures. It averaged
+59.94 FPS in ticks 105–243 and 59.80 FPS in ticks 405–480.
+[Bolse capture](../build/experiments/native-bolse/captures/census-bolse-check/frames.csv)
+
+```sh
+NATIVE_WORLD_CENSUS=1 NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh
+python3 experiments/native-bolse/assets.py
+python3 experiments/native-bolse/prepare.py
+make -f Makefile -f experiments/native-bolse/native.mk -j12 PSP_GFX_BACKEND=gu BUILD_DIR=build/experiments/native-bolse/bench psp
+bash experiments/native-bolse/run.sh census-bolse-check n
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh
+pspsh -e './native-census-playable/starfox64.psp.prx'
+```
+
+The first command builds the neutral validation executable. For the arena
+capture, the generated `manual-gen/fox_game.c` was temporarily given the
+phase transition described above, then rebuilt with the same makefile and
+`MANUAL=1 CAPTURE=1 CENSUS=1 PSP_GFX_BACKEND=gu`. The playable build command
+regenerates that source without the hook.
+
+
+#### First complete manual census follow-up
+
+The first manual census covered 15,312 presentations in 134 windows. The
+diagnostic build includes all ten above-threshold entries from that
+capture. Three shadow assets gained coverage variants alongside their
+existing opaque variants. The package contains 40 automatic variants
+across 37 assets. All previous automatic entries retained their variants.
+The geometry payload grew by 61,674 bytes and the budgeted total including
+estimated metadata grew by 65,794 bytes to 173,752 bytes. The 192 KiB
+limit excluded no assets.
+
+The ordered renderer reuses Bolse's baked meshes for metal debris, gold
+and silver rings, stars, orbs, electric arcs, red lasers, and Arwing and
+Star Wolf shadows. CI4 and CI8 textures with audited local palettes use
+static decoded textures. Rings reuse Bolse's normal-based texture
+coordinate generation with the original draw-time texture scales.
+IA8 cloud and shadow coverage uses softened alpha. Star and orb colours
+blend in the GE with the current primitive and environment colours.
+The alternate glow mode uses the legacy IA8 alpha ramp. The glow colour
+interpolation moves from per-texel software preparation to the GE.
+The orb audit checked the Great Fox's local read-only pointer and the
+specific Aquas atlas and display-list reads. Other unresolved aliases
+still require evidence, and known writes still reject conversion.
+
+The console build and matching metadata are in
+`build/experiments/native-bolse/manual/`. Build and regenerate the grouped
+backlog using the symbol map and inventory saved with the original capture.
+
+```sh
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh
+python3 experiments/native-bolse/assets.py
+out=build/experiments/native-bolse/census-manual-corneria
+python3 experiments/native-bolse/census_report.py native-census-000.bin \
+    --symbols "$out/native-census-symbols.nm" --inventory "$out/native-census-inventory.json" \
+    --window-costs "$out/window-costs.csv" > "$out/grouped-backlog.md"
+```
+
+The report groups the same samples by rejection reason, material family
+and required rendering capability, and retains the per-asset backlog.
+The texture rectangle peak remains actionable at 3.071 ms in rails
+window 30. The grouped columns offer different views of the same timing
+totals. Compare each cost in its own window.
+
+Validation checked the previous Corneria geometry payload byte for byte
+against the prefix of the new package and regenerated the standalone
+Bolse payload byte for byte. A host probe passed the dominant logged
+material state for each of the eight new shared assets observed in the
+manual census through the actual admission function. The next hardware
+sweep should check ring surfaces, laser and glow tint and alpha, debris,
+shadows, and the SELECT save footer. It will establish actual coverage
+and timing. The largest remaining work includes the mutable Granga
+texture, all-range ground, clip-crossing terrain and texture rectangles.
+
+#### Persistent geometry with scrolling and cached textures
+
+The compiler reports immutable geometry separately from its texture
+dependencies. It keeps the existing vertex and display-list checks.
+The five scrolling textures below qualified because all writes are
+direct calls to the cyclic scroll routine with the same dimensions.
+A write or unresolved alias outside those calls blocks this path.
+
+| Draw | Texture source |
+| --- | --- |
+| `aEffectBossExplosionDL` | `aEffectBossExplosionTex` rotates one row upward per update |
+| `ast_corneria_seg6_gfx_7610` | `aCoGoodLuckTex` rotates one column left in the all-range update |
+| `aCoWaterfallDL` | `aCoWaterfallTex2` rotates one row downward |
+| `aAwCockpitGlassCsDL` | `aAwCockpitGlassClouldReflextionTex` rotates on both axes during the intro camera motion |
+| `ast_corneria_seg6_gfx_31ED0` | `aCoGarudaTracksTex` rotates downward during the actor update |
+| `ast_corneria_seg6_gfx_23420` | The 32×32 load spans the 16×16 `aCoGenericTex15` and the start of `aCoGenericTex16` in the US ROM |
+
+The GE samples a single immutable image at each captured scroll offset.
+The simulation stores offsets in the corresponding graphics task pool.
+Interpolated presentations use that task's snapshot. Compatibility
+draws keep the original CPU scroll and invalidation commands. Native
+draws never send the mutable source arrays to the GE.
+
+The Skibot texture extent is checked against the adjacent ROM offsets and
+extracted lengths. The actual PSP executable lays the two source arrays
+out in reverse order, so the 32×32 request uses a reconstructed, immutable
+2 KiB source for both native and compatibility draws. The ordinary 16×16
+request still uses the original texture. Ordered meshes can mix baked
+spans with cache-backed spans. Each cache-backed binding is resolved
+before submission and retained by the existing GU cache for the frame.
+A cache failure sends the whole draw through compatibility.
+
+For a display list that only supplies geometry, the compiler can qualify
+a variant that inherits an already resident RGBA16 texture. The renderer
+uses the current tile origin and cache binding, and falls back when that
+binding or material state is unavailable. The previous Corneria capture
+contained no draws from the lists that qualify for this variant. Other
+mutation mechanisms and inherited states remain compatibility paths.
+
+The package includes the `ast_corneria_seg6_gfx_33DB0` coverage variant
+and retains the earlier automatic variants. Lit translucent cockpit
+glass uses its original primitive alpha. The opaque texture of
+`aCoShadow1DL` can now draw with the straight-alpha fog shadow blend
+observed as `otherModeL=0xc81049d8`.
+
+The static package is 800,720 baked bytes, down 7,792 bytes from the previous
+build. Including estimated added metadata and the reconstructed source,
+the package uses 170,300 bytes against the same 192 KiB allowance above
+the original reviewed base, down 3,452 bytes. Identical baked byte ranges
+share storage, including geometry used by multiple material variants.
+None of the requested assets were excluded. The three cache-backed
+textures can occupy up to 12 KiB in the existing GU cache. The five
+scrolling textures each have one resident image and no phase copies.
+
+Build with `NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh`.
+The bounded validation also built the existing seeded Corneria entry with
+`NATIVE_WORLD_CENSUS=1 NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh`
+and regenerated the Bolse payload with
+`python3 experiments/native-bolse/assets.py`. The Bolse payload matched
+byte for byte. A host probe matched all four scroll directions to the
+original pixel rotations and replayed the dominant sampled material states
+through native admission. The PSP intro smoke test recorded 2,521 native
+cockpit glass draws and 840 culls over 841 presentations. HostFS was stopped
+and the USB device detached at the end of the test.
+[Intro census](../build/experiments/native-bolse/census-live-smoke/backlog.md)
+
+For the manual sweep, check moving cockpit
+reflections, the waterfall, Garuda tracks, the Granga surfaces and boss
+explosion, then seal the census with SELECT.

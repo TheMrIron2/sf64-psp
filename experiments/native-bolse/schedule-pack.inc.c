@@ -1,3 +1,46 @@
+#ifdef NATIVE_WORLD_CENSUS
+#include "experiments/native-bolse/mission-census.h"
+
+static void World_CensusTag(void) {
+    unsigned pool = gGfxPool - gGfxPools;
+    WorldSchedule* schedule = &gWorldSchedules[pool];
+    int playerState = gPlayer[0].state;
+    unsigned phase = WC_RAILS;
+    unsigned boss = gBosses[0].obj.status != OBJ_FREE ? gBosses[0].obj.id : 0;
+
+    if (playerState == PLAYERSTATE_LEVEL_INTRO) phase = WC_INTRO;
+    else if (playerState == PLAYERSTATE_LEVEL_COMPLETE || playerState == PLAYERSTATE_NEXT) phase = WC_CLEAR;
+    else if (gLevelMode == LEVELMODE_ALL_RANGE) phase = boss ? WC_BOSS : WC_ARENA;
+
+    schedule->tick = gGameFrameCount;
+    schedule->phase = phase;
+    schedule->boss = boss;
+    gMasterDisp->words.w0 = WORLD_CENSUS_COMMAND;
+    (gMasterDisp++)->words.w1 = pool;
+}
+#endif
+
+typedef struct {
+    const u16* pixels;
+    unsigned width, height;
+} WorldScrollTexture;
+#include "build/experiments/native-bolse/manual-gen/texture-scroll.inc.c"
+
+static WorldScrollPhase sWorldScrollPhase[WORLD_SCROLL_SLOTS];
+_Static_assert(ARRAY_COUNT(sWorldScrollTextures) <= WORLD_SCROLL_SLOTS + 1, "world scroll table capacity");
+
+void World_NoteTextureScroll(const u16* pixels, int width, int height, unsigned mode) {
+    unsigned i;
+    for (i = 0; sWorldScrollTextures[i].pixels; i++) {
+        const WorldScrollTexture* texture = &sWorldScrollTextures[i];
+        if (texture->pixels != pixels || texture->width != width || texture->height != height) continue;
+        WorldScrollPhase* phase = &sWorldScrollPhase[i];
+        if (mode < 2) phase->t = (phase->t + (mode == 0 ? 1 : height - 1)) & (height - 1);
+        else phase->s = (phase->s + (mode == 3 ? 1 : width - 1)) & (width - 1);
+        break;
+    }
+}
+
 WorldSchedule gWorldSchedules[GFX_TASK_POOL_COUNT];
 
 static int World_SetupId(u32 address) {
@@ -10,6 +53,7 @@ static int World_IsRunState(const Gfx* cmd) {
     switch (cmd->words.w0 >> 24) {
         case PSP_RENDERER_DL_OP_MTXF:
             return ((cmd->words.w0 >> 16) & 255) == G_MTX_LOAD;
+        case (u8)G_TEXTURE:
         case (u8)G_SETGEOMETRYMODE:
         case (u8)G_CLEARGEOMETRYMODE:
         case (u8)G_SETPRIMCOLOR:
@@ -65,6 +109,7 @@ void World_BuildCorneria(Gfx* start, Gfx* end) {
     start->words.w0 = WORLD_INFO_COMMAND;
     start->words.w1 = pool;
     if (!enabled) return;
+    __builtin_memcpy(schedule->scroll, sWorldScrollPhase, sizeof(schedule->scroll));
     begin = sceKernelGetSystemTimeLow();
 
     for (cmd = start + 1; cmd < end; cmd++) {

@@ -7,6 +7,9 @@ int World_Gu(void) { return PspGfxBackend_IsGu(); }
 WorldStats gWorldStats;
 volatile int gCorneriaTrial = WORLD_CORNERIA_TRIAL;
 int gWorldExpanded = 1;
+#ifdef NATIVE_WORLD_CENSUS
+#include "experiments/native-bolse/mission-census.inc.c"
+#endif
 #ifdef NATIVE_CORNERIA_CAPTURE
 #include "experiments/native-bolse/corneria-capture.inc.c"
 #endif
@@ -84,6 +87,9 @@ static void World_DrawCorneriaOverlay(void) {
         gWorldStats.corneriaTrial == WORLD_CORNERIA_RETAINED ? "RETAINED" : "FAST GU",
         gWorldStats.nativeMeshes + gWorldStats.groundNative,
         gWorldStats.candidates + gWorldStats.groundNative + gWorldStats.groundFallback);
+#ifdef NATIVE_WORLD_CENSUS
+    count += snprintf(text + count, sizeof(text) - count, sCensusError ? " CENSUS ERR" : " REC %u", sCensusSaved);
+#endif
     PspOverlay_Rect(0, 9, count * 6, 8, 0xFF000000);
     PspOverlay_Text(0, 9, 0xFFFFFFFF, text);
 }

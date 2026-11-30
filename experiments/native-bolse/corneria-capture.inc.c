@@ -52,7 +52,8 @@ static void Corneria_SaveCapture(void) {
     FILE* file = fopen("host0:/corneria-run.csv", "w");
     if (!file) return;
     fputs("tick,interval,frontend,pack,runs,clip,state,light,space,slots,compatibility,ground,ground_fallback,ground_strips,indices,culled,expanded,coverage", file);
-    const char* names[] = {"other", "player", "actor", "scenery", "reflected", "ground_source"};
+    const char* names[] = {"other", "player", "actor", "scenery", "reflected", "ground_source",
+                           "boss", "effects", "shots", "sprites", "items", "hud", "backdrop", "player_details"};
     for (j = 0; j < WORLD_SOURCE_COUNT; j++)
         fprintf(file, ",native_%s,candidate_%s,missing_%s", names[j], names[j], names[j]);
     fputc('\n', file);

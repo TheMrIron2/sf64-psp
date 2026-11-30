@@ -7,6 +7,9 @@ manual = os.environ.get('NATIVE_BOLSE_MANUAL') == '1'
 capture = os.environ.get('NATIVE_CORNERIA_CAPTURE') == '1'
 profile = capture and os.environ.get('NATIVE_CORNERIA_PROFILE') == '1'
 profile_define = '#define NATIVE_CORNERIA_PROFILE\n' if profile else ''
+census = manual and os.environ.get('NATIVE_WORLD_CENSUS') == '1'
+census_define = '#define NATIVE_WORLD_CENSUS\n' if census else ''
+profile_define += census_define
 out = Path('build/experiments/native-bolse/manual-gen' if manual else 'build/experiments/native-bolse/gen')
 out.mkdir(parents=True, exist_ok=True)
 exp = 'experiments/native-bolse'
@@ -36,9 +39,18 @@ if manual:
     edit('src/engine/fox_game.c', [
         ('#include "global.h"', '#define MODS_BOOT_STATE 4\n#include "global.h"')
     ] if capture else [])
+if manual:
+    edit('src/psp/main.c', [
+        ('    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);',
+         '    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);\n'
+         '    extern void World_CensusInit(const char* executable);\n'
+         '    World_CensusInit(argc > 0 ? argv[0] : "EBOOT.PBP");')
+    ] if census else [])
 edit('src/engine/fox_display.c', [('void Display_Update(void) {',
-    f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'
+    census_define + f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'
     + ('\n    Gfx* corneriaStart = NULL;' if manual else '')),
+    *([('    sDrawCockpit = false;',
+        '    if (gCurrentLevel == LEVEL_CORNERIA) World_CensusTag();\n    sDrawCockpit = false;')] if census else []),
     ('    Background_DrawSun();','    Background_DrawSun();\n    if (World_Enabled()) { worldStart = gMasterDisp; worldTime = sceKernelGetSystemTimeLow(); }'
     + ('''
     if (World_RegionEnabled()) {
@@ -56,9 +68,28 @@ edit('src/engine/fox_display.c', [('void Display_Update(void) {',
     }''' if manual else '') + '\n    BonusText_DrawAll();')]
     + ([(f'    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_{name});',
          f'    WORLD_SOURCE(WORLD_SOURCE_{source});\n    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_{name});')
-        for name, source in [('PLAYER', 'PLAYER'), ('PLAYER_REFLECTION', 'REFLECTED'), ('SHOTS', 'OTHER')]]
-       if manual else []))
+        for name, source in [('PLAYER', 'PLAYER'), ('PLAYER_REFLECTION', 'REFLECTED'),
+                             ('SHOTS', 'SHOTS' if census else 'OTHER')]]
+       if manual else [])
+    + ([(f'PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_{name});',
+         f'WORLD_SOURCE(WORLD_SOURCE_{source});\n{indent}PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_{name});')
+        for name, source, indent in [('BACKDROP', 'BACKDROP', '    '), ('STARFIELD', 'BACKDROP', '        '),
+                                      ('EFFECTS_REFLECTION', 'REFLECTED', '        '), ('HUD', 'HUD', '    ')]]
+       if census else [])
+    + ([(f'{indent}PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_{name});\n{indent}{following}',
+         f'{indent}WORLD_SOURCE(WORLD_SOURCE_{source});\n{indent}PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_{name});\n{indent}{following}')
+        for indent, name, following, source in [
+            ('    ', 'PLAYER_DETAILS', 'gReflectY = -1;', 'PLAYER_DETAILS'),
+            ('    ', 'PLAYER_DETAILS', 'gReflectY = 1;', 'PLAYER_DETAILS'),
+            ('        ', 'GROUND', 'Background_DrawGround();', 'GROUND'),
+            ('            ', 'GROUND', 'Background_DrawGround();', 'GROUND'),
+        ]] if census else []))
 if manual:
+    edit('src/engine/fox_std_lib.c', [
+        ('void Lib_Texture_Scroll(u16* texture,', f'#include "{exp}/world.h"\nvoid Lib_Texture_Scroll(u16* texture,'),
+        ('    PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, pixel);',
+         '    World_NoteTextureScroll(pixel, width, height, mode);\n'
+         '    PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, pixel);')])
     edit('src/engine/fox_bg.c', [
         ('void Background_DrawGround(void) {',
          f'#include "{exp}/world.h"\nvoid Background_DrawGround(void) {{'),
@@ -74,9 +105,16 @@ if manual:
          f'#include "{exp}/world.h"\nvoid Object_DrawAll(s32 cullDirection) {{\n'
          '    WORLD_SOURCE(cullDirection < 0 ? WORLD_SOURCE_REFLECTED : WORLD_SOURCE_SCENERY);'),
         ('    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_BOSS);',
-         '    WORLD_SOURCE(WORLD_SOURCE_OTHER);\n    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_BOSS);'),
+         f'    WORLD_SOURCE(WORLD_SOURCE_{"BOSS" if census else "OTHER"});\n'
+         '    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_BOSS);'),
         ('    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_ITEM);',
-         '    WORLD_SOURCE(WORLD_SOURCE_OTHER);\n    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_ITEM);'),
+         f'    WORLD_SOURCE(WORLD_SOURCE_{"ITEM" if census else "OTHER"});\n'
+         '    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_ITEM);'),
+        *([('    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_SPRITE);',
+            '    WORLD_SOURCE(WORLD_SOURCE_SPRITE);\n    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_SPRITE);'),
+           ('void Effect_DrawAll(s32 arg0) {',
+            'void Effect_DrawAll(s32 arg0) {\n    WORLD_SOURCE(arg0 < 0 ? WORLD_SOURCE_REFLECTED : WORLD_SOURCE_EFFECTS);')]
+          if census else []),
         ('    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_ACTOR);',
          '    WORLD_SOURCE(cullDirection < 0 ? WORLD_SOURCE_REFLECTED : WORLD_SOURCE_ACTOR);\n'
          '    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_ACTOR);')])
@@ -85,18 +123,24 @@ if manual:
          ('#define NATIVE_CORNERIA_CAPTURE\n' if capture else '') + profile_define + f'#include "{exp}/manual.inc.c"'),
         ('    sRendererInitAttempted = 1;', '    sRendererInitAttempted = 1;\n    World_ResetLogs();'),
         ('        PspGfxDevice_BeginFrame();', '        World_BeginPresentation();\n'
+         '#ifdef NATIVE_WORLD_CENSUS\n        World_CensusFrameStart(PspMenu_Visible());\n'
+         '        u32 censusStarted = sceKernelGetSystemTimeLow();\n#endif\n'
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        u32 captureStart = sceKernelGetSystemTimeLow();\n#endif\n'
          '        PspGfxDevice_BeginFrame();'),
         ('        PspGfxDevice_Submit();',
+         '#ifdef NATIVE_WORLD_CENSUS\n        u32 censusFrontend = sceKernelGetSystemTimeLow() - censusStarted;\n#endif\n'
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        u32 captureFrontend = sceKernelGetSystemTimeLow() - captureStart;\n#endif\n'
          '        PspGfxDevice_Submit();'),
         ('        presented = PspGfxDevice_Present();',
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        Corneria_CaptureImage();\n#endif\n'
          '        presented = PspGfxDevice_Present();\n'
+         '#ifdef NATIVE_WORLD_CENSUS\n        World_CensusFrameEnd(censusFrontend, presented);\n#endif\n'
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        if (presented) Corneria_CaptureRow(captureFrontend);\n#endif\n'
          '        World_FlushFallbacks();'),
         ('    PspOverlay_End();\n    return 1;',
-         '    if (perf && gWorldStats.region) World_DrawCorneriaOverlay();\n    PspOverlay_End();\n    return 1;'),
+         '    if (perf && gWorldStats.region) World_DrawCorneriaOverlay();\n'
+         '#ifdef NATIVE_WORLD_CENSUS\n    if (menu) World_CensusMenu();\n#endif\n'
+         '    PspOverlay_End();\n    return 1;'),
         ('        PspOverlay_Rect(0, 0, width * 6, 8, 0xFF000000);',
          '        if (width > 0 && (unsigned)width < sizeof(text))\n'
          '            width += World_Overlay(text + width, sizeof(text) - width);\n'
@@ -109,11 +153,25 @@ else:
 edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {',
     profile_define + f'#include "{exp}/render.inc.c"\n'
     + (f'#include "{exp}/compat-profile.inc.c"\n' if profile else '')
+    + (f'#include "{exp}/census-hooks.inc.c"\n' if census else '')
     + (f'#include "{exp}/schedule-render.inc.c"\n#include "{exp}/ground-render.inc.c"\n' if manual else '')
     + 'static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {'),
+    *([('static int psp_gfx_dl_prepare_texture(PspGfxDlContext* ctx, int premultiply);',
+        'static const void* World_TextureBank(const void* image, unsigned width, unsigned height);\n'
+        'static int psp_gfx_dl_prepare_texture(PspGfxDlContext* ctx, int premultiply);'),
+       ('        request.format = PSP_GFX_TEXTURE_RGBA16;\n        cache = PSP_HW_TEXTURE_CACHE_RGBA16;',
+        '        request.format = PSP_GFX_TEXTURE_RGBA16;\n'
+        '        request.pixels = World_TextureBank(ctx->textureImage, ctx->textureWidth, ctx->textureHeight);\n'
+        '        cache = PSP_HW_TEXTURE_CACHE_RGBA16;')] if manual else []),
     *([('        if (World_TryRegionMarker(ctx, cmd)) continue;',
          '        if (World_TryRegionMarker(ctx, cmd)) continue;\n'
-         '        if (cmd->words.w0 == WORLD_SOURCE_COMMAND) continue;\n'
+         '        if (cmd->words.w0 == WORLD_SOURCE_COMMAND) {\n'
+         '#ifdef NATIVE_WORLD_CENSUS\n            sCensusSource = cmd->words.w1;\n#endif\n'
+         '            continue;\n'
+         '        }\n'
+         '#ifdef NATIVE_WORLD_CENSUS\n'
+         '        if (cmd->words.w0 == WORLD_CENSUS_COMMAND) { World_CensusMark(cmd); continue; }\n'
+         '#endif\n'
          '        if (cmd->words.w0 == WORLD_INFO_COMMAND) {\n'
          '            World_ScheduleInfo(cmd);\n'
          '            continue;\n'
@@ -125,6 +183,9 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
          '        if (cmd->words.w0 == WORLD_GROUND_COMMAND) {\n'
          '            const Gfx* ground = World_RenderGround(ctx, pc);\n'
          '            gWorldStats.groundFallback += ground == pc;\n'
+         '#ifdef NATIVE_WORLD_CENSUS\n'
+         '            if (ground != pc) World_CensusPoint(ctx, (const Gfx*)pc->words.w1, WC_GROUND_NATIVE);\n'
+         '#endif\n'
          '            pc = ground;\n'
          '            continue;\n'
          '        }')] if manual else []),
@@ -135,6 +196,38 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
        ('            if (noPush) {\n                return 1;',
         '            World_ProfileEnd(&call, child, depth, ctx->stats.commandCount - profileCommands);\n'
         '            if (noPush) {\n                return 1;')] if profile else []),
+    *([('    psp_gfx_dl_run_internal(ctx, dl, 0);',
+        '    sCensusMode = 0;\n    sCensusSource = WORLD_SOURCE_OTHER;\n    psp_gfx_dl_run_internal(ctx, dl, 0);'),
+       ('            ctx->stats.nestedDlFollowed++;',
+        '            WorldCensusScope censusCall;\n'
+        '            int censusCallActive = sCensusMode;\n'
+        '            if (censusCallActive) World_CensusOpen(&censusCall, ctx, child, depth, World_CensusCallKind(child));\n'
+        '            ctx->stats.nestedDlFollowed++;'),
+       ('            if (noPush) {\n                return 1;',
+        '            if (censusCallActive) World_CensusClose(&censusCall, depth, 1);\n'
+        '            if (noPush) {\n                return 1;'),
+       ('                ctx->stats.nestedDlRejected++;',
+        '                World_CensusPoint(ctx, (const Gfx*)(uintptr_t)cmd->words.w1, WC_INVALID);\n'
+        '                ctx->stats.nestedDlRejected++;'),
+       ('        while ((opcode == PSP_GFX_OP_F3D_TRI1) || (opcode == PSP_GFX_OP_F3D_TRI2)) {',
+        '        WorldCensusScope censusTriangles;\n        unsigned censusTriangleCount = 0;\n'
+        '        if (sCensusMode && !depth && ((opcode == PSP_GFX_OP_F3D_TRI1) || (opcode == PSP_GFX_OP_F3D_TRI2)))\n'
+        '            World_CensusOpen(&censusTriangles, ctx, (const Gfx*)WC_TRIANGLES, depth, WC_INLINE);\n'
+        '        while ((opcode == PSP_GFX_OP_F3D_TRI1) || (opcode == PSP_GFX_OP_F3D_TRI2)) {\n'
+        '            if (sCensusMode && !depth) censusTriangleCount++;'),
+       ('        if (World_TryRegionMarker(ctx, cmd)) continue;',
+        '        if (censusTriangleCount) World_CensusClose(&censusTriangles, depth, censusTriangleCount);\n'
+        '        if (World_TryRegionMarker(ctx, cmd)) continue;'),
+       ('            psp_gfx_dl_handle_texture_rectangle(ctx, cmd, half1, half2, opcode == G_TEXRECTFLIP);',
+        '            WorldCensusScope censusRect;\n'
+        '            if (sCensusMode && !depth) World_CensusOpen(&censusRect, ctx, (const Gfx*)WC_RECTANGLE, depth, WC_INLINE);\n'
+        '            psp_gfx_dl_handle_texture_rectangle(ctx, cmd, half1, half2, opcode == G_TEXRECTFLIP);\n'
+        '            if (sCensusMode && !depth) World_CensusClose(&censusRect, depth, 1);'),
+       ('            psp_gfx_dl_handle_fill_rectangle(ctx, cmd);',
+        '            WorldCensusScope censusFill;\n'
+        '            if (sCensusMode && !depth) World_CensusOpen(&censusFill, ctx, (const Gfx*)WC_FILL, depth, WC_INLINE);\n'
+        '            psp_gfx_dl_handle_fill_rectangle(ctx, cmd);\n'
+        '            if (sCensusMode && !depth) World_CensusClose(&censusFill, depth, 1);')] if census else []),
     ('        // Consume adjacent triangles', '''        if (cmd->words.w0 == WORLD_COMMAND) {
             psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
             World_Render(ctx, cmd->words.w1);

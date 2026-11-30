@@ -8,6 +8,7 @@ unsigned int sceKernelGetSystemTimeLow(void);
 #define WORLD_INFO_COMMAND 0x0057494eU
 #define WORLD_SOURCE_COMMAND 0x00535243U
 #define WORLD_GROUND_COMMAND 0x00475244U
+#define WORLD_CENSUS_COMMAND 0x0043454eU
 extern int gWorldMode;
 enum { WORLD_CORNERIA_STOCK, WORLD_CORNERIA_TRIAL, WORLD_CORNERIA_LOG, WORLD_CORNERIA_RETAINED,
        WORLD_CORNERIA_MODE_COUNT };
@@ -32,7 +33,9 @@ int World_BolseModel(const Gfx* child);
 
 enum {
     WORLD_SOURCE_OTHER, WORLD_SOURCE_PLAYER, WORLD_SOURCE_ACTOR, WORLD_SOURCE_SCENERY,
-    WORLD_SOURCE_REFLECTED, WORLD_SOURCE_GROUND, WORLD_SOURCE_COUNT
+    WORLD_SOURCE_REFLECTED, WORLD_SOURCE_GROUND, WORLD_SOURCE_BOSS, WORLD_SOURCE_EFFECTS,
+    WORLD_SOURCE_SHOTS, WORLD_SOURCE_SPRITE, WORLD_SOURCE_ITEM, WORLD_SOURCE_HUD,
+    WORLD_SOURCE_BACKDROP, WORLD_SOURCE_PLAYER_DETAILS, WORLD_SOURCE_COUNT
 };
 typedef struct {
     const Gfx* call;
@@ -45,10 +48,17 @@ typedef struct {
     Gfx head;
     u16 first, count;
 } WorldRun;
+enum { WORLD_SCROLL_SLOTS = 8 };
+typedef struct {
+    u8 s, t;
+} WorldScrollPhase;
+void World_NoteTextureScroll(const u16* pixels, int width, int height, unsigned mode);
+
 typedef struct {
     WorldDraw draws[512];
     WorldRun runs[512];
-    unsigned count, runCount, packUs, tick;
+    unsigned count, runCount, packUs, tick, phase, boss;
+    WorldScrollPhase scroll[WORLD_SCROLL_SLOTS];
     u16 candidates[WORLD_SOURCE_COUNT], missing[WORLD_SOURCE_COUNT];
 } WorldSchedule;
 extern WorldSchedule gWorldSchedules[GFX_TASK_POOL_COUNT];

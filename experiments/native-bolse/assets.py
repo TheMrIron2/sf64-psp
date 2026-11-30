@@ -1,57 +1,82 @@
-"""Bake the seeded Bolse world into GE triangle streams and swizzled materials."""
-from pathlib import Path
+"""Inventory and bake extracted US display lists for the ordered GU renderer."""
+import argparse
+from collections import Counter
 from functools import cache
+import json
 import math
+from pathlib import Path
 import re
 import struct
-import sys
 
-corneria = '--corneria' in sys.argv
-OUT = Path('build/experiments/native-bolse') / ('manual-gen' if corneria else 'gen')
-OUT.mkdir(parents=True, exist_ok=True)
+from world_inventory import AssetRejected, extract_assets, source_risks
+
+HERE = Path(__file__).parent
 ROOT = Path('src/assets')
-names = set(Path(__file__).with_name('models.txt').read_text().split())
-corneria_models = set(Path(__file__).with_name('corneria-packets.txt').read_text().split()) if corneria else set()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--corneria', action='store_true')
+parser.add_argument('--inventory', type=Path)
+parser.add_argument('--inventory-only', action='store_true')
+parser.add_argument('--auto-group', action='append', default=[])
+parser.add_argument('--selection', type=Path, action='append', default=[])
+parser.add_argument('--budget-kib', type=int, default=192)
+args = parser.parse_args()
+if args.budget_kib < 0 or (args.inventory_only and not args.inventory):
+    parser.error('use a nonnegative budget and supply --inventory with --inventory-only')
+if (args.auto_group or args.selection) and not args.corneria:
+    parser.error('automatic selection currently plugs into the Corneria ordered renderer')
+
+OUT = Path('build/experiments/native-bolse') / ('manual-gen' if args.corneria else 'gen')
+names = set((HERE/'models.txt').read_text().split())
+corneria_models = set((HERE/'corneria-packets.txt').read_text().split()) if args.corneria else set()
 extra_models = {}
-if corneria:
-    for line in Path(__file__).with_name('corneria-extra.txt').read_text().splitlines():
+if args.corneria:
+    for line in (HERE/'corneria-extra.txt').read_text().splitlines():
         model, *flags = line.split()
         if flags not in ([], ['coverage']):
             raise ValueError((model, flags))
         extra_models[model] = bool(flags)
+shared_models = dict(line.split() for line in (HERE/'shared-materials.txt').read_text().splitlines()) if args.corneria else {}
+texture_models = dict(line.split() for line in (HERE/'texture-models.txt').read_text().splitlines()) if args.corneria else {}
+if set(texture_models.values()) - {'opaque', 'coverage', 'inherited'}:
+    raise ValueError('unsupported texture model variant')
 corneria_models.update(extra_models)
 names |= corneria_models
-arrays, lists, groups = {}, {}, {}
-for source in sorted(ROOT.glob('*/*.c')):
-    if source.stem != source.parent.name:
-        continue
-    data = source.read_text()
-    for name, body in re.findall(r'Gfx (\w+)\[\] = \{\s*(.*?)\n\};', data, re.S):
-        if name in names:
-            lists[name], groups[name] = body, source.parent
-    if not any(path == source.parent for path in groups.values()):
-        continue
-    for name, body in re.findall(r'Vtx (\w+)\[\] = \{\s*(.*?)\n\};', data, re.S):
-        arrays[name] = [tuple(map(int, re.findall(r'-?\d+', line))) for line in body.splitlines() if '{{{' in line]
-if names != lists.keys():
-    raise ValueError(names - lists.keys())
+lists, arrays, sources = extract_assets(ROOT)
+if not args.inventory_only and names - lists.keys():
+    raise ValueError(f'missing reviewed assets {sorted(names - lists.keys())}')
 
 blob, header = bytearray(), []
+baked_offsets = {}
+unpacked_bytes = 0
+deduplicate = args.corneria and args.budget_kib > 0 and bool(args.selection or args.auto_group)
+
 def store(data):
+    global unpacked_bytes
+    unpacked_bytes = ((unpacked_bytes + 15) & ~15) + len(data)
+    previous = baked_offsets.get(data)
+    if previous is not None:
+        return previous
     blob.extend(bytes(-len(blob) % 16))
     offset = len(blob)
     blob.extend(data)
+    if deduplicate:
+        baked_offsets[data] = offset
     return offset
 
 textures, materials, spans, models = {}, [], [], []
+scroll_slots, scroll_materials = {}, {}
+texture_banks = {}
+cached_materials = {}
 @cache
 def pixel_file(group, name, fmt=None):
     pattern = f'{name}.{fmt or "*"}' + '.inc.c'
     local = list(group.glob(pattern))
     matches = local or list(ROOT.glob(f'*/{pattern}'))
-    path, = matches
-    return path
+    if len(matches) != 1:
+        raise AssetRejected('texture-dependency', f'{name} resolved to {len(matches)} pixel files')
+    return matches[0]
 
+@cache
 def read_pixels(path):
     return [int(v, 16) for v in re.findall(r'0x[\da-fA-F]+', path.read_text())]
 
@@ -93,13 +118,13 @@ def coverage_pixels(pix, w, h, fmt):
         return [decode(v) for v in pix], 'GU_PSM_8888'
     raise ValueError(fmt)
 
-def texture(group, name, w, h, wrap, palette, scroll=0, coverage=False):
-    key = (name, w, h, wrap, palette, scroll, coverage)
+def texture(group, name, w, h, wrap, palette, scroll=0, coverage=False, soft_ia8=False):
+    key = (name, w, h, wrap, palette, scroll, coverage, soft_ia8)
     if key in textures:
         return textures[key]
     path = pixel_file(group, name)
     fmt = path.name.split('.')[1]
-    pix = read_pixels(path)
+    pix = texture_banks.get((name, w, h)) or read_pixels(path)
     if fmt in ('ci4', 'ci8'):
         lut = read_pixels(pixel_file(group, palette, 'tlut'))
         if fmt == 'ci4':
@@ -113,6 +138,10 @@ def texture(group, name, w, h, wrap, palette, scroll=0, coverage=False):
         lut = [transfer(i, 31) for i in range(32)]
         pix = [lut[v>>11] | (lut[(v>>6)&31]<<5) | (lut[(v>>1)&31]<<10) | ((v&1)<<15) for v in pix]
         psm = 'GU_PSM_5551'
+    elif soft_ia8 and fmt == 'ia8':
+        pix = [rgba8888(*([transfer((v >> 4) * 17, 255)] * 3),
+                        max(0, ((v & 15) * 17 - 32) * 255 + 111) // 223) for v in pix]
+        psm = 'GU_PSM_8888'
     elif fmt == 'ia8':
         pix = [transfer(v>>4, 15)*0x111 + ((v&15)<<12) for v in pix]
         psm = 'GU_PSM_4444'
@@ -143,68 +172,144 @@ def rows(data):
     return ',\n'.join('    {'+', '.join(map(str,row))+'}' for row in data)
 
 repeat=('G_TX_WRAP','G_TX_WRAP')
-ground=[texture(ROOT/'ast_bolse',f'aBoGroundTex{i}',32,32,repeat,None) for i in (1,2)]
 arcmap=[]
 corneria_rows = []
+alternates = {}
 corneria_vertices = set()
-for name, body in sorted(lists.items()):
-    group=groups[name]
+corneria_palettes = set()
+
+def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scrolls=None, geometry_only=False,
+           inherited=False):
+    commands = lists[name]
+    group = sources[name].parent
+    dependencies = set()
+    tile_masks = None
+    image_loaded = False
+    load_format = None
     image, palette=None,None
     w=h=0
     wrap=repeat
     slots={}
     final_slots = {}
     batches=[]
-    strict = name in corneria_models
-    coverage = extra_models.get(name, False)
     formats = {('G_IM_FMT_RGBA', 'G_IM_SIZ_16b'): 'rgba16'}
     if coverage:
         formats.update({('G_IM_FMT_RGBA', 'G_IM_SIZ_32b'): 'rgba32', ('G_IM_FMT_IA', 'G_IM_SIZ_16b'): 'ia16'})
+    if shared in ('GLOW', 'SHADOW'):
+        formats = {('G_IM_FMT_IA', 'G_IM_SIZ_8b'): 'ia8'}
+    if shared == 'PALETTE':
+        formats = {('G_IM_FMT_CI', 'G_IM_SIZ_4b'): 'ci4', ('G_IM_FMT_CI', 'G_IM_SIZ_8b'): 'ci8'}
+    palette_size, lut_enabled = 0, False
     image_format = tile_format = None
     command_index = 0
     image_index = tile_index = size_index = -1
     render_tile = re.compile(r'G_TX_(?:NO)?MIRROR \| G_TX_(?:WRAP|CLAMP)')
-    for cmd,args in re.findall(r'gs(\w+)\(([^\n]*)\)',body):
-        fields=[s.strip() for s in args.split(',')]
+    render_line = None
+    if automatic and name in risks:
+        raise risks[name]
+    for command_index_in_source, (cmd, fields) in enumerate(commands):
+        if cmd == 'SPEndDisplayList' and command_index_in_source != len(commands) - 1:
+            raise AssetRejected('unsupported-command', 'commands after end-of-list')
+        palette_command = shared == 'PALETTE' and cmd in {
+            'DPLoadTextureBlock_4b', 'DPSetTextureLUT', 'DPLoadTLUT_pal16', 'DPLoadTLUT_pal256'
+        }
+        texture_only = geometry_only and cmd in {
+            'DPLoadTextureBlock_4b', 'DPSetTextureLUT', 'DPLoadTLUT_pal16', 'DPLoadTLUT_pal256',
+            'DPLoadTile', 'SPTexture'
+        }
+        if strict and not (palette_command or texture_only) and cmd not in {'DPLoadTextureBlock','DPSetTextureImage','DPSetTile','DPSetTileSize','DPTileSync',
+                                  'DPLoadSync','DPPipeSync','DPLoadBlock','SPVertex','SP1Triangle','SP2Triangles',
+                                  'SPEndDisplayList'}:
+            reason = ('material-semantics' if cmd.startswith(('DPSet', 'DPLoadTLUT', 'SPTexture', 'SPSetGeometry',
+                                                               'SPClearGeometry'))
+                      else 'nested-display-list' if cmd in ('SPDisplayList', 'SPBranchList')
+                      else 'unsupported-command')
+            raise AssetRejected(reason, cmd)
+        if (geometry_only or inherited) and cmd not in ('SPVertex', 'SP1Triangle', 'SP2Triangles', 'SPEndDisplayList'):
+            if inherited and cmd not in ('DPTileSync', 'DPLoadSync', 'DPPipeSync'):
+                raise AssetRejected('texture-dependency', 'inherited mesh must leave incoming texture state intact')
+            continue
         if cmd in ('DPLoadTextureBlock', 'DPLoadTextureBlock_4b'):
             image=fields[0]
+            image_loaded = True
             dim = 2 if cmd.endswith('_4b') else 3
             w,h=map(int,fields[dim:dim+2])
             wrap=tuple(fields[dim+3:dim+5])
             if strict:
-                image_format = tile_format = tuple(fields[1:3])
-                if (image_format not in formats or fields[5] != '0' or
-                        fields[8:10] != [str(w.bit_length()-1), str(h.bit_length()-1)] or
-                        fields[10:] != ['G_TX_NOLOD'] * 2):
-                    raise ValueError((name, cmd, fields))
+                image_format = tile_format = ('G_IM_FMT_CI', 'G_IM_SIZ_4b') if dim == 2 else tuple(fields[1:3])
+                tile_masks = fields[dim+5:dim+7]
+                if ((dim == 2 and fields[1] != 'G_IM_FMT_CI') or image_format not in formats or
+                        fields[dim+2] != '0' or fields[dim+7:] != ['G_TX_NOLOD'] * 2):
+                    raise AssetRejected('material-semantics', f'{cmd} format, palette or LOD')
+                if tile_masks != [str(w.bit_length()-1), str(h.bit_length()-1)]:
+                    raise AssetRejected('material-semantics', f'{cmd} wrap mask')
                 image_index, tile_index, size_index = command_index, command_index + 5, command_index + 6
+                render_line = None
         elif cmd=='DPSetTextureImage':
             image=fields[-1]
+            image_loaded = False
             image_format = tuple(fields[:2])
             if strict and (image_format not in formats or fields[2] != '1'):
-                raise ValueError((name, cmd, fields))
+                raise AssetRejected('material-semantics', f'{cmd} format or stride')
             image_index = command_index
+        elif cmd == 'DPSetTextureLUT' and shared == 'PALETTE':
+            if fields[0] not in ('G_TT_RGBA16', 'G_TT_NONE'):
+                raise AssetRejected('material-semantics', 'unsupported palette encoding')
+            lut_enabled = fields[0] == 'G_TT_RGBA16'
         elif cmd=='DPLoadTLUT_pal256':
             palette=fields[0]
+            palette_size = 256
         elif cmd=='DPLoadTLUT_pal16':
             if fields[0] != '0':
                 raise ValueError((name, cmd, fields))
             palette=fields[1]
+            palette_size = 16
         elif cmd=='DPSetTileSize':
             w,h=(1+int(v,0)//4 for v in fields[-2:])
             if strict and (fields[0] != 'G_TX_RENDERTILE' or any(int(v,0) for v in fields[1:3])):
-                raise ValueError((name, cmd, fields))
+                raise AssetRejected('material-semantics', 'tile-size origin or render tile')
             size_index = command_index
         elif cmd=='DPSetTile' and fields[4]=='G_TX_RENDERTILE':
             wrap=(fields[9], fields[6])
             tile_format = tuple(fields[:2])
+            tile_masks = [fields[10], fields[7]]
+            render_line = int(fields[2], 0)
             if strict and (tile_format not in formats or int(fields[3],0) or
                            fields[5] != '0' or fields[8] != 'G_TX_NOLOD' or fields[11] != 'G_TX_NOLOD'):
-                raise ValueError((name, cmd, fields))
+                raise AssetRejected('material-semantics', 'render tile format, palette, TMEM or LOD')
             tile_index = command_index
+        elif cmd == 'DPLoadBlock':
+            if strict and (fields[0] != 'G_TX_LOADTILE' or any(int(v,0) for v in fields[1:3])):
+                raise AssetRejected('texture-dependency', 'nonstandard load block')
+            if automatic and (image is None or load_format != image_format):
+                raise AssetRejected('texture-dependency', 'load block requires a local image and load tile')
+            if automatic and int(fields[3], 0) + 1 != w * h:
+                raise AssetRejected('texture-dependency', 'load block extent differs from render tile size')
+            if automatic:
+                line = w // {'G_IM_SIZ_8b': 8, 'G_IM_SIZ_16b': 4, 'G_IM_SIZ_32b': 2}[image_format[1]]
+                if not line or int(fields[4], 0) != (2048 + line - 1) // line:
+                    raise AssetRejected('texture-dependency', 'load block has a nonstandard row stride')
+            image_loaded = True
+        elif cmd == 'DPSetTile' and automatic:
+            if (fields[4] != 'G_TX_LOADTILE' or int(fields[2], 0) or int(fields[3], 0) or
+                    tuple(fields[:2]) != image_format):
+                raise AssetRejected('texture-dependency', 'unsupported load tile or TMEM address')
+            load_format = tuple(fields[:2])
         elif cmd=='SPVertex':
             target,count,slot=fields
-            sym,off=re.fullmatch(r'&?(\w+)(?:\[(\d+)\])?',target).groups()
+            match = re.fullmatch(r'&?(\w+)(?:\[(\d+)\])?', target)
+            if not match:
+                raise AssetRejected('mutable-geometry', f'nonstatic vertex source {target}')
+            sym, off = match.groups()
+            dependencies.add(sym)
+            if sym not in arrays or arrays[sym] is None:
+                raise AssetRejected('mutable-geometry', f'no extracted immutable vertices for {sym}')
+            if automatic and sym in risks:
+                raise risks[sym]
+            if not 0 <= int(slot) < int(slot) + int(count) <= 32 and strict:
+                raise AssetRejected('vertex-range', f'load into {slot} for {count} vertices')
+            if int(off or 0) + int(count) > len(arrays[sym]):
+                raise AssetRejected('vertex-range', f'{sym} source overrun')
             for i in range(int(count)):
                 idx=int(off or 0)+i
                 v=arrays[sym][idx]
@@ -212,31 +317,78 @@ for name, body in sorted(lists.items()):
                 slots[int(slot)+i]=(v,idx)
                 final_slots[int(slot)+i] = (sym, idx)
         elif cmd in ('SP1Triangle','SP2Triangles'):
-            if strict and (min(image_index,tile_index,size_index) < 0 or
-                           min(w,h) < 8 or (w & (w-1)) or (h & (h-1)) or
-                           any(not render_tile.fullmatch(mode) for mode in wrap) or
-                           image_format != tile_format or
-                           pixel_file(group, image).name.split('.')[1] != formats[image_format]):
-                raise ValueError((name, 'nonlocal or unsupported texture', image, w, h, wrap))
-            mat=texture(group,image,w,h,wrap,palette,coverage=coverage) if image else -1
-            if not batches or batches[-1][0] != mat:
-                batches.append((mat, []))
-            batches[-1][1].extend(slots[int(v)] for i,v in enumerate(fields) if i%4!=3)
-        elif cmd not in {'DPSetTile','DPTileSync','DPLoadSync','DPPipeSync','DPLoadBlock','SPTexture','DPSetTextureLUT',
+            indices = [int(v) for i, v in enumerate(fields) if i % 4 != 3]
+            if any(v not in slots for v in indices):
+                raise AssetRejected('inherited-vertex', 'triangle references a slot not loaded by the list')
+            if strict and not (geometry_only or inherited):
+                if min(image_index, tile_index, size_index) < 0:
+                    raise AssetRejected('texture-dependency', 'triangle inherits image, render tile or dimensions')
+                if not image_loaded:
+                    raise AssetRejected('texture-dependency', f'{image} lacks a local load')
+                if (min(w,h) < 8 or (w & (w-1)) or (h & (h-1)) or
+                        any(not render_tile.fullmatch(mode) for mode in wrap)):
+                    raise AssetRejected('material-semantics', 'unsupported dimensions or wrap')
+                if automatic and tile_masks != [str(w.bit_length()-1), str(h.bit_length()-1)]:
+                    raise AssetRejected('material-semantics', 'render tile wrap masks differ from dimensions')
+                if automatic and render_line is not None and render_line != w // (8 if tile_format[1] == 'G_IM_SIZ_8b' else 4):
+                    raise AssetRejected('material-semantics', 'render tile has a nonstandard row stride')
+                if image_format != tile_format or pixel_file(group, image).name.split('.')[1] != formats[image_format]:
+                    raise AssetRejected('material-semantics', 'image and tile pixel formats disagree')
+                if shared == 'PALETTE':
+                    expected = {'ci4': 16, 'ci8': 256}.get(formats[image_format])
+                    if not lut_enabled or not expected or palette_size != expected or palette in risks:
+                        if palette in risks:
+                            raise risks[palette]
+                        raise AssetRejected('texture-dependency', 'palette must be local and enabled')
+                    pixels = read_pixels(pixel_file(group, image))
+                    palette_indices = [i for v in pixels for i in (v >> 4, v & 15)] if expected == 16 else pixels
+                    if max(palette_indices[:w*h], default=0) >= min(expected, len(read_pixels(pixel_file(group, palette, 'tlut')))):
+                        raise AssetRejected('texture-dependency', 'texture indexes outside the extracted palette')
+                    dependencies.add(palette)
+                pixels = texture_banks.get((image, w, h)) if scrolls is not None else None
+                if len(pixels or read_pixels(pixel_file(group, image))) * (2 if formats[image_format] == 'ci4' else 1) < w*h:
+                    raise AssetRejected('texture-dependency', f'{image} has insufficient extracted pixels')
+            if image:
+                dependencies.add(image)
+                if automatic and image in risks:
+                    if scrolls is None or scrolls.get(image) != (w, h) or image_format != ('G_IM_FMT_RGBA', 'G_IM_SIZ_16b'):
+                        raise risks[image]
+                    if wrap != ('G_TX_NOMIRROR | G_TX_WRAP',) * 2:
+                        raise AssetRejected('material-semantics', 'scrolling needs unmixed wrap on both axes')
+                    if coverage and coverage_pixels(read_pixels(pixel_file(group, image)), w, h, 'rgba16')[1] != 'GU_PSM_5551':
+                        raise AssetRejected('material-semantics', 'scrolling filtered coverage needs a wrap-aware kernel')
+            material = (group, image, w, h, wrap, palette) if image else None
+            if not batches or batches[-1][0] != material:
+                batches.append((material, []))
+            batches[-1][1].extend(slots[v] for v in indices)
+        elif cmd not in {'DPSetTile','DPTileSync','DPLoadSync','DPPipeSync','SPTexture','DPSetTextureLUT',
                          'SPEndDisplayList','SPClearGeometryMode','SPSetGeometryMode'}:
-            raise ValueError((name,cmd))
+            raise AssetRejected('unsupported-command', cmd)
         if strict:
-            if cmd not in {'DPLoadTextureBlock','DPSetTextureImage','DPSetTile','DPSetTileSize','DPTileSync',
-                           'DPLoadSync','DPPipeSync','DPLoadBlock','SPVertex','SP1Triangle','SP2Triangles',
-                           'SPEndDisplayList'}:
-                raise ValueError((name, cmd))
-            if cmd == 'DPLoadBlock' and (fields[0] != 'G_TX_LOADTILE' or any(int(v,0) for v in fields[1:3])):
-                raise ValueError((name, cmd, fields))
-            command_index += 7 if cmd == 'DPLoadTextureBlock' else 1
+            command_index += (7 if cmd in ('DPLoadTextureBlock', 'DPLoadTextureBlock_4b') else
+                              6 if cmd in ('DPLoadTLUT_pal16', 'DPLoadTLUT_pal256') else 1)
+    if strict and (not commands or commands[-1][0] != 'SPEndDisplayList'):
+        raise AssetRejected('unsupported-command', 'missing end-of-list')
+    if strict and not batches:
+        raise AssetRejected('no-geometry', 'no self-contained triangles')
+    if shared and len(batches) != 1:
+        raise AssetRejected('material-semantics', 'shared material needs one local texture')
+    if shared == 'PALETTE' and (lut_enabled or not palette):
+        raise AssetRejected('material-semantics', 'palette list must use one material and restore TLUT mode')
+    if shared == 'ARC' and any(v >> 1 for v in read_pixels(pixel_file(group, image)) if not v & 1):
+        raise AssetRejected('material-semantics', 'transparent arc texels must have zero RGB')
+    if automatic and not geometry_only and not coverage and shared not in ('GLOW', 'SHADOW', 'ARC', 'LASER') and any(not any(v[6:9]) for _, stream in batches for v, _ in stream):
+        raise AssetRejected('material-semantics', 'zero normal needs a vertex colour or lighting path')
+    return batches, final_slots, (image_index, tile_index, size_index), dependencies
+
+
+def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alternate=False, inherited=False, cached_sources=None):
+    model_id = name + '__' + ('coverage' if coverage else 'opaque') if alternate else name
+    batches, final_slots, (image_index, tile_index, size_index), _ = decoded
     if name=='aBoGroundTileDL':
         # Partition the four thousand unit tile before GE clipping
         batches.clear()
-        batches.append((-1, []))
+        batches.append((None, []))
         n=8
         def tile(i,j):
             return ((400-800*i/n,0,-400+800*j/n,0,3058*(1-i/n),-2034+3057*j/n,0,127,0,255),0)
@@ -245,7 +397,19 @@ for name, body in sorted(lists.items()):
                 a,b,c,d=tile(i,j),tile(i+1,j),tile(i+1,j+1),tile(i,j+1)
                 batches[-1][1].extend((b,c,d,b,d,a))
     first=len(spans)
-    for mat,stream in batches:
+    material_ids = []
+    for material, _ in batches:
+        if material is None:
+            material_ids.append(-1)
+            continue
+        group, image, w, h, wrap, palette = material
+        key = (image, w, h, wrap, palette, 0, coverage, False)
+        if cached_sources is not None and image not in cached_sources and key not in textures:
+            cached = (image, w, h, wrap)
+            material_ids.append(-2 - cached_materials.setdefault(cached, len(cached_materials)))
+        else:
+            material_ids.append(texture(*material, coverage=coverage))
+    for mat, (_, stream) in zip(material_ids, batches):
         def vertex(v):
             x,y,z,_,u,t,nx,ny,nz,_=v
             return struct.pack('<ffBBBx3f',u/32,t/32,nx&255,ny&255,nz&255,x,y,z)
@@ -260,38 +424,286 @@ for name, body in sorted(lists.items()):
         vo=store(b''.join(data for data,_ in verts))
         io=store(struct.pack(f'<{len(indices)}H',*indices))
         spans.append((vo,io,mat,len(indices),len(verts)))
-    models.append((name,first,len(spans)-first))
+    models.append((model_id, name, first, len(spans)-first))
     if strict:
-        vertices = [v for _, stream in batches for v, _ in stream]
-        if not vertices or any(not any(v[6:9]) for v in vertices) or max(final_slots) >= 32:
-            raise ValueError((name, 'Corneria vertex format'))
-        bounds = [[fn(v[axis] for v in vertices) for axis in range(3)] for fn in (min,max)]
-        center = [(lo + hi) * 0.5 for lo, hi in zip(*bounds)]
-        extent = [(hi - lo) * 0.5 + 1 for lo, hi in zip(*bounds)]
-        vectors = ', '.join('{' + ', '.join(map(str, v)) + '}' for v in (center, extent))
-        outputs = []
-        for slot, (sym, index) in sorted(final_slots.items()):
-            corneria_vertices.add(sym)
-            outputs.append(f'[{slot}] = &{sym}[{index}]')
-        mask = sum(1 << slot for slot in final_slots)
-        corneria_rows.append(f'    [MODEL_{name}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
-                            f'{vectors}, {{{", ".join(outputs)}}}, '
-                            f'{int(name in extra_models)}, {int(coverage)} }},')
+        emit_mesh_info(model_id, decoded, coverage, expanded, automatic, inherited=inherited,
+                       cached=any(material < -1 for material in material_ids))
 
-shield_key, = (key for key in textures if key[0] == 'aBoBaseShieldTex')
-shield = [texture(ROOT/'ast_bolse',*shield_key[:-2],scroll=phase*2) for phase in range(8)]
+def emit_mesh_info(model_id, decoded, coverage, expanded, automatic, shared=None, inherited=False, cached=False):
+    batches, final_slots, (image_index, tile_index, size_index), _ = decoded
+    vertices = [v for _, stream in batches for v, _ in stream]
+    if not vertices or (not coverage and not shared and any(not any(v[6:9]) for v in vertices)) or max(final_slots) >= 32:
+        raise ValueError((name, 'Corneria vertex format'))
+    bounds = [[fn(v[axis] for v in vertices) for axis in range(3)] for fn in (min,max)]
+    center = [(lo + hi) * 0.5 for lo, hi in zip(*bounds)]
+    extent = [(hi - lo) * 0.5 + 1 for lo, hi in zip(*bounds)]
+    vectors = ', '.join('{' + ', '.join(map(str, v)) + '}' for v in (center, extent))
+    outputs = []
+    for slot, (sym, index) in sorted(final_slots.items()):
+        corneria_vertices.add(sym)
+        outputs.append(f'[{slot}] = &{sym}[{index}]')
+    mask = sum(1 << slot for slot in final_slots)
+    palette = batches[0][0][-1] if shared == 'PALETTE' else None
+    if palette:
+        corneria_palettes.add(palette)
+    material = texture(*batches[0][0], soft_ia8=True) + 1 if shared in ('GLOW', 'SHADOW') else 0
+    corneria_rows.append(f'    [MODEL_{model_id}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
+                        f'{vectors}, {{{", ".join(outputs)}}}, '
+                        f'{int(expanded)}, {int(coverage)}, {int(automatic)}, WORLD_SHARED_{shared or "NONE"}, {palette or "NULL"}, {material}, {int(inherited)}, {int(cached)} }},')
+
+if not args.inventory_only:
+    ground = [texture(ROOT/'ast_bolse',f'aBoGroundTex{i}',32,32,repeat,None) for i in (1,2)]
+    for name in sorted(names):
+        strict = name in corneria_models
+        coverage = extra_models.get(name, False)
+        emit_model(name, decode(name, strict, coverage), strict, coverage, name in extra_models)
+    shield_key, = (key for key in textures if key[0] == 'aBoBaseShieldTex')
+    shield = [texture(ROOT/'ast_bolse',*shield_key[:-3],scroll=phase*2) for phase in range(8)]
+
+catalogue = {}
+if args.inventory or args.auto_group or args.selection:
+    risks, scrolls = source_risks(lists, arrays, sources, ROOT)
+    compact_base_bytes = len(blob)
+    # Keep the original package ceiling when sharing identical baked bytes
+    baseline_bytes = unpacked_bytes
+    for name, commands in lists.items():
+        row = dict(name=name, group=sources[name].parent.name, source=str(sources[name]), variants={}, failures={})
+        catalogue[name] = row
+        if isinstance(commands, AssetRejected):
+            row['failures']['opaque'] = commands.as_dict()
+            continue
+        image_formats = {tuple(fields[:2] if cmd == 'DPSetTextureImage' else fields[1:3])
+                         for cmd, fields in commands if cmd in ('DPSetTextureImage', 'DPLoadTextureBlock')}
+        variants = ('coverage',) if any(fmt in image_formats for fmt in (
+            ('G_IM_FMT_RGBA', 'G_IM_SIZ_32b'), ('G_IM_FMT_IA', 'G_IM_SIZ_16b'))) else ('opaque', 'coverage')
+        for variant in variants:
+            try:
+                decoded = decode(name, True, variant == 'coverage', True, risks)
+            except (AssetRejected, ValueError, IndexError, KeyError) as error:
+                if not isinstance(error, AssetRejected):
+                    error = AssetRejected('unsupported-arguments', str(error))
+                row['failures'][variant] = error.as_dict()
+            else:
+                batches, slots, _, dependencies = decoded
+                row['variants'][variant] = dict(triangles=sum(len(stream)//3 for _, stream in batches),
+                                                spans=len(batches), slots=len(slots), dependencies=sorted(dependencies))
+        try:
+            decode(name, True, False, True, risks, geometry_only=True)
+        except AssetRejected as error:
+            row['geometry_failure'] = error.as_dict()
+        except (ValueError, IndexError, KeyError) as error:
+            row['geometry_failure'] = AssetRejected('unsupported-arguments', str(error)).as_dict()
+        else:
+            row['immutable_geometry'] = True
+            images = {fields[-1] if cmd == 'DPSetTextureImage' else fields[0]
+                      for cmd, fields in commands if cmd in ('DPSetTextureImage', 'DPLoadTextureBlock', 'DPLoadTextureBlock_4b')}
+            row['texture_dependencies'] = {image: 'scroll' if image in scrolls else
+                                           risks[image].reason if image in risks else 'local'
+                                           for image in sorted(images)}
+            if not images:
+                try:
+                    decode(name, True, False, True, risks, inherited=True)
+                except (AssetRejected, ValueError, IndexError, KeyError):
+                    pass
+                else:
+                    row['may_inherit_texture'] = True
+        if name in names:
+            row['resident'] = 'reviewed'
+            row['resident_variant'] = 'coverage' if extra_models.get(name, False) else 'opaque'
+            row['ordered'] = name in corneria_models
+
+    requested = {}
+    selected_names = set()
+    for path in args.selection:
+        selection = json.loads(path.read_text())
+        if selection.get('version') != 1 or not isinstance(selection.get('selection'), list):
+            raise ValueError(f'{path}: expected version 1 conversion selection')
+        for entry in selection['selection']:
+            name, variant = entry['asset'], entry['variant']
+            if name not in catalogue or variant not in catalogue[name]['variants']:
+                raise ValueError(f'selection is not qualified by the current inventory: {name} / {variant}')
+            requested[name, variant] = None
+            selected_names.add(name)
+    for name, row in catalogue.items():
+        if row['group'] in args.auto_group and row['variants'] and name not in selected_names:
+            requested[name, next(iter(row['variants']))] = None
+
+    added_metadata = 0
+    if not args.inventory_only:
+        for name, variant in requested:
+            row = catalogue[name]
+            if name in names:
+                row['selection'] = 'already resident'
+                continue
+            coverage = variant == 'coverage'
+            alternate = row.get('resident') == 'automatic'
+            before = len(blob), len(spans), len(materials)
+            old_textures = textures.copy()
+            emit_model(name, decode(name, True, coverage, True, risks), True, coverage, True, automatic=True, alternate=alternate)
+            metadata = 192 + (len(spans) - before[1]) * 16 + (len(materials) - before[2]) * 12
+            if len(blob) - baseline_bytes + added_metadata + metadata > args.budget_kib * 1024:
+                del blob[before[0]:]
+                baked_offsets = {data: offset for data, offset in baked_offsets.items() if offset < before[0]}
+                del spans[before[1]:]
+                del materials[before[2]:]
+                textures = old_textures
+                models.pop()
+                corneria_rows.pop()
+                row.setdefault('excluded_variants', {})[variant] = 'package budget'
+            else:
+                added_metadata += metadata
+                if alternate:
+                    alternates[name] = models[-1][0]
+                    row['resident_variants'].append(variant)
+                else:
+                    row.update(resident='automatic', resident_variant=variant, resident_variants=[variant], ordered=True)
+        for name, profile in shared_models.items():
+            row = catalogue[name]
+            try:
+                decoded = decode(name, True, False, True, risks, shared=profile)
+            except AssetRejected as error:
+                row['shared_failure'] = error.as_dict()
+                continue
+            before = len(blob), len(materials)
+            old_textures = textures.copy()
+            emit_mesh_info(name, decoded, False, False, True, shared=profile)
+            metadata = 192 + (len(materials) - before[1]) * 12
+            if len(blob) - baseline_bytes + added_metadata + metadata > args.budget_kib * 1024:
+                del blob[before[0]:]
+                baked_offsets = {data: offset for data, offset in baked_offsets.items() if offset < before[0]}
+                del materials[before[1]:]
+                textures = old_textures
+                corneria_rows.pop()
+                row['shared_failure'] = {'reason': 'package budget'}
+            else:
+                added_metadata += metadata
+                row.update(ordered=True, shared_material=profile.lower())
+        if texture_models:
+            # The ROM load crosses into a second extracted texture
+            bank = Path('assets/yaml/us/rev1/ast_corneria.yaml').read_text()
+            def rom_extent(name):
+                row = next(line for line in bank.splitlines() if f'symbol: {name} }}' in line)
+                return tuple(int(re.search(rf'{key}: (0x[0-9A-Fa-f]+|\d+)', row).group(1), 0)
+                             for key in ('offset', 'width', 'height'))
+            first, next_image = 'aCoGenericTex15', 'aCoGenericTex16'
+            address, width, height = rom_extent(first)
+            next_address, next_width, next_height = rom_extent(next_image)
+            group = ROOT / 'ast_corneria'
+            head = read_pixels(pixel_file(group, first, 'rgba16'))
+            tail = read_pixels(pixel_file(group, next_image, 'rgba16'))
+            if (address + width * height * 2 == next_address and len(head) == width * height and
+                len(tail) == next_width * next_height and len(head) < 1024 <= len(head) + len(tail) and
+                first not in risks and next_image not in risks):
+                texture_banks[first, 32, 32] = (head + tail)[:1024]
+        for name, mode in texture_models.items():
+            row = catalogue[name]
+            try:
+                decoded = decode(name, True, mode == 'coverage', True, risks, scrolls=scrolls,
+                                 inherited=mode == 'inherited')
+            except (AssetRejected, ValueError, IndexError, KeyError) as error:
+                row['texture_model_failure'] = (error if isinstance(error, AssetRejected) else
+                    AssetRejected('unsupported-arguments', str(error))).as_dict()
+                continue
+            if len(decoded[0]) > 16:
+                row['texture_model_failure'] = {'reason': 'live texture span limit'}
+                continue
+            before = len(blob), len(spans), len(materials)
+            old_cached = cached_materials.copy()
+            old_textures = textures.copy()
+            emit_model(name, decoded, True, mode == 'coverage', True, automatic=True, inherited=mode == 'inherited',
+                       cached_sources=scrolls if mode == 'opaque' else None)
+            metadata = 192 + (len(spans) - before[1]) * 16 + (len(materials) - before[2]) * 12
+            new_cached = cached_materials.keys() - old_cached.keys()
+            new_scrolls = {m[1] for m, _ in decoded[0] if m and m[1] in scrolls} - scroll_slots.keys()
+            metadata += len(new_cached) * 12 + len(new_scrolls) * 16
+            if new_scrolls and not scroll_slots:
+                metadata += 256
+            metadata += sum(len(texture_banks[image, w, h]) * 2 for image, w, h in
+                            ({(image, w, h) for image, w, h, _ in new_cached} -
+                             {(image, w, h) for image, w, h, _ in old_cached}) if (image, w, h) in texture_banks)
+            if len(blob) - baseline_bytes + added_metadata + metadata > args.budget_kib * 1024:
+                del blob[before[0]:]
+                baked_offsets = {data: offset for data, offset in baked_offsets.items() if offset < before[0]}
+                del spans[before[1]:]
+                del materials[before[2]:]
+                textures = old_textures
+                cached_materials = old_cached
+                models.pop()
+                corneria_rows.pop()
+                row['texture_model_failure'] = {'reason': 'package budget'}
+                continue
+            added_metadata += metadata
+            row.update(ordered=True, texture_model=mode)
+            images = {m[1] for m, _ in decoded[0] if m}
+            for image in sorted(images & scrolls.keys()):
+                scroll_slots.setdefault(image, scrolls[image])
+            for key, material in textures.items():
+                if scroll_slots.get(key[0]) == key[1:3] and key[3] == ('G_TX_NOMIRROR | G_TX_WRAP',) * 2:
+                    scroll_materials[material] = list(scroll_slots).index(key[0])
+            bindings = {}
+            for material, _ in decoded[0]:
+                if material is None:
+                    continue
+                _, image, w, h, wrap, _ = material
+                binding = ('scroll' if image in scroll_slots else 'rom-bank' if (image, w, h) in texture_banks else
+                           'cache' if (image, w, h, wrap) in cached_materials else 'baked')
+                bindings[f'{image} {w}x{h}'] = binding
+            row['texture_model_bindings'] = bindings
+    if args.inventory:
+        args.inventory.parent.mkdir(parents=True, exist_ok=True)
+        args.inventory.write_text(json.dumps(dict(
+            version=1, scope='extracted US asset translation units',
+            budget_kib=args.budget_kib, extra_bytes=len(blob) - baseline_bytes + added_metadata,
+            reviewed_baseline_bytes=baseline_bytes, reviewed_deduplicated_bytes=baseline_bytes - compact_base_bytes,
+            baked_bytes=len(blob), estimated_additional_metadata_bytes=added_metadata,
+            assets=list(catalogue.values())), indent=2) + '\n')
+        print('Inventory', dict(Counter('convertible' if r['variants'] else 'rejected' for r in catalogue.values())),
+              f'with {sum(r.get("resident") == "automatic" for r in catalogue.values())} automatic residents')
+if args.inventory_only:
+    raise SystemExit(0)
+
 header.append('static const unsigned sShieldMaterials[] = {'+', '.join(map(str,shield))+'};')
-header.extend([f'extern Gfx {name}[];' for name,_,_ in models])
-header.append('enum { '+', '.join('MODEL_'+n for n,_,_ in models)+', MODEL_COUNT };')
+header.extend([f'extern Gfx {name}[];' for name in dict.fromkeys(row[1] for row in models)])
+header.append('enum { '+', '.join('MODEL_'+n for n,_,_,_ in models)+', MODEL_COUNT };')
 header.append('static const WorldTexture sTextures[] = {\n'+rows(materials)+'\n};')
 header.append('static const WorldSpan sSpans[] = {\n'+rows(spans)+'\n};')
-header.append('static const WorldModel sModels[] = {\n'+rows(models)+'\n};')
+header.append('static const WorldModel sModels[] = {\n'+rows(row[1:] for row in models)+'\n};')
 header.append('static const u8 sArcMap[] = {'+', '.join(map(str,arcmap))+'};')
 header.append('static const unsigned sGroundMaterials[] = {'+', '.join(map(str,ground))+'};')
+OUT.mkdir(parents=True, exist_ok=True)
+if args.corneria:
+    (OUT/'texture-scroll.inc.c').write_text(
+        '\n'.join(f'extern u16 {name}[];' for name in scroll_slots) + '\n' +
+        'static const WorldScrollTexture sWorldScrollTextures[] = {\n' +
+        ''.join(f'    {{ {name}, {w}, {h} }},\n' for name, (w, h) in scroll_slots.items()) +
+        '    { NULL, 0, 0 }\n};\n')
+    used_banks = sorted({(image, w, h) for image, w, h, _ in cached_materials} & texture_banks.keys())
+    for image, w, h in used_banks:
+        label = f'sWorldBank_{image}_{w}_{h}'
+        header.append(f'extern u16 {image}[];')
+        header.append(f'static const u16 {label}[] = {{ ' +
+                      ', '.join(f'0x{v:04x}' for v in texture_banks[image, w, h]) + ' };')
+    header.append('static const WorldTextureBank sWorldBanks[] = {')
+    header.extend(f'    {{ {image}, {w}, {h}, sWorldBank_{image}_{w}_{h} }},' for image, w, h in used_banks)
+    header.append('    { NULL, 0, 0, NULL }\n};')
+    header.extend(f'extern u16 {name}[];' for name in sorted({key[0] for key in cached_materials}))
+    header.append('static const WorldCacheTexture sWorldCacheTextures[] = {')
+    for image, w, h, (wrap_s, wrap_t) in cached_materials:
+        wrap = []
+        for mode in (wrap_s, wrap_t):
+            wrap.extend([str(int(mode.startswith('G_TX_MIRROR'))), str(int('CLAMP' in mode))])
+        header.append(f'    {{ {image}, {w}, {h}, {", ".join(wrap)} }},')
+    header.append('    { NULL, 0, 0, 0, 0, 0, 0 }\n};')
+    header.append('static const u8 sWorldScrollMaterials[ARRAY_COUNT(sTextures)] = { ' +
+                  ', '.join(f'[{material}] = {slot + 1}' for material, slot in sorted(scroll_materials.items())) + ' };')
 if corneria_models:
+    header.append('static const u16 sWorldAlternates[MODEL_COUNT] = { ' +
+                  ', '.join(f'[MODEL_{base}] = MODEL_{alt} + 1' for base, alt in alternates.items()) + ' };')
+    header.extend(f'extern u16 {name}[];' for name in sorted(corneria_palettes))
     header.extend(f'extern Vtx {name}[];' for name in sorted(corneria_vertices))
     header.append('static const WorldMeshInfo sWorldMeshInfo[MODEL_COUNT] = {\n' +
                   '\n'.join(corneria_rows) + '\n};')
+OUT.mkdir(parents=True, exist_ok=True)
 (OUT/'geometry.inc.c').write_text('\n'.join(header)+'\n')
 (OUT/'geometry.bin').write_bytes(blob)
 print(f'{len(models)} models, {len(spans)} spans, {len(materials)} textures, {len(blob)} bytes, '

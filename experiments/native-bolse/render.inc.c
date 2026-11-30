@@ -11,11 +11,26 @@ typedef struct { const Gfx* source; u16 first,count; } WorldModel;
 typedef struct { float u,v; u8 normal[4]; float x,y,z; } WorldVertex;
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
 typedef struct {
+    const u16* image;
+    u16 width, height;
+    const u16* pixels;
+} WorldTextureBank;
+typedef struct {
+    const u16* pixels;
+    u16 width, height;
+    u8 mirrorS, clampS, mirrorT, clampT;
+} WorldCacheTexture;
+enum { WORLD_SHARED_NONE, WORLD_SHARED_PALETTE, WORLD_SHARED_GLOW, WORLD_SHARED_ARC,
+       WORLD_SHARED_LASER, WORLD_SHARED_SHADOW };
+typedef struct {
     u32 outputs;
     u16 image, tile, size;
     float center[3], extent[3];
     const Vtx* slots[32];
-    u8 expanded, coverage;
+    u8 expanded, coverage, automatic, shared;
+    const u16* palette;
+    u16 sharedMaterial;
+    u8 inherited, cached;
 } WorldMeshInfo;
 #endif
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
@@ -28,16 +43,26 @@ typedef struct {
 extern const u8 worldData[];
 __asm__(".pushsection .rodata\n.balign 64\nworldData:\n.incbin \"" WORLD_DATA_PATH "\"\n.popsection");
 
+#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+static const void* World_TextureBank(const void* image, unsigned width, unsigned height) {
+    for (const WorldTextureBank* bank = sWorldBanks; bank->image; bank++) {
+        if (bank->image == image && bank->width == width && bank->height == height) return bank->pixels;
+    }
+    return image;
+}
+#endif
+
 int World_Model(const Gfx* child) {
-    static short table[MODEL_COUNT < 128 ? 256 : 512];
+    static short table[MODEL_COUNT < 128 ? 256 : MODEL_COUNT < 256 ? 512 :
+                       MODEL_COUNT < 512 ? 1024 : MODEL_COUNT < 1024 ? 2048 : 4096];
     const unsigned mask = ARRAY_COUNT(table) - 1;
     _Static_assert(MODEL_COUNT * 2 < ARRAY_COUNT(table), "world model table capacity");
     static int ready;
     if (!ready) {
         for (unsigned i=0; i<MODEL_COUNT; i++) {
             unsigned k=((uintptr_t)sModels[i].source >> 3) & mask;
-            while (table[k]) k=(k+1)&mask;
-            table[k]=i+1;
+            while (table[k] && sModels[table[k]-1].source != sModels[i].source) k=(k+1)&mask;
+            if (!table[k]) table[k]=i+1;
         }
         ready=1;
     }
@@ -113,6 +138,26 @@ static void World_DrawSpan(const WorldSpan* span, const WorldVertex* vertices) {
         GU_INDEX_16BIT | GU_TRANSFORM_3D, span->count, worldData + span->indices, vertices);
     gWorldStats.draws++;
     gWorldStats.indices += span->count;
+}
+
+static void World_GenerateUv(WorldVertex* dst, const WorldVertex* src, unsigned count,
+                             const n64psp_mat4f* modelview, u32 geometry) {
+    n64psp_packed_vertex input[32] __attribute__((aligned(16)));
+    n64psp_texcoord_s10_5 uv[32] __attribute__((aligned(16)));
+    for (unsigned first = 0; first < count; first += 32) {
+        unsigned size = count - first < 32 ? count - first : 32;
+        __builtin_memset(input, 0, sizeof(input));
+        for (unsigned i = 0; i < size; i++) {
+            for (unsigned axis = 0; axis < 3; axis++) input[i].attribute[axis] = (s8)src[first + i].normal[axis];
+        }
+        n64psp_texgen_snorm8_batch(uv, modelview, input,
+            (geometry & G_TEXTURE_GEN_LINEAR) ? N64PSP_TEXGEN_LINEAR : N64PSP_TEXGEN_SPHERICAL, size);
+        for (unsigned i = 0; i < size; i++) {
+            dst[first + i] = src[first + i];
+            dst[first + i].u = (float)uv[i].s / 32.0f;
+            dst[first + i].v = (float)uv[i].t / 32.0f;
+        }
+    }
 }
 
 static int World_ResolveModelview(const Mtx* matrix, Matrix* output) {
@@ -214,23 +259,8 @@ static __attribute__((noinline)) void World_Render(PspGfxDlContext* ctx, u32 poo
             World_BindSpan(&binding, m, inst->textureScale);
             const WorldVertex* verts=(const WorldVertex*)(worldData+span->vertices);
             if ((inst->geometry & (G_LIGHTING | G_TEXTURE_GEN)) == (G_LIGHTING | G_TEXTURE_GEN)) {
-                n64psp_packed_vertex* input = sceGuGetMemory(sizeof(*input) * span->vertexCount);
-                n64psp_texcoord_s10_5* uv = sceGuGetMemory(sizeof(*uv) * span->vertexCount);
                 WorldVertex* generated = sceGuGetMemory(sizeof(*generated) * span->vertexCount);
-                __builtin_memset(input, 0, sizeof(*input) * span->vertexCount);
-                for (int n=0; n<span->vertexCount; n++) {
-                    input[n].attribute[0] = (s8)verts[n].normal[0];
-                    input[n].attribute[1] = (s8)verts[n].normal[1];
-                    input[n].attribute[2] = (s8)verts[n].normal[2];
-                }
-                n64psp_texgen_snorm8_batch(uv, (const n64psp_mat4f*)&modelview, input,
-                    (inst->geometry & G_TEXTURE_GEN_LINEAR) ? N64PSP_TEXGEN_LINEAR : N64PSP_TEXGEN_SPHERICAL,
-                    span->vertexCount);
-                for (int n=0; n<span->vertexCount; n++) {
-                    generated[n] = verts[n];
-                    generated[n].u = (float)uv[n].s / 32.0f;
-                    generated[n].v = (float)uv[n].t / 32.0f;
-                }
+                World_GenerateUv(generated, verts, span->vertexCount, (const n64psp_mat4f*)&modelview, inst->geometry);
                 verts = generated;
             }
             if (inst->model==MODEL_aBoBaseElectricArcDL) {

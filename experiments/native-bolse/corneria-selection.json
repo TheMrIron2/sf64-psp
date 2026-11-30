@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "selection": [
+    {
+      "asset": "aCoEffect375DL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_FBE0",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_12A40",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_12BA0",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aRadarDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_170E0",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_176C0",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_1F980",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoRadarDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_21390",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_228D0",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_22B00",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_22D40",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_22F80",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoUnusedDL1",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_2EE50",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_2F010",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_2F300",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_2F4C0",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_319C0",
+      "variant": "opaque"
+    },
+    {
+      "asset": "CoMoleMissileDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoGrangaPlasmaShotDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_33540",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_33DB0",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoShadow1DL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoUnusedBuildingDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoUnused1DL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoCarrierUpperBottomShadowDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoCarrierBodyShadowDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoCarrierLeftShadowDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aVenomTankDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aEffectExplosionMarkDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_enmy_planet_seg4_gfx_8300",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aPlCloudsDL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "aCoShadow1DL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "aMissileSeekDL",
+      "variant": "opaque"
+    },
+    {
+      "asset": "ast_enmy_planet_seg4_gfx_8830",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoCarrierBodyShadowDL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "ast_enmy_planet_seg4_gfx_8970",
+      "variant": "opaque"
+    },
+    {
+      "asset": "aCoCarrierUpperBottomShadowDL",
+      "variant": "coverage"
+    },
+    {
+      "asset": "ast_corneria_seg6_gfx_33DB0",
+      "variant": "coverage"
+    }
+  ]
+}

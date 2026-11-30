@@ -1,0 +1,6 @@
+aEffectBossExplosionDL coverage
+ast_corneria_seg6_gfx_7610 opaque
+aCoWaterfallDL opaque
+aAwCockpitGlassCsDL opaque
+ast_corneria_seg6_gfx_31ED0 opaque
+ast_corneria_seg6_gfx_23420 opaque

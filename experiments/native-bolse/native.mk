@@ -8,7 +8,7 @@ $(BUILD_DIR)/$(1).o: $(GEN)/$(notdir $(1)).c $(EXP)/world.h $(2) Makefile $(COMP
 	@mkdir -p $$(@D)
 	$$(CC) $$(CFLAGS) $$(source_warning_flags) -I$(dir $(1)) -c -o $$@ $$<
 endef
-$(eval $(call hook,src/engine/fox_display,$(EXP)/world.inc.c $(if $(MANUAL),$(EXP)/schedule-pack.inc.c)))
+$(eval $(call hook,src/engine/fox_display,$(EXP)/world.inc.c $(if $(MANUAL),$(EXP)/schedule-pack.inc.c $(GEN)/texture-scroll.inc.c)))
 $(eval $(call hook,src/overlays/ovl_menu/fox_map,$(if $(or $(if $(MANUAL),,1),$(CAPTURE)),$(GEN)/levelselect.c $(EXP)/seed.inc.c)))
 $(eval $(call hook,src/psp/renderer_bridge,$(if $(MANUAL),$(EXP)/manual.inc.c,$(EXP)/bench.inc.c)))
 $(eval $(call hook,src/psp/gfx/gfx_psp_dl,$(EXP)/render.inc.c))
@@ -34,8 +34,10 @@ $(eval $(call hook,src/overlays/ovl_i4/fox_bo,))
 
 ifdef MANUAL
 $(eval $(call hook,src/engine/fox_bg,))
+$(eval $(call hook,src/engine/fox_std_lib,))
 $(eval $(call hook,src/engine/fox_game,))
 $(eval $(call hook,src/engine/fox_edisplay,))
+$(eval $(call hook,src/psp/main,))
 $(BUILD_DIR)/src/engine/fox_display.o: CFLAGS += -DNATIVE_BOLSE_MANUAL
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_retained_sources.o \
 $(BUILD_DIR)/src/psp/settings.o $(BUILD_DIR)/src/psp/menu.o: CFLAGS += -DPSP_NATIVE_WORLD_EXPERIMENT
@@ -48,4 +50,10 @@ endif
 ifdef CAPTURE
 $(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/corneria-capture.inc.c
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/compat-profile.inc.c
+endif
+
+ifdef CENSUS
+$(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/mission-census.inc.c $(EXP)/mission-census.h
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/census-hooks.inc.c $(EXP)/mission-census.h
+$(BUILD_DIR)/src/engine/fox_display.o: $(EXP)/mission-census.h
 endif
