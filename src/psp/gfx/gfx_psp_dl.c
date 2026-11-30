@@ -5642,6 +5642,19 @@ static int psp_gfx_dl_combine_cycle1_matches(u32 mux0, u32 mux1, u32 a, u32 b, u
            (caa == (aa & 0x7)) && (cab == (ab & 0x7)) && (cac == (ac & 0x7)) && (cad == (ad & 0x7));
 }
 
+static void psp_gfx_dl_apply_combine_effects(PspGfxDlContext* ctx, PspGfxDlCombineMode oldCombineMode,
+                                             int oldCombineUsesTextureAlpha) {
+    if ((oldCombineMode != ctx->combineMode) && psp_gfx_dl_baked_env_blend_texture_enabled(ctx)) {
+        ctx->texture = PspGfxTextureHandle_Null();
+        ctx->textureUploadAttempted = 0;
+    }
+    psp_gfx_dl_mark_effective_material_dirty(ctx);
+    if ((oldCombineMode != ctx->combineMode) ||
+        (oldCombineUsesTextureAlpha != ctx->combineUsesTextureAlpha)) {
+        psp_gfx_dl_mark_material_classification_dirty(ctx);
+    }
+}
+
 static void psp_gfx_dl_handle_set_combine(PspGfxDlContext* ctx, const Gfx* gfx) {
     u32 mux0 = gfx->words.w0 & 0x00FFFFFF;
     u32 mux1 = gfx->words.w1;
@@ -5721,15 +5734,7 @@ static void psp_gfx_dl_handle_set_combine(PspGfxDlContext* ctx, const Gfx* gfx) 
         ctx->combineMode = PSP_GFX_DL_COMBINE_UNKNOWN;
         ctx->combineUsesTextureAlpha = 1;
     }
-    if ((oldCombineMode != ctx->combineMode) && psp_gfx_dl_baked_env_blend_texture_enabled(ctx)) {
-        ctx->texture = PspGfxTextureHandle_Null();
-        ctx->textureUploadAttempted = 0;
-    }
-    psp_gfx_dl_mark_effective_material_dirty(ctx);
-    if ((oldCombineMode != ctx->combineMode) ||
-        (oldCombineUsesTextureAlpha != ctx->combineUsesTextureAlpha)) {
-        psp_gfx_dl_mark_material_classification_dirty(ctx);
-    }
+    psp_gfx_dl_apply_combine_effects(ctx, oldCombineMode, oldCombineUsesTextureAlpha);
 }
 
 #if PSP_RENDERER_DIAGNOSTICS && PSP_ORIGINAL_FOG

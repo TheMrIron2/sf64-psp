@@ -58,6 +58,7 @@ auto_groups = set(args.auto_group)
 policy_variants = {}
 deferred_assets = {}
 ordered_reuse = set()
+particle_models = set()
 if args.residency:
     from residency import POLICY
     for mission in POLICY['missions'].values():
@@ -65,6 +66,8 @@ if args.residency:
         policy_variants.update(mission.get('variants', {}))
         deferred_assets.update(mission.get('defer_assets', {}))
         ordered_reuse.update(mission.get('ordered_reuse', ()))
+        particle_models.update(mission.get('particle_models', ()))
+        clip_models.update(mission.get('clip_models', ()))
         clip_groups = set(mission.get('clip_groups', ()))
         clip_models.update(name for name in lists if sources[name].parent.name in clip_groups)
 
@@ -100,6 +103,8 @@ texture_banks = {}
 texture_bank_parts = {}
 cached_materials = {}
 clip_sections = {}
+span_texture_scales = {}
+model_local_texgen = set()
 ground_quads = []
 @cache
 def pixel_file(group, name, fmt=None):
@@ -174,6 +179,7 @@ def texture(group, name, w, h, wrap, palette, scroll=0, coverage=False, soft_ia8
         psm = 'GU_PSM_5551'
     elif soft_ia8 and fmt == 'ia8':
         pix = [rgba8888(*([transfer((v >> 4) * 17, 255)] * 3),
+                        (v & 15) * 17 if soft_ia8 == 'raw' else
                         max(0, ((v & 15) * 17 - 32) * 255 + 111) // 223) for v in pix]
         psm = 'GU_PSM_8888'
     elif fmt == 'ia8':
@@ -227,10 +233,17 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
     slots={}
     final_slots = {}
     batches=[]
+    scales = []
+    local_scale = 0
+    linear_gen = False
+    generated_slots = set()
+    final_binding = None
     formats = {('G_IM_FMT_RGBA', 'G_IM_SIZ_16b'): 'rgba16'}
     if coverage:
         formats.update({('G_IM_FMT_RGBA', 'G_IM_SIZ_32b'): 'rgba32', ('G_IM_FMT_IA', 'G_IM_SIZ_16b'): 'ia16'})
     if shared in ('GLOW', 'SHADOW'):
+        formats = {('G_IM_FMT_IA', 'G_IM_SIZ_8b'): 'ia8'}
+    if shared == 'PARTICLE':
         formats = {('G_IM_FMT_IA', 'G_IM_SIZ_8b'): 'ia8'}
     if shared == 'PALETTE':
         formats = {('G_IM_FMT_CI', 'G_IM_SIZ_4b'): 'ci4', ('G_IM_FMT_CI', 'G_IM_SIZ_8b'): 'ci8'}
@@ -248,11 +261,13 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
         palette_command = shared == 'PALETTE' and cmd in {
             'DPLoadTextureBlock_4b', 'DPSetTextureLUT', 'DPLoadTLUT_pal16', 'DPLoadTLUT_pal256'
         }
+        local_state = shared == 'PALETTE' and cmd in {'SPTexture', 'SPSetGeometryMode', 'SPClearGeometryMode'}
+        lut_reset = cmd == 'DPSetTextureLUT' and fields == ['G_TT_NONE']
         texture_only = geometry_only and cmd in {
             'DPLoadTextureBlock_4b', 'DPSetTextureLUT', 'DPLoadTLUT_pal16', 'DPLoadTLUT_pal256',
             'DPLoadTile', 'SPTexture'
         }
-        if strict and not (palette_command or texture_only) and cmd not in {'DPLoadTextureBlock','DPSetTextureImage','DPSetTile','DPSetTileSize','DPTileSync',
+        if strict and not (palette_command or texture_only or local_state or lut_reset) and cmd not in {'DPLoadTextureBlock','DPSetTextureImage','DPSetTile','DPSetTileSize','DPTileSync',
                                   'DPLoadSync','DPPipeSync','DPLoadBlock','SPVertex','SP1Triangle','SP2Triangles',
                                   'SPEndDisplayList'}:
             reason = ('material-semantics' if cmd.startswith(('DPSet', 'DPLoadTLUT', 'SPTexture', 'SPSetGeometry',
@@ -264,7 +279,18 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
             if inherited and cmd not in ('DPTileSync', 'DPLoadSync', 'DPPipeSync'):
                 raise AssetRejected('texture-dependency', 'inherited mesh must leave incoming texture state intact')
             continue
-        if cmd in ('DPLoadTextureBlock', 'DPLoadTextureBlock_4b'):
+        if local_state:
+            if cmd == 'SPTexture' and fields[2:] == ['0', 'G_TX_RENDERTILE', 'G_ON']:
+                s, t = (int(value, 0) for value in fields[:2])
+                if 0 < s <= 0xffff and 0 < t <= 0xffff:
+                    local_scale = 0 if s == t == 0xffff else (s << 16) | t
+                else:
+                    raise AssetRejected('material-semantics', 'unsupported local texture scale')
+            elif cmd != 'SPTexture' and fields == ['G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR']:
+                linear_gen = cmd == 'SPSetGeometryMode'
+            else:
+                raise AssetRejected('material-semantics', 'unsupported local ' + cmd)
+        elif cmd in ('DPLoadTextureBlock', 'DPLoadTextureBlock_4b'):
             image=fields[0]
             image_loaded = True
             dim = 2 if cmd.endswith('_4b') else 3
@@ -351,10 +377,17 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
                 if len(v)!=10: raise ValueError((sym,idx,v))
                 slots[int(slot)+i]=(v,idx)
                 final_slots[int(slot)+i] = (sym, idx)
+                if linear_gen:
+                    generated_slots.add(int(slot)+i)
+                else:
+                    generated_slots.discard(int(slot)+i)
         elif cmd in ('SP1Triangle','SP2Triangles'):
             indices = [int(v) for i, v in enumerate(fields) if i % 4 != 3]
             if any(v not in slots for v in indices):
                 raise AssetRejected('inherited-vertex', 'triangle references a slot not loaded by the list')
+            if shared == 'PALETTE' and (bool(local_scale) != linear_gen or
+                                       any((v in generated_slots) != linear_gen for v in indices)):
+                raise AssetRejected('material-semantics', 'local texture state crosses a vertex load')
             if strict and not (geometry_only or inherited):
                 if min(image_index, tile_index, size_index) < 0:
                     raise AssetRejected('texture-dependency', 'triangle inherits image, render tile or dimensions')
@@ -393,9 +426,11 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
                     if coverage and coverage_pixels(read_pixels(pixel_file(group, image)), w, h, 'rgba16')[1] != 'GU_PSM_5551':
                         raise AssetRejected('material-semantics', 'scrolling filtered coverage needs a wrap-aware kernel')
             material = (group, image, w, h, wrap, palette) if image else None
-            if not batches or batches[-1][0] != material:
+            if not batches or batches[-1][0] != material or scales[-1] != local_scale:
                 batches.append((material, []))
+                scales.append(local_scale)
             batches[-1][1].extend(slots[v] for v in indices)
+            final_binding = image_index, tile_index, size_index, palette
         elif cmd not in {'DPSetTile','DPTileSync','DPLoadSync','DPPipeSync','SPTexture','DPSetTextureLUT',
                          'SPEndDisplayList','SPClearGeometryMode','SPSetGeometryMode'}:
             raise AssetRejected('unsupported-command', cmd)
@@ -406,19 +441,22 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
         raise AssetRejected('unsupported-command', 'missing end-of-list')
     if strict and not batches:
         raise AssetRejected('no-geometry', 'no self-contained triangles')
-    if shared and len(batches) != 1:
+    if shared and shared != 'PALETTE' and len(batches) != 1:
         raise AssetRejected('material-semantics', 'shared material needs one local texture')
-    if shared == 'PALETTE' and (lut_enabled or not palette):
-        raise AssetRejected('material-semantics', 'palette list must use one material and restore TLUT mode')
+    if shared == 'PALETTE' and (lut_enabled or not palette or local_scale or linear_gen or generated_slots or
+                               final_binding != (image_index, tile_index, size_index, palette)):
+        raise AssetRejected('material-semantics', 'palette list must restore incoming texture modes and vertex slots')
+    if shared == 'PARTICLE' and len(batches[0][1]) != 3:
+        raise AssetRejected('material-semantics', 'particle batch requires a single triangle')
     if shared == 'ARC' and any(v >> 1 for v in read_pixels(pixel_file(group, image)) if not v & 1):
         raise AssetRejected('material-semantics', 'transparent arc texels must have zero RGB')
-    if automatic and not geometry_only and not coverage and shared not in ('GLOW', 'SHADOW', 'ARC', 'LASER') and any(not any(v[6:9]) for _, stream in batches for v, _ in stream):
+    if automatic and not geometry_only and not coverage and shared not in ('GLOW', 'SHADOW', 'ARC', 'LASER', 'PARTICLE') and any(not any(v[6:9]) for _, stream in batches for v, _ in stream):
         raise AssetRejected('material-semantics', 'zero normal needs a vertex colour or lighting path')
-    return batches, final_slots, (image_index, tile_index, size_index), dependencies
+    return batches, final_slots, (image_index, tile_index, size_index), dependencies, scales
 
 
 def planar_ground_quads(decoded):
-    batches, _, _, _ = decoded
+    batches, _, _, _, _ = decoded
     if len(batches) != 1:
         raise AssetRejected('terrain', 'plane needs one material')
     vertices = [v for v, _ in batches[0][1]]
@@ -455,13 +493,15 @@ def planar_ground_quads(decoded):
                 quads.append((uv(x, z, 4) / 32, uv(x, z, 5) / 32, normal, x, front[1], z))
     return quads
 
-def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alternate=False, inherited=False, cached_sources=None):
+def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alternate=False, inherited=False, cached_sources=None,
+               shared=None):
     model_id = name + '__' + ('coverage' if coverage else 'opaque') if alternate else name
-    batches, final_slots, (image_index, tile_index, size_index), _ = decoded
+    batches, _, _, _, scales = decoded
     if name=='aBoGroundTileDL':
         # Partition the four thousand unit tile before GE clipping
         batches.clear()
         batches.append((None, []))
+        scales = [0]
         n=8
         def tile(i,j):
             return ((400-800*i/n,0,-400+800*j/n,0,3058*(1-i/n),-2034+3057*j/n,0,127,0,255),0)
@@ -471,17 +511,19 @@ def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alter
                 batches[-1][1].extend((b,c,d,b,d,a))
     if name in clip_models:
         # Keep projected vertices within the shared clipping workspace
-        partitioned = []
-        for material, stream in batches:
+        partitioned, partition_scales = [], []
+        for (material, stream), scale in zip(batches, scales):
             start, seen = 0, set()
             for index in range(0, len(stream), 3):
                 triangle = {vertex for vertex, _ in stream[index:index + 3]}
                 if len(seen | triangle) > 256:
                     partitioned.append((material, stream[start:index]))
+                    partition_scales.append(scale)
                     start, seen = index, set()
                 seen.update(triangle)
             partitioned.append((material, stream[start:]))
-        batches = partitioned
+            partition_scales.append(scale)
+        batches, scales = partitioned, partition_scales
     first=len(spans)
     material_ids = []
     for material, _ in batches:
@@ -490,12 +532,12 @@ def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alter
             continue
         group, image, w, h, wrap, palette = material
         key = (image, w, h, wrap, palette, 0, coverage, False)
-        if cached_sources is not None and image not in cached_sources and key not in textures:
+        if cached_sources is not None and image not in cached_sources and key not in textures and not palette:
             cached = (image, w, h, wrap)
             material_ids.append(-2 - cached_materials.setdefault(cached, len(cached_materials)))
         else:
-            material_ids.append(texture(*material, coverage=coverage))
-    for mat, (_, stream) in zip(material_ids, batches):
+            material_ids.append(texture(*material, coverage=coverage, soft_ia8='raw' if shared == 'PARTICLE' else False))
+    for mat, (_, stream), scale in zip(material_ids, batches, scales):
         def vertex(v):
             x,y,z,_,u,t,nx,ny,nz,_=v
             return struct.pack('<ffBBBx3f',u/32,t/32,nx&255,ny&255,nz&255,x,y,z)
@@ -518,14 +560,17 @@ def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alter
                 extent = [(hi - lo) * 0.5 + 0.01 for lo, hi in zip(*bounds)]
                 sections.append((len(group), center, extent))
             clip_sections[len(spans)] = sections
+        if scale:
+            span_texture_scales[len(spans)] = scale
+            model_local_texgen.add(model_id)
         spans.append((vo,io,mat,len(indices),len(verts)))
     models.append((model_id, name, first, len(spans)-first))
     if strict:
-        emit_mesh_info(model_id, decoded, coverage, expanded, automatic, inherited=inherited,
+        emit_mesh_info(model_id, decoded, coverage, expanded, automatic, shared=shared, inherited=inherited,
                        cached=any(material < -1 for material in material_ids))
 
 def emit_mesh_info(model_id, decoded, coverage, expanded, automatic, shared=None, inherited=False, cached=False):
-    batches, final_slots, (image_index, tile_index, size_index), _ = decoded
+    batches, final_slots, (image_index, tile_index, size_index), _, _ = decoded
     vertices = [v for _, stream in batches for v, _ in stream]
     if not vertices or (not coverage and not shared and any(not any(v[6:9]) for v in vertices)) or max(final_slots) >= 32:
         raise ValueError((model_id, 'ordered vertex format'))
@@ -538,10 +583,10 @@ def emit_mesh_info(model_id, decoded, coverage, expanded, automatic, shared=None
         corneria_vertices.add(sym)
         outputs.append(f'[{slot}] = &{sym}[{index}]')
     mask = sum(1 << slot for slot in final_slots)
-    palette = batches[0][0][-1] if shared == 'PALETTE' else None
+    palette = batches[-1][0][-1] if shared == 'PALETTE' else None
     if palette:
         corneria_palettes.add(palette)
-    material = texture(*batches[0][0], soft_ia8=True) + 1 if shared in ('GLOW', 'SHADOW') else 0
+    material = texture(*batches[0][0], soft_ia8=True) + 1 if shared in ('GLOW', 'SHADOW', 'PARTICLE') else 0
     mesh_records.append((model_id, mask, image_index, tile_index, size_index, center, extent,
                          final_slots, expanded, coverage, automatic, shared, palette, material, inherited, cached))
     corneria_rows.append(f'    [MODEL_{model_id}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
@@ -571,17 +616,21 @@ if args.inventory or args.auto_group or args.selection:
             continue
         image_formats = {tuple(fields[:2] if cmd == 'DPSetTextureImage' else fields[1:3])
                          for cmd, fields in commands if cmd in ('DPSetTextureImage', 'DPLoadTextureBlock')}
-        variants = ('coverage',) if any(fmt in image_formats for fmt in (
+        profile = ('PARTICLE' if name in particle_models else 'PALETTE' if name not in shared_models and
+                   any(cmd in ('DPLoadTLUT_pal16', 'DPLoadTLUT_pal256') for cmd, _ in commands) else None)
+        if profile:
+            row['compiler_profile'] = profile.lower()
+        variants = ('opaque',) if profile else ('coverage',) if any(fmt in image_formats for fmt in (
             ('G_IM_FMT_RGBA', 'G_IM_SIZ_32b'), ('G_IM_FMT_IA', 'G_IM_SIZ_16b'))) else ('opaque', 'coverage')
         for variant in variants:
             try:
-                decoded = decode(name, True, variant == 'coverage', True, risks)
+                decoded = decode(name, True, variant == 'coverage', True, risks, shared=profile)
             except (AssetRejected, ValueError, IndexError, KeyError) as error:
                 if not isinstance(error, AssetRejected):
                     error = AssetRejected('unsupported-arguments', str(error))
                 row['failures'][variant] = error.as_dict()
             else:
-                batches, slots, _, dependencies = decoded
+                batches, slots, _, dependencies, _ = decoded
                 row['variants'][variant] = dict(triangles=sum(len(stream)//3 for _, stream in batches),
                                                 spans=len(batches), slots=len(slots), dependencies=sorted(dependencies))
         try:
@@ -613,7 +662,7 @@ if args.inventory or args.auto_group or args.selection:
     deferred = {}
 
     def request_defaults(row):
-        if row['group'] not in auto_groups or not row['variants']:
+        if (row['group'] not in auto_groups and row['name'] not in particle_models) or not row['variants']:
             return
         name = row['name']
         if name in deferred_assets:
@@ -660,16 +709,20 @@ if args.inventory or args.auto_group or args.selection:
                 deferred.setdefault(name, []).append(variant)
                 continue
             coverage = variant == 'coverage'
+            profile = row.get('compiler_profile', '').upper() or None
             alternate = row.get('resident') == 'automatic'
             before = len(blob), len(spans), len(materials)
             old_textures = textures.copy()
-            emit_model(name, decode(name, True, coverage, True, risks), True, coverage, True, automatic=True, alternate=alternate)
+            emit_model(name, decode(name, True, coverage, True, risks, shared=profile), True, coverage, True,
+                       automatic=True, alternate=alternate, shared=profile)
             metadata = 192 + (len(spans) - before[1]) * 16 + (len(materials) - before[2]) * 12
             if over_budget(len(blob) - baseline_bytes + added_metadata + metadata):
                 del blob[before[0]:]
                 baked_offsets = {data: offset for data, offset in baked_offsets.items() if offset < before[0]}
                 del spans[before[1]:]
                 clip_sections = {span: sections for span, sections in clip_sections.items() if span < before[1]}
+                span_texture_scales = {span: scale for span, scale in span_texture_scales.items() if span < before[1]}
+                model_local_texgen.discard(models[-1][0])
                 del materials[before[2]:]
                 textures = old_textures
                 models.pop()
@@ -682,6 +735,8 @@ if args.inventory or args.auto_group or args.selection:
                     row['resident_variants'].append(variant)
                 else:
                     row.update(resident='automatic', resident_variant=variant, resident_variants=[variant], ordered=True)
+                    if profile:
+                        row['shared_material'] = profile.lower()
         for name, profile in shared_models.items():
             row = catalogue[name]
             try:
@@ -854,6 +909,10 @@ if args.corneria:
     header.append('    { NULL, 0, 0, 0, 0, 0, 0 }\n};')
     header.append('static const u8 sWorldClipModels[MODEL_COUNT] = { ' +
                   ', '.join(f'[MODEL_{model}] = 1' for model, name, _, _ in models if name in clip_models) + ' };')
+    header.append(f'static const u32 sWorldSpanTextureScales[{len(spans)}] = {{ ' +
+                  ', '.join(f'[{span}] = 0x{scale:08x}U' for span, scale in span_texture_scales.items()) + ' };')
+    header.append('static const u8 sWorldLocalTexgen[MODEL_COUNT] = { ' +
+                  ', '.join(f'[MODEL_{model}] = 1' for model in sorted(model_local_texgen)) + ' };')
     header.append('static const u8 sWorldClipAdditions[MODEL_COUNT] = { ' +
                   ', '.join(f'[MODEL_{model}] = 1' for model, name, _, _ in models
                             if name in {'aCoGroundAllRangeDL', 'ast_corneria_seg6_gfx_168D0',

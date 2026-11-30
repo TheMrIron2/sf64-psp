@@ -109,6 +109,8 @@ void World_BuildOrdered(Gfx* start, Gfx* end) {
 #ifdef NATIVE_METEO_BENCH
     if (gCurrentLevel == LEVEL_METEO && gGameFrameCount >= 2288 && gGameFrameCount <= 2594)
         schedule->signature = World_Signature();
+    if (gCurrentLevel == LEVEL_AQUAS && gAquasMode && gGameFrameCount >= AQ_FIRST && gGameFrameCount <= AQ_LAST)
+        schedule->signature = World_Signature();
 #endif
     schedule->count = schedule->runCount = 0;
     schedule->packUs = 0;

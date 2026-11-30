@@ -109,7 +109,8 @@ def emit_packages(output, header, inventory, sources, models, spans, materials,
                   blob, data_sizes, mesh_records, clip_sections, ground_quads, used_banks,
                   texture_banks, texture_bank_parts, ground, shield):
     packages = Packages()
-    owners = {model: packages.owner(sources[name].parent.name) for model, name, _, _ in models}
+    owners = {model: 0 if name in POLICY.get('shared_models', ()) else packages.owner(sources[name].parent.name)
+              for model, name, _, _ in models}
     span_owners = {i: owners[model] for model, _, first, count in models for i in range(first, first + count)}
     material_owners = defaultdict(set)
     for i, (_, _, material, _, _) in enumerate(spans):
@@ -147,7 +148,7 @@ def emit_packages(output, header, inventory, sources, models, spans, materials,
                     for users in (material_owners[i],)]
     slot_ids, palette_ids, mesh_refs, writes = {}, {}, {}, {}
     exclusions = {}
-    profiles = (None, 'PALETTE', 'GLOW', 'ARC', 'LASER', 'SHADOW')
+    profiles = (None, 'PALETTE', 'GLOW', 'ARC', 'LASER', 'SHADOW', 'PARTICLE')
     for (model, mask, image, tile, size, center, extent, slots, expanded, coverage, automatic,
          profile, palette, material, inherited, cached) in mesh_records:
         slot_refs = [0] * 32

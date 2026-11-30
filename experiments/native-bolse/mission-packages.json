@@ -5,6 +5,14 @@
     "ast_enmy_space",
     "ast_great_fox"
   ],
+  "shared_models": [
+    "aPlFireSmokeFrame1DL", "aPlFireSmokeFrame2DL", "aPlFireSmokeFrame3DL",
+    "aPlFireSmokeFrame4DL", "aPlFireSmokeFrame5DL", "aPlFireSmokeFrame6DL",
+    "aPlFireSmokeFrame7DL", "aPlFireSmokeFrame8DL", "aPlFireSmokeFrame9DL",
+    "aPlFireSmokeFrame10DL", "aPlFireSmokeFrame11DL", "aPlFireSmokeFrame12DL",
+    "aPlFireSmokeFrame13DL", "aPlFireSmokeFrame14DL", "aPlFireSmokeFrame15DL",
+    "aPlFireSmokeFrame16DL", "aPlFireSmokeFrame17DL", "aPlFireSmokeFrame18DL"
+  ],
   "missions": {
     "corneria": {
       "level": "LEVEL_CORNERIA",
@@ -61,7 +69,9 @@
       "renderer": "ordered",
       "groups": ["ast_aquas", "ast_blue_marine"],
       "auto_groups": ["ast_aquas", "ast_blue_marine"],
-      "clip_groups": ["ast_aquas", "ast_blue_marine"]
+      "clip_groups": ["ast_aquas", "ast_blue_marine"],
+      "clip_models": ["aGreatFoxIntactDL"],
+      "particle_models": ["aBlueMarineBubbleDL", "aSmoke1DL"]
     }
   }
 }

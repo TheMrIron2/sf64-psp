@@ -13,6 +13,7 @@ profile_define += census_define
 out = Path('build/experiments/native-bolse/manual-gen' if manual else 'build/experiments/native-bolse/gen')
 out.mkdir(parents=True, exist_ok=True)
 exp = 'experiments/native-bolse'
+aquas_header = f'#include "{exp}/aquas-capture.h"\n'
 def edit(source, changes):
     data = Path(source).read_text()
     for old, new in changes:
@@ -37,7 +38,7 @@ elif manual:
     edit('src/overlays/ovl_menu/fox_map.c', [])
 if manual:
     edit('src/engine/fox_game.c', [
-        ('#include "global.h"', '#define MODS_BOOT_STATE 4\n#include "global.h"'),
+        ('#include "global.h"', '#define MODS_BOOT_STATE 4\n#include "global.h"\n' + aquas_header),
         ('    Game_SetGameState();\n\n    if (gGameStandby)',
          '    extern int Bench_BootLevel(void);\n'
          '    extern void Bench_Arm(void);\n'
@@ -45,11 +46,12 @@ if manual:
          '    if (fixtureLevel >= 0) {\n'
          '        gNextGameState = GSTATE_PLAY;\n'
          '        gNextLevel = fixtureLevel;\n'
-         '        if (fixtureLevel == LEVEL_METEO) Rand_SetSeed(1234, 5678, 9012);\n'
+         '        if (fixtureLevel == LEVEL_METEO || fixtureLevel == LEVEL_AQUAS) Rand_SetSeed(1234, 5678, 9012);\n'
          '        Bench_Arm();\n'
          '    }\n'
          '    Game_SetGameState();\n'
-         '    if (gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_METEO && gPlayState == PLAY_UPDATE && gPlayer &&\n'
+         '    if (gGameState == GSTATE_PLAY && (gCurrentLevel == LEVEL_METEO || (gAquasMode && gCurrentLevel == LEVEL_AQUAS)) &&\n'
+         '        gPlayState == PLAY_UPDATE && gPlayer &&\n'
          '        gPlayer[0].state == PLAYERSTATE_ACTIVE) gPlayer[0].shields = 255;\n'
          '    extern int Bench_Arena(void);\n'
          '    if (Bench_Arena() && gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_CORNERIA &&\n'
@@ -59,7 +61,14 @@ if manual:
          '        gPlayer[0].csState = 0;\n'
          '        gPlayer[0].state = PLAYERSTATE_START_360;\n'
          '    }\n\n'
-         '    if (gGameStandby)')
+         '    if (gGameStandby)'),
+        ('    s32 fullViewSlot = -1;', '    s32 fullViewSlot = -1;\n    u32 aqDrawStart = 0;'),
+        ('        PSP_TRACE("game update: draw");',
+         '        if (gAquasMode && gGameFrameCount >= AQ_FIRST - 2 && gGameFrameCount < AQ_LAST + 2)\n'
+         '            aqDrawStart = sceKernelGetSystemTimeLow();\n        PSP_TRACE("game update: draw");'),
+        ('        PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_DRAW_GENERATION);',
+         '        if (aqDrawStart) gAquasGameDraw = sceKernelGetSystemTimeLow() - aqDrawStart;\n'
+         '        PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_DRAW_GENERATION);'),
     ] if capture else [])
 
 if manual:
@@ -69,7 +78,64 @@ if manual:
          '    gGfxPool->masterDL[0].words.w1 = gGameState == GSTATE_PLAY ? (u32)gCurrentLevel : WORLD_REGION_END;'),
         ('    gMasterDisp = gGfxPool->masterDL;', '    gMasterDisp = gGfxPool->masterDL;\n'
          '    gMasterDisp->words.w0 = WORLD_MISSION_COMMAND;\n'
-         '    (gMasterDisp++)->words.w1 = WORLD_REGION_END;')])
+         '    (gMasterDisp++)->words.w1 = WORLD_REGION_END;'),
+        *([
+        ('#include "global.h"', '#include "global.h"\n' + aquas_header),
+        ('    MQ_WAIT_FOR_MESG(&gControllerMesgQueue, NULL);\n    PspInput_FilterGameInput(sNextController);',
+         '    u32 controllerStart = gAquasMode && gAquasWake.id ? sceKernelGetSystemTimeLow() : 0;\n'
+         '    MQ_WAIT_FOR_MESG(&gControllerMesgQueue, NULL);\n'
+         '    if (controllerStart) gAquasWake.controller += sceKernelGetSystemTimeLow() - controllerStart;\n'
+         '    PspInput_FilterGameInput(sNextController);'),
+        ('    Game_Update();\n    if (measure)', '    u32 gameStart = gAquasMode && gAquasWake.id ? sceKernelGetSystemTimeLow() : 0;\n'
+         '    gAquasGameDraw = 0;\n    Game_Update();\n'
+         '    if (gameStart) {\n'
+         '        gAquasWake.game += sceKernelGetSystemTimeLow() - gameStart;\n'
+         '        gAquasWake.draw += gAquasGameDraw;\n    }\n    if (measure)'),
+        ('    MQ_WAIT_FOR_MESG(&gGfxTaskMesgQueue, NULL);\n    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_GFX_TASK_BACKPRESSURE);',
+         '    u32 waitStart = gAquasMode && gAquasWake.id ? sceKernelGetSystemTimeLow() : 0;\n'
+         '    MQ_WAIT_FOR_MESG(&gGfxTaskMesgQueue, NULL);\n'
+         '    if (waitStart) gAquasWake.taskWait += sceKernelGetSystemTimeLow() - waitStart;\n'
+         '    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_GFX_TASK_BACKPRESSURE);'),
+        ('    Audio_Update();\n    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_AUDIO_UPDATE);',
+         '    u32 audioStart = gAquasMode && gAquasWake.id ? sceKernelGetSystemTimeLow() : 0;\n'
+         '    Audio_Update();\n'
+         '    if (audioStart) gAquasWake.audio += sceKernelGetSystemTimeLow() - audioStart;\n'
+         '    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_AUDIO_UPDATE);'),
+        ('    while (true) {\n        PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_VBLANK_WAIT);',
+         '    unsigned wakeId = 0;\n    while (true) {\n'
+         '        u32 vblankStart = gAquasMode && gGameFrameCount >= AQ_FIRST - 2 && gGameFrameCount <= AQ_LAST ?\n'
+         '                          sceKernelGetSystemTimeLow() : 0;\n'
+         '        PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_VBLANK_WAIT);'),
+        ('        PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_VBLANK_WAIT);\n        if (PspProfiler_ExitRequested())',
+         '        PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_VBLANK_WAIT);\n'
+         '        u32 aqWakeStart = vblankStart ? sceKernelGetSystemTimeLow() : 0;\n'
+         '        gAquasWake = (AquasWake) { .id = aqWakeStart ? ++wakeId : 0,\n'
+         '                                  .vblank = aqWakeStart - vblankStart };\n'
+         '        if (PspProfiler_ExitRequested())'),
+        ('            PspCensus_Prepare(0, renderOnly);',
+         '            u32 prepareStart = aqWakeStart ? sceKernelGetSystemTimeLow() : 0;\n'
+         '            PspCensus_Prepare(0, renderOnly);'),
+        ('            PspCensus_Prepare(1, renderOnly);',
+         '            PspCensus_Prepare(1, renderOnly);\n'
+         '            if (prepareStart) gAquasWake.prepare = sceKernelGetSystemTimeLow() - prepareStart;\n'
+         '            gAquasDispatch = (AquasWake) { .id = gAquasWake.id, .simVIs = scheduler.simulationVIs,\n'
+         '                                              .presentVIs = scheduler.presentationVIs };'),
+        ('        PspRenderer_RecordSimulationTicks(simulationTicks);',
+         '        PspRenderer_RecordSimulationTicks(simulationTicks);\n'
+         '        if (aqWakeStart && gGameFrameCount <= AQ_LAST && gAquasWakeCount < AQ_CAPACITY) {\n'
+         '            gAquasWake.work = sceKernelGetSystemTimeLow() - aqWakeStart;\n'
+         '            gAquasWake.tick = gGameFrameCount;\n'
+         '            gAquasWake.vi = currentVi;\n'
+         '            gAquasWake.simulation = simulationTicks;\n'
+         '            gAquasWake.renderOnly = renderOnly;\n'
+         '            gAquasWake.due = schedule.presentationDue;\n'
+         '            gAquasWake.missed = schedule.missedPresentationDeadlines + submitFailed;\n'
+         '            gAquasWake.simVIs = scheduler.simulationVIs;\n'
+         '            gAquasWake.presentVIs = scheduler.presentationVIs;\n'
+         '            gAquasWakes[gAquasWakeCount] = gAquasWake;\n'
+         '            __asm__ volatile("" ::: "memory");\n'
+         '            gAquasWakeCount++;\n        }'),
+        ] if capture else [])])
     edit('src/psp/main.c', [
         ('    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);',
          '    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);\n'
@@ -79,7 +145,7 @@ if manual:
           '    World_CensusInit(argc > 0 ? argv[0] : "EBOOT.PBP");' if census else ''))
     ])
 edit('src/engine/fox_display.c', [('void Display_Update(void) {',
-    ('#define NATIVE_METEO_BENCH\n' if capture else '') + census_define + f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'
+    ('#define NATIVE_METEO_BENCH\n' + aquas_header if capture else '') + census_define + f'#include "{exp}/world.h"\n#include "{exp}/world.inc.c"\nvoid Display_Update(void) {{\n    Gfx* worldStart = NULL;\n    u32 worldTime = 0;'
     + ('\n    Gfx* orderedStart = NULL;' if manual else '')),
     *([('    sDrawCockpit = false;',
         '    if (gCamCount == 1 && (World_MissionFlags(gCurrentLevel) & WORLD_POLICY_CENSUS)) World_CensusTag();\n    sDrawCockpit = false;')] if census else []),
@@ -160,7 +226,9 @@ if manual:
         ('        PspGfxDevice_BeginFrame();',
          '        if (PspGfxBackend_IsGu()) World_ResidencyBegin(task ? (const Gfx*)task->task.t.data_ptr : NULL);\n'
          '        World_BeginPresentation();\n'
-         '#ifdef NATIVE_CORNERIA_CAPTURE\n        HudCapture_Begin(task);\n#endif\n'
+         '#ifdef NATIVE_CORNERIA_CAPTURE\n        HudCapture_Begin(task);\n'
+         '        int aqCapture = gAquasMode && gHudCaptureEnabled;\n'
+         '        if (aqCapture) AquasCapture_Begin();\n#endif\n'
          '#ifdef NATIVE_WORLD_CENSUS\n        World_CensusFrameStart(PspMenu_Visible());\n'
          '        u32 censusStarted = sceKernelGetSystemTimeLow();\n#endif\n'
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        u32 captureStart = sceKernelGetSystemTimeLow();\n#endif\n'
@@ -168,12 +236,21 @@ if manual:
         ('        PspGfxDevice_Submit();',
          '#ifdef NATIVE_WORLD_CENSUS\n        u32 censusFrontend = sceKernelGetSystemTimeLow() - censusStarted;\n#endif\n'
          '#ifdef NATIVE_CORNERIA_CAPTURE\n        u32 captureFrontend = sceKernelGetSystemTimeLow() - captureStart;\n#endif\n'
-         '        PspGfxDevice_Submit();'),
+         '        PspGfxDevice_Submit();\n'
+         '#ifdef NATIVE_CORNERIA_CAPTURE\n'
+         '        u32 aqSubmitEnd = aqCapture ? sceKernelGetSystemTimeLow() : 0;\n#endif'),
         ('        presented = PspGfxDevice_Present();',
-         '#ifdef NATIVE_CORNERIA_CAPTURE\n        Corneria_CaptureImage();\n#endif\n'
+         '#ifdef NATIVE_CORNERIA_CAPTURE\n'
+         '        Corneria_CaptureImage();\n'
+         '        u32 aqSwapStart = aqCapture ? sceKernelGetSystemTimeLow() : 0;\n#endif\n'
          '        presented = PspGfxDevice_Present();\n'
          '#ifdef NATIVE_WORLD_CENSUS\n        World_CensusFrameEnd(censusFrontend, presented);\n#endif\n'
-         '#ifdef NATIVE_CORNERIA_CAPTURE\n        if (presented) Corneria_CaptureRow(captureFrontend);\n#endif\n'
+         '#ifdef NATIVE_CORNERIA_CAPTURE\n'
+         '        if (presented && gAquasMode) {\n'
+         '            u32 at = sceKernelGetSystemTimeLow();\n'
+         '            AquasCapture_Row(at, captureFrontend, aqSubmitEnd - captureStart - captureFrontend,\n'
+         '                             aqSwapStart - aqSubmitEnd, at - aqSwapStart);\n'
+         '        } else if (presented) Corneria_CaptureRow(captureFrontend);\n#endif\n'
          '        World_FlushFallbacks();'),
         ('    PspOverlay_End();\n    return 1;',
          '    if (perf && gWorldStats.region) World_DrawOrderedOverlay();\n'
@@ -189,7 +266,7 @@ else:
         ('        PspGfxDevice_Submit();','        u32 front = sceKernelGetSystemTimeLow();\n        PspGfxDevice_Submit();\n        u32 sync = sceKernelGetSystemTimeLow();'),
         ('        presented = PspGfxDevice_Present();','        Bench_Image();\n        presented = PspGfxDevice_Present();\n        if (presented) Bench_Record(task, front-start, sync-front);')])
 edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {',
-    ('#define WORLD_CLIP_BENCH\n' if manual and capture else '') + profile_define + f'#include "{exp}/render.inc.c"\n'
+    ('#define WORLD_CLIP_BENCH\n' + aquas_header if manual and capture else '') + profile_define + f'#include "{exp}/render.inc.c"\n'
     + (f'#include "{exp}/compat-profile.inc.c"\n' if profile else '')
     + (f'#include "{exp}/census-hooks.inc.c"\n' if census else '')
     + (f'#include "{exp}/schedule-render.inc.c"\n#include "{exp}/ground-render.inc.c"\n' if manual else '')
@@ -228,12 +305,7 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
          '            pc = ground;\n'
          '            continue;\n'
          '        }')] if manual else []),
-    *([('#include "gfx_psp_aquas_particles.inc.c"',
-        'static void World_CensusAquasParticles(unsigned count);\n'
-        '#define PSP_AQUAS_PARTICLE_CENSUS World_CensusAquasParticles\n'
-        '#include "gfx_psp_aquas_particles.inc.c"\n'
-        '#undef PSP_AQUAS_PARTICLE_CENSUS'),
-       ('            ctx->stats.nestedDlFollowed++;',
+    *([('            ctx->stats.nestedDlFollowed++;',
         '            unsigned groundTime = child == aCoGroundAllRangeDL ? sceKernelGetSystemTimeLow() : 0;\n'
         '            ctx->stats.nestedDlFollowed++;'),
        ('            if (noPush) {\n                return 1;',
@@ -250,7 +322,12 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
        ('            if (noPush) {\n                return 1;',
         '            World_ProfileEnd(&call, child, depth, ctx->stats.commandCount - profileCommands);\n'
         '            if (noPush) {\n                return 1;')] if profile else []),
-    *([('    psp_gfx_dl_run_internal(ctx, dl, 0);',
+    *([('#include "gfx_psp_aquas_particles.inc.c"',
+        'static void World_CensusAquasParticles(unsigned count);\n'
+        '#define PSP_AQUAS_PARTICLE_CENSUS World_CensusAquasParticles\n'
+        '#include "gfx_psp_aquas_particles.inc.c"\n'
+        '#undef PSP_AQUAS_PARTICLE_CENSUS'),
+       ('    psp_gfx_dl_run_internal(ctx, dl, 0);',
         '    sCensusMode = 0;\n    sCensusSource = WORLD_SOURCE_OTHER;\n    psp_gfx_dl_run_internal(ctx, dl, 0);'),
        ('            ctx->stats.nestedDlFollowed++;',
         '            WorldCensusScope censusCall;\n'
@@ -318,6 +395,19 @@ if manual:
     edit('src/psp/gfx/gfx_psp_gu_device.c', [
         ('#include <n64psp/display.h>',
          ('#define WORLD_HUD_CAPTURE\n' if capture else '') + '#include <n64psp/display.h>')])
+if manual:
+    edit('src/psp/audio_me.c', [
+        ('#include <pspkernel.h>', '#include <pspkernel.h>\n' + aquas_header),
+        ('    while (psp_audio_me_is_running()) {',
+         '    u32 aqWaitStart = gAquasMode && psp_audio_me_is_running() ? sceKernelGetSystemTimeLow() : 0;\n'
+         '    while (psp_audio_me_is_running()) {'),
+        ('    PspAudioProfile_RecordCompletion(sceKernelGetSystemTimeLow() - sPendingStart);',
+         '    if (aqWaitStart) {\n'
+         '        gAquasMEWaitCount++;\n'
+         '        gAquasMEWaitUs += sceKernelGetSystemTimeLow() - aqWaitStart;\n'
+         '    }\n'
+         '    PspAudioProfile_RecordCompletion(sceKernelGetSystemTimeLow() - sPendingStart);'),
+    ] if capture else [])
 if not manual:
     edit('src/psp/gfx/gfx_psp_gu_device.c', [
         ('static u32 sDrawsUntilPublication', '''#include <pspkernel.h>

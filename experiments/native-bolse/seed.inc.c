@@ -12,7 +12,8 @@ s32 Bench_SimulationFrame(void) {
 static void Bench_Start(void) {
     int scene = Bench_Scene();
     sFixtureStarted = 1;
-    sCurrentPlanetId = scene == 'c' ? PLANET_CORNERIA : scene == 'm' ? PLANET_METEO : PLANET_BOLSE;
+    sCurrentPlanetId = scene == 'a' ? PLANET_AQUAS : scene == 'c' ? PLANET_CORNERIA :
+                       scene == 'm' ? PLANET_METEO : PLANET_BOLSE;
     Map_CurrentLevel_Setup();
     Map_PositionCursor();
     Map_LevelStart_AudioSpecSetup(gCurrentLevel);

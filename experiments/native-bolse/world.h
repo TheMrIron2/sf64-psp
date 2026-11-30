@@ -19,6 +19,7 @@ enum { WORLD_CORNERIA_STOCK, WORLD_CORNERIA_TRIAL, WORLD_CORNERIA_LOG, WORLD_COR
 extern volatile int gCorneriaTrial;
 extern int gWorldExpanded;
 extern int gWorldClipEnabled;
+extern int gWorldPreparedState;
 typedef struct {
     const Mtx* matrix;
     const Light* light;

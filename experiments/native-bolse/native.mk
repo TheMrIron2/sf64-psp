@@ -40,6 +40,7 @@ $(eval $(call hook,src/engine/fox_std_lib,))
 $(eval $(call hook,src/engine/fox_game,))
 $(eval $(call hook,src/engine/fox_edisplay,))
 $(eval $(call hook,src/psp/main,))
+$(eval $(call hook,src/psp/audio_me,$(EXP)/aquas-capture.h))
 $(BUILD_DIR)/src/engine/fox_display.o: CFLAGS += -DNATIVE_BOLSE_MANUAL
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_retained_sources.o \
 $(BUILD_DIR)/src/psp/settings.o $(BUILD_DIR)/src/psp/menu.o: CFLAGS += -DPSP_NATIVE_WORLD_EXPERIMENT
@@ -50,7 +51,9 @@ NATIVE_RETAINED_ARGS := --experimental-retained src/assets/ast_corneria/ast_corn
 endif
 
 ifdef CAPTURE
-$(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/corneria-capture.inc.c $(EXP)/hud-capture.h
+$(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/corneria-capture.inc.c $(EXP)/hud-capture.h $(EXP)/aquas-capture.inc.c
+$(BUILD_DIR)/src/psp/renderer_bridge.o $(BUILD_DIR)/src/engine/fox_game.o $(BUILD_DIR)/src/sys/sys_main.o \
+$(BUILD_DIR)/src/engine/fox_display.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/aquas-capture.h
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: CFLAGS += -DWORLD_HUD_CAPTURE
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/compat-profile.inc.c $(EXP)/hud-capture.h
 endif

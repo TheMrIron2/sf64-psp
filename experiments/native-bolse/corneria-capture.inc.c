@@ -12,12 +12,15 @@ HudCapture gHudCapture;
 int gHudCaptureEnabled, gHudDetailed, gHudNative = 1;
 unsigned gHudCaptureTick;
 static int sCaptureHud, sHudProfile, sHudAspect, sMeteo, sMeteoViewport;
+static void Bench_SaveImages(void);
+#include "experiments/native-bolse/aquas-capture.inc.c"
 
 static void HudCapture_Begin(const SPTask* task) {
     unsigned pool = task ? Graphics_GetTaskPool(task) : GFX_TASK_POOL_COUNT;
     gHudCaptureTick = pool < GFX_TASK_POOL_COUNT ? gWorldSchedules[pool].tick : 0;
     gHudCaptureEnabled = sCaptureHud && gHudCaptureTick >= 1600 && gHudCaptureTick <= 1850;
     if (sMeteo && gHudCaptureTick >= 2288 && gHudCaptureTick <= 2600) gHudCaptureEnabled = 1;
+    if (gAquasMode && gHudCaptureTick >= AQ_FIRST && gHudCaptureTick <= AQ_LAST) gHudCaptureEnabled = 1;
     if (sMeteoViewport && gHudCaptureTick >= 2300) {
         int aspect = gHudCaptureTick >= 2390 ? 2 : 1;
         if (aspect != sHudAspect) {
@@ -56,7 +59,13 @@ static int sCaptureArmed, sCaptureArena;
 int Bench_Arena(void) { return sCaptureArena; }
 
 static int Bench_ReadMode(void);
-int Bench_Scene(void) { int mode = Bench_ReadMode(); return (mode == 'm' || mode == 'n' || mode == 'd') ? 'm' : 'c'; }
+static int Bench_IsAquas(int mode) {
+    return mode == 'x' || mode == 'y' || mode == 'z' || mode == 'w' || mode == 't';
+}
+int Bench_Scene(void) {
+    int mode = Bench_ReadMode();
+    return Bench_IsAquas(mode) ? 'a' : (mode == 'm' || mode == 'n' || mode == 'd') ? 'm' : 'c';
+}
 
 static int Bench_ReadMode(void) {
     FILE* file = fopen("host0:/corneria-mode.txt", "r");
@@ -71,12 +80,14 @@ static int Bench_IsHudMode(int mode) {
 
 int Bench_BootLevel(void) {
     int mode = Bench_ReadMode();
+    if (Bench_IsAquas(mode)) return LEVEL_AQUAS;
     if (mode == 'm' || mode == 'n' || mode == 'd') return LEVEL_METEO;
     return Bench_IsHudMode(mode) ? LEVEL_CORNERIA : -1;
 }
 
 void Bench_Arm(void) {
     int mode = Bench_ReadMode();
+    gAquasMode = Bench_IsAquas(mode) ? mode : 0;
     sMeteo = mode == 'm' || mode == 'n' || mode == 'd';
     sMeteoViewport = mode == 'd';
     if (sMeteo) {
@@ -85,8 +96,9 @@ void Bench_Arm(void) {
         sImageTicks[2] = 2440;
         sImageTicks[3] = 2490;
     }
-    gCorneriaTrial = mode == '0' || mode == 'm' ? WORLD_CORNERIA_STOCK : WORLD_CORNERIA_TRIAL;
+    gCorneriaTrial = mode == '0' || mode == 'm' || mode == 'x' ? WORLD_CORNERIA_STOCK : WORLD_CORNERIA_TRIAL;
     gWorldExpanded = mode != 'b';
+    gWorldPreparedState = !gAquasMode || mode == 'w' || mode == 't';
     gWorldClipEnabled = mode != 'k';
     sCaptureArena = mode == 'k' || mode == 'g';
     sCaptureHud = Bench_IsHudMode(mode);
@@ -108,6 +120,13 @@ void Bench_Arm(void) {
     PspFrameScheduler_SetPresentationHz(60);
     PspAudioMode_Request(PSP_AUDIO_ASYNC);
     sCaptureArmed = 1;
+    if (gAquasMode) {
+        sCaptureArmed = mode == 'z' || mode == 't';
+        sImageTicks[0] = 3760;
+        sImageTicks[1] = 3780;
+        sImageTicks[2] = 3820;
+        sImageTicks[3] = 3851;
+    }
 }
 
 static void Corneria_CaptureImage(void) {
@@ -122,6 +141,19 @@ static void Corneria_CaptureImage(void) {
         buffer = (const u16*)((uintptr_t)buffer | 0x40000000);
         for (y = 0; y < 272; y++) __builtin_memcpy(sImages[i][y], buffer + y * stride, 960);
         sImageCaptured[i] = tick;
+    }
+}
+
+static void Bench_SaveImages(void) {
+    for (unsigned i = 0; i < ARRAY_COUNT(sImageTicks); i++) {
+        char path[80];
+        if (!sImageCaptured[i]) continue;
+        snprintf(path, sizeof(path), "host0:/corneria-view-%u.rgb565", sImageCaptured[i]);
+        FILE* file = fopen(path, "wb");
+        if (file) {
+            fwrite(sImages[i], 1, sizeof(sImages[i]), file);
+            fclose(file);
+        }
     }
 }
 
@@ -153,16 +185,7 @@ static void Corneria_SaveCapture(void) {
                 h->largestUpload ? h->largestUpload - (unsigned)(uintptr_t)gRcpSetupDLs : 0, h->gePrimitives, h->stripRows, r->signature, r->displayMode);
     }
     fclose(file);
-    for (i = 0; i < ARRAY_COUNT(sImageTicks); i++) {
-        char path[80];
-        if (!sImageCaptured[i]) continue;
-        snprintf(path, sizeof(path), "host0:/corneria-view-%u.rgb565", sImageCaptured[i]);
-        file = fopen(path, "wb");
-        if (file) {
-            fwrite(sImages[i], 1, sizeof(sImages[i]), file);
-            fclose(file);
-        }
-    }
+    Bench_SaveImages();
 #ifdef NATIVE_CORNERIA_PROFILE
     extern void World_SaveCompatibilityProfile(void);
     World_SaveCompatibilityProfile();

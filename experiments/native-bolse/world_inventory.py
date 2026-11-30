@@ -87,6 +87,25 @@ def source_risks(lists, arrays, sources, root):
                  'gsDPLoadTextureBlock': 0, 'gsDPLoadTextureBlock_4b': 0, 'gDPLoadTextureBlock': 1,
                  'gDPLoadTextureBlock_4b': 1, 'gsDPLoadTLUT_pal16': 1, 'gsDPLoadTLUT_pal256': 0,
                  'gDPLoadTLUT_pal16': 2, 'gDPLoadTLUT_pal256': 1}
+    reviewed_tables = {
+        'sAqSanadaDLs': Path('src/overlays/ovl_i3/fox_aq.c'),
+        **{f'sAq{name}DebrisDLs': Path('src/engine/fox_edisplay.c')
+           for name in ('AnglerFish', 'Sculpin', 'SpindlyFish', 'Garoa', 'Squid', 'Boulder', 'Coral', 'Jellyfish')},
+    }
+    table_pattern = re.compile(rb'\b(?:' + b'|'.join(name.encode() for name in reviewed_tables) + rb')\b')
+    declaration = re.compile(rb'(?m)^extern Gfx\* (' + b'|'.join(name.encode() for name in reviewed_tables) +
+                             rb')\[\];\r?$')
+    for folder in (Path('src'), Path('include')):
+        for path in folder.rglob('*'):
+            if path.suffix not in ('.c', '.h', '.s', '.S') or (path.name.endswith('.inc.c') and root in path.parents):
+                continue
+            data = path.read_bytes()
+            if path == Path('include/variables.h'):
+                data = declaration.sub(b'', data)
+            for hit in table_pattern.findall(data):
+                table = hit.decode()
+                if path != reviewed_tables.get(table):
+                    reviewed_tables.pop(table, None)
     asset_files = set(sources.values())
     for path in sorted(Path('src').rglob('*.c')):
         if path.name.endswith('.inc.c') or (root in path.parents and path not in asset_files):
@@ -125,11 +144,12 @@ def source_risks(lists, arrays, sources, root):
         for table in {
             Path('src/engine/fox_display.c'): ('sFaceDL', 'sExpertFaceDL'),
             Path('src/engine/fox_edisplay.c'): ('sMechDebrisDLs',),
-        }.get(path, ()):
-            initializer = re.search(rf'Gfx\* {table}\[\] = \{{[^}}]*\}};', text)
+        }.get(path, ()) + tuple(name for name, owner in reviewed_tables.items() if path == owner):
+            initializer = re.search(rf'Gfx\* {table}\[\d*\]\s*=\s*\{{[^}}]*\}};', text)
             if initializer:
                 remainder = text[:initializer.start()] + text[initializer.end():]
-                remainder = re.sub(rf'gSPDisplayList\(gMasterDisp\+\+, {table}\[[^\]\n]+\]\);', '', remainder)
+                index = r'(?:this->work_048|type)' if table in reviewed_tables else r'[^\]\n]+'
+                remainder = re.sub(rf'gSPDisplayList\(gMasterDisp\+\+, {table}\[{index}\]\);', '', remainder)
                 if not re.search(rf'\b{table}\b', remainder):
                     table_ranges.append((text.count('\n', 0, initializer.start()) + 1,
                                          text.count('\n', 0, initializer.end()) + 1))

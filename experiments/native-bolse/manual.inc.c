@@ -8,6 +8,7 @@ WorldStats gWorldStats;
 volatile int gCorneriaTrial = WORLD_CORNERIA_TRIAL;
 int gWorldExpanded = 1;
 int gWorldClipEnabled = 1;
+int gWorldPreparedState = 1;
 #ifdef NATIVE_WORLD_CENSUS
 #include "experiments/native-bolse/mission-census.inc.c"
 #endif
