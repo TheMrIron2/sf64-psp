@@ -78,7 +78,7 @@ def source_risks(lists, arrays, sources, root):
                 p.name.split('.')[-3] in ('rgba16', 'rgba32', 'ia16', 'ia8', 'ci4', 'ci8', 'tlut')}
     names = lists.keys() | arrays.keys() | textures
     risk = {}
-    scrolls, other_risks = {}, set()
+    scrolls, other_risks, live = {}, set(), {}
     writers = {'memcpy': 0, 'memmove': 0, 'memset': 0, 'bcopy': 1, 'bzero': 0,
                'Lib_Texture_Scroll': 0, 'Lib_Texture_Mottle': 0, 'Lib_Texture_Warp': 0}
     gbi = Path('include/PR/gbi.h').read_text()
@@ -90,6 +90,7 @@ def source_risks(lists, arrays, sources, root):
     reviewed_tables = {
         'sAqSanadaDLs': Path('src/overlays/ovl_i3/fox_aq.c'),
         'sEffectTiDustFrames': Path('src/engine/fox_effect.c'),
+        'sZoDodoraParts': Path('src/overlays/ovl_i3/fox_zo.c'),
         'sSoRockFlareFrames': Path('src/overlays/ovl_i3/fox_so.c'),
         'sSoFlareS12FrameDLs': Path('src/overlays/ovl_i3/fox_so.c'),
         'sSoVulkainDebrisDLs': Path('src/engine/fox_edisplay.c'),
@@ -102,7 +103,7 @@ def source_risks(lists, arrays, sources, root):
     }
     external_tables = {f'gTi{name}DebrisDLs' for name in ('Rasco', 'DesertCrawler', 'Goras')}
     external_reader = Path('src/engine/fox_edisplay.c')
-    index = r'(?:this->(?:work_046|work_048|unk_4C|animFrame)|type)'
+    index = r'(?:this->(?:work_046|work_048|unk_4C|animFrame)|type|partIdx)'
 
     def strip_table_reads(text, table):
         return re.sub(rf'gSPDisplayList\(gMasterDisp\+\+, {table}\[{index}\]\);', '', text)
@@ -140,7 +141,10 @@ def source_risks(lists, arrays, sources, root):
             uses = source_uses(text, hits, writers)
         except ValueError:
             direct_lists = {
-                Path('src/engine/fox_bg.c'): ('aCoGroundAllRangeDL', 'aMeBackdropDL', 'aSzBackgroundDL'),
+                Path('src/engine/fox_bg.c'): (
+                    'aCoGroundAllRangeDL', 'aMeBackdropDL', 'aSzBackgroundDL',
+                    'aMaTerrainBumpDL', *(f'aMaFloor{i}DL' for i in range(1, 6)),
+                ),
                 Path('src/engine/fox_360.c'): (
                     'aSzInvaderIIIDL', 'aKattShipDL', 'aFoInvaderIDL', 'aVenomFighter1DL',
                     'aKaEnemyDL', 'aKaEnemyLowPolyDL', 'aKaCornerianFighterDL',
@@ -152,6 +156,14 @@ def source_risks(lists, arrays, sources, root):
                 direct = f'gSPDisplayList(gMasterDisp++, {name});'
                 if not re.search(rf'\b{name}\b', text.replace(direct, '')):
                     hits.discard(name)
+            if path == Path('src/engine/fox_bg.c'):
+                ground_reads = re.compile(
+                    r'u16\* groundTex;|groundTex = (?:aMaGroundTex|aVe1GroundTex);|'
+                    r'gDPLoadTextureBlock\(gMasterDisp\+\+, groundTex,[^;]*\);|'
+                    r'gDPSetTextureImage\(gMasterDisp\+\+, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, groundTex\);'
+                )
+                if not re.search(r'\b(?:aMaGroundTex|groundTex)\b', ground_reads.sub('', text)):
+                    hits.discard('aMaGroundTex')
             other_risks.update(hits)
             for name in hits:
                 risk.setdefault(name, AssetRejected('unverified-alias', f'unparsed references in {path}'))
@@ -219,6 +231,19 @@ def source_risks(lists, arrays, sources, root):
             if name in lists and kind == 'initializer_alias' and (path in asset_files or
                     path.name in ('fox_edata_info.c', 'fox_enmy2.c')):
                 continue
+            if (path == Path('src/engine/fox_tank.c') and name == 'aLandmasterModelTex4' and
+                    kind == 'call_alias' and use.get('argument') == 0 and
+                    re.fullmatch(r'func_tank_80043280\(aLandmasterModelTex4, (aTiLandmasterWheelTex|D_Tex_800DACB8), '
+                                 r'gGameFrameCount \* -55\.0f\);', lines[use['line'] - 1].strip())):
+                live[name] = (32, 32)
+                risk[name] = AssetRejected('mutable-texture', 'Landmaster wheel rotation')
+                continue
+            if (path == Path('src/overlays/ovl_i5/fox_ma.c') and name == 'D_MA_6012C98' and
+                    kind == 'call_alias' and use.get('argument') == 0 and
+                    lines[use['line'] - 1].strip() == 'Macbeth_Texture_Scroll2(D_MA_6012C98, 4, 8);'):
+                live[name] = (4, 8)
+                risk[name] = AssetRejected('mutable-texture', 'Macbeth beam scroll')
+                continue
             scroll = re.fullmatch(r'Lib_Texture_Scroll\(\s*' + re.escape(name) +
                                   r'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*[0-3]\s*\);',
                                   lines[use['line'] - 1].strip()) if call == 'Lib_Texture_Scroll' else None
@@ -231,4 +256,4 @@ def source_risks(lists, arrays, sources, root):
             if name not in risk or reason.startswith('mutable'):
                 risk[name] = AssetRejected(reason, f"{name} {kind} at {path}:{use['line']}")
     return risk, {name: next(iter(sizes)) for name, sizes in scrolls.items()
-                  if len(sizes) == 1 and name not in other_risks}
+                  if len(sizes) == 1 and name not in other_risks}, {n: size for n, size in live.items() if n not in other_risks}

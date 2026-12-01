@@ -223,7 +223,7 @@ corneria_vertices = set()
 corneria_palettes = set()
 
 def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scrolls=None, geometry_only=False,
-           inherited=False):
+           inherited=False, live=None):
     commands = lists[name]
     group = sources[name].parent
     dependencies = set()
@@ -249,7 +249,7 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
     if shared == 'PARTICLE':
         formats = {('G_IM_FMT_IA', 'G_IM_SIZ_8b'): 'ia8'}
     if shared == 'PALETTE':
-        formats = {('G_IM_FMT_CI', 'G_IM_SIZ_4b'): 'ci4', ('G_IM_FMT_CI', 'G_IM_SIZ_8b'): 'ci8'}
+        formats.update({('G_IM_FMT_CI', 'G_IM_SIZ_4b'): 'ci4', ('G_IM_FMT_CI', 'G_IM_SIZ_8b'): 'ci8'})
     palette_size, lut_enabled = 0, False
     image_format = tile_format = None
     command_index = 0
@@ -396,7 +396,7 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
                     raise AssetRejected('texture-dependency', 'triangle inherits image, render tile or dimensions')
                 if not image_loaded:
                     raise AssetRejected('texture-dependency', f'{image} lacks a local load')
-                if (min(w,h) < 8 or (w & (w-1)) or (h & (h-1)) or
+                if (min(w,h) < 4 or (w & (w-1)) or (h & (h-1)) or
                         any(not render_tile.fullmatch(mode) for mode in wrap)):
                     raise AssetRejected('material-semantics', 'unsupported dimensions or wrap')
                 if automatic and tile_masks != [str(w.bit_length()-1), str(h.bit_length()-1)]:
@@ -405,7 +405,7 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
                     raise AssetRejected('material-semantics', 'render tile has a nonstandard row stride')
                 if image_format != tile_format or pixel_file(group, image).name.split('.')[1] != formats[image_format]:
                     raise AssetRejected('material-semantics', 'image and tile pixel formats disagree')
-                if shared == 'PALETTE':
+                if shared == 'PALETTE' and image_format[0] == 'G_IM_FMT_CI':
                     expected = {'ci4': 16, 'ci8': 256}.get(formats[image_format])
                     if not lut_enabled or not expected or palette_size != expected or palette in risks:
                         if palette in risks:
@@ -416,19 +416,22 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
                     if max(palette_indices[:w*h], default=0) >= min(expected, len(read_pixels(pixel_file(group, palette, 'tlut')))):
                         raise AssetRejected('texture-dependency', 'texture indexes outside the extracted palette')
                     dependencies.add(palette)
+                elif shared == 'PALETTE' and lut_enabled:
+                    raise AssetRejected('material-semantics', 'RGBA span with TLUT enabled')
                 pixels = texture_banks.get((image, w, h)) if scrolls is not None else None
                 if len(pixels or read_pixels(pixel_file(group, image))) * (2 if formats[image_format] == 'ci4' else 1) < w*h:
                     raise AssetRejected('texture-dependency', f'{image} has insufficient extracted pixels')
             if image:
                 dependencies.add(image)
-                if automatic and image in risks:
+                live_rgba = live and live.get(image) == (w, h) and image_format == ('G_IM_FMT_RGBA', 'G_IM_SIZ_16b')
+                if automatic and image in risks and not live_rgba:
                     if scrolls is None or scrolls.get(image) != (w, h) or image_format != ('G_IM_FMT_RGBA', 'G_IM_SIZ_16b'):
                         raise risks[image]
                     if wrap != ('G_TX_NOMIRROR | G_TX_WRAP',) * 2:
                         raise AssetRejected('material-semantics', 'scrolling needs unmixed wrap on both axes')
                     if coverage and coverage_pixels(read_pixels(pixel_file(group, image)), w, h, 'rgba16')[1] != 'GU_PSM_5551':
                         raise AssetRejected('material-semantics', 'scrolling filtered coverage needs a wrap-aware kernel')
-            material = (group, image, w, h, wrap, palette) if image else None
+            material = (group, image, w, h, wrap, None if shared == 'PALETTE' and image_format[0] != 'G_IM_FMT_CI' else palette) if image else None
             if not batches or batches[-1][0] != material or scales[-1] != local_scale:
                 batches.append((material, []))
                 scales.append(local_scale)
@@ -446,7 +449,7 @@ def decode(name, strict, coverage, automatic=False, risks=None, shared=None, scr
         raise AssetRejected('no-geometry', 'no self-contained triangles')
     if shared and shared != 'PALETTE' and len(batches) != 1:
         raise AssetRejected('material-semantics', 'shared material needs one local texture')
-    if shared == 'PALETTE' and (lut_enabled or not palette or local_scale or linear_gen or generated_slots or
+    if shared == 'PALETTE' and (not palette or local_scale or linear_gen or generated_slots or
                                final_binding != (image_index, tile_index, size_index, palette)):
         raise AssetRejected('material-semantics', 'palette list must restore incoming texture modes and vertex slots')
     if shared == 'PARTICLE' and len(batches[0][1]) != 3:
@@ -497,7 +500,7 @@ def planar_ground_quads(decoded):
     return quads
 
 def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alternate=False, inherited=False, cached_sources=None,
-               shared=None):
+               shared=None, live=()):
     model_id = name + '__' + ('coverage' if coverage else 'opaque') if alternate else name
     batches, _, _, _, scales = decoded
     if name=='aBoGroundTileDL':
@@ -535,7 +538,8 @@ def emit_model(name, decoded, strict, coverage, expanded, automatic=False, alter
             continue
         group, image, w, h, wrap, palette = material
         key = (image, w, h, wrap, palette, 0, coverage, False)
-        if cached_sources is not None and image not in cached_sources and key not in textures and not palette:
+        if cached_sources is not None and not palette and (image in live or
+                (image not in cached_sources and key not in textures)):
             cached = (image, w, h, wrap)
             material_ids.append(-2 - cached_materials.setdefault(cached, len(cached_materials)))
         else:
@@ -586,12 +590,19 @@ def emit_mesh_info(model_id, decoded, coverage, expanded, automatic, shared=None
         corneria_vertices.add(sym)
         outputs.append(f'[{slot}] = &{sym}[{index}]')
     mask = sum(1 << slot for slot in final_slots)
-    palette = batches[-1][0][-1] if shared == 'PALETTE' else None
+    palette = None
+    lut_enabled = False
+    if shared == 'PALETTE':
+        for command, args in lists[model_id.split('__', 1)[0]]:
+            if command in ('DPLoadTLUT_pal16', 'DPLoadTLUT_pal256'):
+                palette = args[-1]
+            elif command == 'DPSetTextureLUT':
+                lut_enabled = args[0] == 'G_TT_RGBA16'
     if palette:
         corneria_palettes.add(palette)
     material = texture(*batches[0][0], soft_ia8=True) + 1 if shared in ('GLOW', 'SHADOW', 'PARTICLE') else 0
     mesh_records.append((model_id, mask, image_index, tile_index, size_index, center, extent,
-                         final_slots, expanded, coverage, automatic, shared, palette, material, inherited, cached))
+                         final_slots, expanded, coverage, automatic, shared, palette, material, inherited, cached, lut_enabled))
     corneria_rows.append(f'    [MODEL_{model_id}] = {{ 0x{mask:08x}U, {image_index}, {tile_index}, {size_index}, '
                         f'{vectors}, {{{", ".join(outputs)}}}, '
                         f'{int(expanded)}, {int(coverage)}, {int(automatic)}, WORLD_SHARED_{shared or "NONE"}, {palette or "NULL"}, {material}, {int(inherited)}, {int(cached)} }},')
@@ -607,7 +618,7 @@ if not args.inventory_only:
 
 catalogue = {}
 if args.inventory or args.auto_group or args.selection:
-    risks, scrolls = source_risks(lists, arrays, sources, ROOT)
+    risks, scrolls, live = source_risks(lists, arrays, sources, ROOT)
     compact_base_bytes = len(blob)
     # Keep the original package ceiling when sharing identical baked bytes
     baseline_bytes = unpacked_bytes
@@ -784,7 +795,7 @@ if args.inventory or args.auto_group or args.selection:
             row = catalogue[name]
             try:
                 decoded = decode(name, True, mode == 'coverage', True, risks, scrolls=scrolls,
-                                 inherited=mode == 'inherited')
+                                 inherited=mode == 'inherited', live=live if mode == 'opaque' else None)
             except (AssetRejected, ValueError, IndexError, KeyError) as error:
                 row['texture_model_failure'] = (error if isinstance(error, AssetRejected) else
                     AssetRejected('unsupported-arguments', str(error))).as_dict()
@@ -812,7 +823,7 @@ if args.inventory or args.auto_group or args.selection:
             old_cached = cached_materials.copy()
             old_textures = textures.copy()
             emit_model(name, decoded, True, mode == 'coverage', True, automatic=True, inherited=mode == 'inherited',
-                       cached_sources=scrolls if mode == 'opaque' else None)
+                       cached_sources=scrolls if mode == 'opaque' else None, live=live)
             metadata = 192 + (len(spans) - before[1]) * 16 + (len(materials) - before[2]) * 12
             new_cached = cached_materials.keys() - old_cached.keys()
             new_scrolls = {m[1] for m, _ in decoded[0] if m and m[1] in scrolls} - scroll_slots.keys()
@@ -847,7 +858,7 @@ if args.inventory or args.auto_group or args.selection:
                 if material is None:
                     continue
                 _, image, w, h, wrap, _ = material
-                binding = ('scroll' if image in scroll_slots else 'rom-bank' if (image, w, h) in texture_banks else
+                binding = ('live' if image in live else 'scroll' if image in scroll_slots else 'rom-bank' if (image, w, h) in texture_banks else
                            'cache' if (image, w, h, wrap) in cached_materials else 'baked')
                 bindings[f'{image} {w}x{h}'] = binding
             row['texture_model_bindings'] = bindings

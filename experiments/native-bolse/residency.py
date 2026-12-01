@@ -119,7 +119,7 @@ def emit_packages(output, header, inventory, sources, models, spans, materials,
     for i, (_, _, material, _, _) in enumerate(spans):
         if material >= 0:
             material_owners[material].add(span_owners[i])
-    for model, _, _, _, _, _, _, _, _, _, _, _, _, material, _, _ in mesh_records:
+    for model, _, _, _, _, _, _, _, _, _, _, _, _, material, _, _, _ in mesh_records:
         if material:
             material_owners[material - 1].add(owners[model])
     for material in ground + shield:
@@ -153,12 +153,12 @@ def emit_packages(output, header, inventory, sources, models, spans, materials,
     exclusions = {}
     profiles = (None, 'PALETTE', 'GLOW', 'ARC', 'LASER', 'SHADOW', 'PARTICLE')
     for (model, mask, image, tile, size, center, extent, slots, expanded, coverage, automatic,
-         profile, palette, material, inherited, cached) in mesh_records:
+         profile, palette, material, inherited, cached, lut_enabled) in mesh_records:
         slot_refs = [0] * 32
         for slot, source in sorted(slots.items()):
             slot_refs[slot] = slot_ids.setdefault(source, len(slot_ids) + 1)
         palette_id = palette_ids.setdefault(palette, len(palette_ids) + 1) if palette else 0
-        data = struct.pack('<I4H6f32H4BHH2B2x', mask, image, tile, size, 0, *center, *extent, *slot_refs,
+        data = struct.pack('<I4H6f32H4BHH2B2x', mask, image, tile, size, lut_enabled, *center, *extent, *slot_refs,
                            expanded, coverage, automatic, profiles.index(profile), palette_id, material,
                            inherited, cached)
         mesh_refs[model] = packages.put(owners[model], 'mesh_metadata', data)

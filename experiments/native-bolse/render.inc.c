@@ -31,7 +31,7 @@ enum { WORLD_SHARED_NONE, WORLD_SHARED_PALETTE, WORLD_SHARED_GLOW, WORLD_SHARED_
        WORLD_SHARED_LASER, WORLD_SHARED_SHADOW, WORLD_SHARED_PARTICLE };
 typedef struct {
     u32 outputs;
-    u16 image, tile, size, padding;
+    u16 image, tile, size, lutEnabled;
     float center[3], extent[3];
     u16 slots[32];
     u8 expanded, coverage, automatic, shared;

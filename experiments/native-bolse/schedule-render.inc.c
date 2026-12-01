@@ -158,8 +158,10 @@ static int World_SharedSetup(const PspGfxDlContext* ctx, unsigned shared) {
     if (shared == WORLD_SHARED_PALETTE) {
         if (ctx->combineMode != PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA) return -1;
         if (high == (standard | G_CYC_1CYCLE) && geometry == (shaded | G_LIGHTING) &&
-            ctx->textureScaleS == 0xffff && ctx->textureScaleT == 0xffff &&
-            low == (G_RM_AA_ZB_TEX_EDGE | G_RM_AA_ZB_TEX_EDGE2)) return 55;
+            ctx->textureScaleS == 0xffff && ctx->textureScaleT == 0xffff) {
+            if (low == (G_RM_AA_ZB_OPA_SURF | G_RM_AA_ZB_OPA_SURF2)) return 23;
+            if (low == (G_RM_AA_ZB_TEX_EDGE | G_RM_AA_ZB_TEX_EDGE2)) return 55;
+        }
         if (high != (standard | G_CYC_2CYCLE) ||
             (geometry & ~(G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR)) != (shaded | G_FOG | G_LIGHTING)) return -1;
         if (!(geometry & G_TEXTURE_GEN) && (ctx->textureScaleS != 0xffff || ctx->textureScaleT != 0xffff)) return -1;
@@ -208,11 +210,17 @@ static int World_SelectSetup(PspGfxDlContext* ctx, const WorldMeshInfo* asset, i
     return World_SharedSetup(ctx, asset->shared);
 }
 
+static void World_RestorePalette(PspGfxDlContext* ctx, const WorldMeshInfo* asset) {
+    if (!asset->palette) return;
+    ctx->texturePalette = sWorldOriginalPalettes[asset->palette];
+    ctx->otherModeH = (ctx->otherModeH & ~(3u << G_MDSFT_TEXTLUT)) |
+                      (asset->lutEnabled ? G_TT_RGBA16 : G_TT_NONE);
+}
+
 static void World_RestoreTexture(PspGfxDlContext* ctx, const WorldDraw* draw) {
     const WorldMeshInfo* asset = World_MeshInfo(draw->model);
     const Gfx* source = sModels[draw->model].source;
     if (asset->inherited) return;
-    if (asset->palette) ctx->texturePalette = sWorldOriginalPalettes[asset->palette];
     psp_gfx_dl_handle_set_texture_image(ctx, source + asset->image);
     psp_gfx_dl_handle_set_tile(ctx, source + asset->tile);
     psp_gfx_dl_handle_set_tile_size(ctx, source + asset->size);
@@ -882,7 +890,8 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
             }
             AQ_TIME(clip, clipStart);
             if (clip == WORLD_CLIP_OUTSIDE) {
-                if (asset->palette) ctx->texturePalette = sWorldOriginalPalettes[asset->palette];
+                World_RestorePalette(ctx, asset);
+                if (asset->lutEnabled) lastSetup = NULL;
                 state.last = *draw;
                 state.hasLast = 1;
 #ifdef NATIVE_WORLD_CENSUS
@@ -949,7 +958,8 @@ static __attribute__((noinline)) const Gfx* World_RenderRun(PspGfxDlContext* ctx
                 World_CensusPoint(ctx, model->source, WC_NATIVE);
 #endif
                 if (!particle && !state.active) gWorldStats.runs++;
-                if (asset->palette) ctx->texturePalette = sWorldOriginalPalettes[asset->palette];
+                World_RestorePalette(ctx, asset);
+                if (asset->lutEnabled) lastSetup = NULL;
                 if (plan) {
                     if (clipped) __builtin_memcpy(clipped, plan->vertices, plan->vertexCount * sizeof(*clipped));
                     gWorldStats.rescued++;

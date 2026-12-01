@@ -74,6 +74,8 @@ def symbol_map(path, runtime_anchor):
             anchor = address
         if kind in 'DRBGSdrbgs':
             symbols[address] = name
+            if name == 'sZonessWaterRebatch' and len(fields) == 4:
+                symbols[address + int(fields[1], 16) // 2] = name
     if anchor is None:
         raise ValueError('symbol map lacks gRcpSetupDLs')
     return {runtime_anchor + address - anchor: name for address, name in symbols.items()}
