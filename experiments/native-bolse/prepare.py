@@ -3,8 +3,12 @@ from pathlib import Path
 
 import os
 
+import draw_prep
+
 manual = os.environ.get('NATIVE_BOLSE_MANUAL') == '1'
 capture = os.environ.get('NATIVE_CORNERIA_CAPTURE') == '1'
+draw_profile = capture and os.environ.get('NATIVE_AQUAS_DRAW_PROFILE') == '1'
+atan_trial = capture and os.environ.get('NATIVE_AQUAS_ATAN_TRIAL') == '1'
 profile = capture and os.environ.get('NATIVE_CORNERIA_PROFILE') == '1'
 profile_define = '#define NATIVE_CORNERIA_PROFILE\n' if profile else ''
 census = manual and os.environ.get('NATIVE_WORLD_CENSUS') == '1'
@@ -21,6 +25,8 @@ def edit(source, changes):
         if data.count(old) != expected:
             raise ValueError((source, old))
         data = data.replace(old, new)
+    if draw_profile:
+        data = draw_prep.instrument(source, data)
     p = out / Path(source).name
     if not p.exists() or p.read_text() != data:
         p.write_text(data)
@@ -186,6 +192,20 @@ edit('src/engine/fox_display.c', [('void Display_Update(void) {',
             ('            ', 'GROUND', 'Background_DrawGround();', 'GROUND'),
         ]] if census else []))
 if manual:
+    for source in ('src/sys/sys_matrix.c', 'src/engine/fox_rcp.c', 'src/engine/fox_enmy.c'):
+        edit(source, [])
+
+if manual:
+    edit('src/libc_math64.c', [
+        ('#include "sys.h"', '#include "sys.h"\n' + aquas_header),
+        ('    for (z = i = 24; i != 0; i--) {',
+         '    if (gAquasMode != \'p\') {\n'
+         f'#include "{exp}/atan-recurrence.inc.c"\n'
+         '    } else {\n    for (z = i = 24; i != 0; i--) {'),
+        ('        z -= 1.0f;\n    }', '        z -= 1.0f;\n    }\n    }'),
+    ] if atan_trial else [])
+
+if manual:
     edit('src/engine/fox_std_lib.c', [
         ('void Lib_Texture_Scroll(u16* texture,', f'#include "{exp}/world.h"\nvoid Lib_Texture_Scroll(u16* texture,'),
         ('    PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, pixel);',
@@ -221,6 +241,7 @@ if manual:
          '    PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_ACTOR);')])
     edit('src/psp/renderer_bridge.c', [
         ('#include <stdio.h>', '#include <stdio.h>\n' +
+         ('#define NATIVE_AQUAS_DRAW_PROFILE\n' if draw_profile else '') +
          ('#define NATIVE_CORNERIA_CAPTURE\n' if capture else '') + profile_define + f'#include "{exp}/manual.inc.c"'),
         ('    sRendererInitAttempted = 1;', '    sRendererInitAttempted = 1;\n    World_ResetLogs();'),
         ('        PspGfxDevice_BeginFrame();',

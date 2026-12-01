@@ -6437,8 +6437,10 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 enum { PSP_IA_ROW_LIST = 10, PSP_IA_ROW_LIMIT = 48 };
 
 static int psp_gfx_dl_match_ia_row(const Gfx* cmd, const Gfx* load, u32 source, u32 xy, u32 right) {
+    unsigned i;
+
     if (cmd->words.w0 != load->words.w0 || cmd->words.w1 != source) return 0;
-    for (unsigned i = 1; i < 7; i++) {
+    for (i = 1; i < 7; i++) {
         if (cmd[i].words.w0 != load[i].words.w0 || cmd[i].words.w1 != load[i].words.w1) return 0;
     }
     return cmd[7].words.w0 == ((G_TEXRECT << 24) | right) && cmd[7].words.w1 == xy &&
@@ -6451,6 +6453,7 @@ static unsigned psp_gfx_dl_submit_ia_rows(PspGfxDlContext* ctx, const Gfx* cmd) 
     PspGfxTextureResult result = {0};
     unsigned remaining = (PSP_GFX_DL_MAX_COMMANDS - ctx->stats.commandCount + 1) / PSP_IA_ROW_LIST;
     unsigned count = 0;
+    unsigned row;
     u32 source = cmd->words.w1;
     u32 xy, right, width;
     float x0, y0, x1, u0, u1;
@@ -6525,7 +6528,7 @@ static unsigned psp_gfx_dl_submit_ia_rows(PspGfxDlContext* ctx, const Gfx* cmd) 
     u0 = (float)result.uploadX / result.uploadWidth;
     u1 = (float)(result.uploadX + width) / result.uploadWidth;
     unsigned emitStart = HUD_START();
-    for (unsigned row = 0; row < count; row++) {
+    for (row = 0; row < count; row++) {
         // Sample each row at its centre to avoid filtering into adjacent rows
         float t = (result.uploadY + row + 0.5f) / result.uploadHeight;
         psp_gfx_dl_emit_sprite_pair(ctx, x0, y0 + row, x1, y0 + row + 1, u0, t, u1, t);

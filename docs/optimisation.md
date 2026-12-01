@@ -3493,3 +3493,20 @@ The display-list frontend can batch adjacent rectangles as GU sprites
 and combine runs of single-row IA8 uploads. See
 [native 2D submission](native-world-2d.md) for the title-card workload,
 shared radio atlas and the PSPLink comparison.
+
+## Aquas producer work
+
+The [draw-preparation capture](native-world-draw-preparation.md) reuses the
+controlled Aquas fixture and the engine matrix census. Sample dynamic lighting,
+limb callbacks and matrix pool recording separately from display-list stores.
+Measure clean producer savings on fresh-task intervals. The per-call scopes
+are expensive enough to change scheduling and stay out of clean builds.
+
+The current n64psp VFPU multiply is faster on aligned operands, but it changes
+the scalar engine result for most captured pairs. Staging or realigning the
+matrix stacks addresses the load contract and leaves the arithmetic difference.
+
+Precomputing the exact coefficients of the arctangent recurrence cut
+0.155 ms from dense Sculpin draw generation in the paired run. It left
+delivery at 53.687 FPS and expanded the routine from 196 to 836 bytes.
+The playable build keeps the scalar loop.

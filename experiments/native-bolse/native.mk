@@ -63,3 +63,15 @@ $(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/mission-census.inc.c $(EXP)/missi
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(EXP)/census-hooks.inc.c $(EXP)/mission-census.h
 $(BUILD_DIR)/src/engine/fox_display.o: $(EXP)/mission-census.h
 endif
+
+ifdef MANUAL
+$(eval $(call hook,src/libc_math64,$(if $(CAPTURE),$(EXP)/aquas-capture.h $(EXP)/atan-recurrence.inc.c)))
+$(eval $(call hook,src/sys/sys_matrix,$(if $(DRAW_PROFILE),$(EXP)/aquas-draw.h)))
+$(eval $(call hook,src/engine/fox_rcp,src/engine/fox_rcp_setup.c $(if $(DRAW_PROFILE),$(EXP)/aquas-draw.h)))
+$(eval $(call hook,src/engine/fox_enmy,$(if $(DRAW_PROFILE),$(EXP)/aquas-draw.h)))
+endif
+
+ifdef DRAW_PROFILE
+$(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/aquas-draw.inc.c $(EXP)/aquas-draw.h
+$(addprefix $(BUILD_DIR)/src/engine/,fox_std_lib.o fox_edisplay.o fox_display.o fox_game.o): $(EXP)/aquas-draw.h
+endif

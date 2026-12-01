@@ -7,6 +7,9 @@ assets=(--corneria --residency --inventory build/experiments/native-bolse/invent
     --selection experiments/native-bolse/meteo-selection.json)
 if [[ ${NATIVE_CORNERIA_CAPTURE:-0} == 1 ]]; then
     features+=(CAPTURE=1)
+    if [[ ${NATIVE_AQUAS_DRAW_PROFILE:-0} == 1 ]]; then
+        features+=(DRAW_PROFILE=1)
+    fi
 fi
 if [[ ${NATIVE_WORLD_CENSUS:-0} == 1 ]]; then
     features+=(CENSUS=1)

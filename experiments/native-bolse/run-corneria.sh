@@ -17,9 +17,12 @@ sha256sum "$app/starfox64.psp.prx" > "$out/sha256.txt"
 for mode in "$@"; do
     files=(corneria-run.csv corneria-done.txt)
     limit=135
-    if [[ $mode == [xyzwt] ]]; then
+    if [[ $mode == [apqtwxyz] ]]; then
         files=(aquas-presentations.csv aquas-wakes.csv aquas-done.txt)
         limit=280
+    fi
+    if [[ $mode == a ]]; then
+        files=(aquas-draw.csv aquas-multiply.csv "${files[@]}")
     fi
     done_file=${files[-1]}
     mkdir "$out/$mode"
@@ -53,5 +56,9 @@ for mode in "$@"; do
     fi
     mv "${files[@]/#/$host/}" "$host"/corneria-view-*.rgb565 "$out/$mode/"
     if [[ -s "$host/corneria-compat.csv" ]]; then mv "$host/corneria-compat.csv" "$out/$mode/"; fi
-    wc -l "$out/$mode/${files[0]}"
+    if [[ $mode == a ]]; then
+        wc -l "$out/$mode/aquas-draw.csv" "$out/$mode/aquas-presentations.csv"
+    else
+        wc -l "$out/$mode/${files[0]}"
+    fi
 done

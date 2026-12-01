@@ -656,8 +656,9 @@ $(PSP_SFO):
 
 .DELETE_ON_ERROR:
 ifneq ($(PSP_LAYOUT_DEPS),)
-$(PSP_LAYOUT_PLAN): $(PSP_LAYOUT_BASE_PLAN) src/psp/gfx/aquas_layout.py $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o
-	$(PYTHON) src/psp/gfx/aquas_layout.py --base $(PSP_LAYOUT_BASE_PLAN) --object $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o --output $@
+PSP_LAYOUT_OBJECTS := $(addprefix $(BUILD_DIR)/src/psp/gfx/,gfx_psp_dl.o gfx_psp_backend_gu.o gfx_psp_gu_device.o gfx_psp_gu_texture.o)
+$(PSP_LAYOUT_PLAN): $(PSP_LAYOUT_BASE_PLAN) src/psp/gfx/aquas_layout.py $(PSP_LAYOUT_OBJECTS)
+	$(PYTHON) src/psp/gfx/aquas_layout.py --base $(PSP_LAYOUT_BASE_PLAN) --object $(PSP_LAYOUT_OBJECTS) --output $@
 $(PSP_BASE_LINK_SCRIPT): $(PSP_LAYOUT_PLAN) $(PSP_LAYOUT_TOOL) $(PSPSDK)/lib/linkfile.prx Makefile
 	$(PYTHON) $(PSP_LAYOUT_TOOL) --plan $(PSP_LAYOUT_PLAN) --template $(PSPSDK)/lib/linkfile.prx --output $@ --build-dir $(BUILD_DIR) --library-dir $(N64PSP_DIR)/$(N64PSP_BUILD_PSP)
 

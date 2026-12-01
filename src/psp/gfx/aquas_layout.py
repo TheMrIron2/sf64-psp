@@ -6,17 +6,19 @@ import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--base', required=True)
-parser.add_argument('--object', required=True)
+parser.add_argument('--object', required=True, nargs='+')
 parser.add_argument('--output', required=True)
 args = parser.parse_args()
 plan = json.loads(Path(args.base).read_text())
-output = subprocess.check_output(['psp-nm', '-S', '--defined-only', args.object], text=True)
+owners = {'src/psp/gfx/' + name for name in ('gfx_psp_dl.o', 'gfx_psp_backend_gu.o',
+                                            'gfx_psp_gu_device.o', 'gfx_psp_gu_texture.o')}
+output = subprocess.check_output(['psp-nm', '-S', '--defined-only', *args.object], text=True)
 sizes = {p[3]: int(p[1], 16) for line in output.splitlines() if len(p := line.split()) == 4}
 changes = []
 for index, chunk in enumerate(plan['chunks']):
     previous_end = (plan['chunks'][index - 1]['address'] + plan['chunks'][index - 1]['slot']) if index else 0
     chunk['address'] = max(chunk['address'], previous_end)
-    if chunk['owner'] != 'src/psp/gfx/gfx_psp_dl.o':
+    if chunk['owner'] not in owners:
         continue
     for function in chunk['functions']:
         actual = sizes.get(function['name'])

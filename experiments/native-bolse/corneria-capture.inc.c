@@ -60,7 +60,7 @@ int Bench_Arena(void) { return sCaptureArena; }
 
 static int Bench_ReadMode(void);
 static int Bench_IsAquas(int mode) {
-    return mode == 'x' || mode == 'y' || mode == 'z' || mode == 'w' || mode == 't';
+    return mode == 'x' || mode == 'y' || mode == 'z' || mode != 'x' && mode != 'y' && mode != 'z';
 }
 int Bench_Scene(void) {
     int mode = Bench_ReadMode();
@@ -98,7 +98,7 @@ void Bench_Arm(void) {
     }
     gCorneriaTrial = mode == '0' || mode == 'm' || mode == 'x' ? WORLD_CORNERIA_STOCK : WORLD_CORNERIA_TRIAL;
     gWorldExpanded = mode != 'b';
-    gWorldPreparedState = !gAquasMode || mode == 'w' || mode == 't';
+    gWorldPreparedState = mode != 'x' && mode != 'y' && mode != 'z';
     gWorldClipEnabled = mode != 'k';
     sCaptureArena = mode == 'k' || mode == 'g';
     sCaptureHud = Bench_IsHudMode(mode);
@@ -121,7 +121,7 @@ void Bench_Arm(void) {
     PspAudioMode_Request(PSP_AUDIO_ASYNC);
     sCaptureArmed = 1;
     if (gAquasMode) {
-        sCaptureArmed = mode == 'z' || mode == 't';
+        sCaptureArmed = mode == 'z' || mode == 't' || mode == 'a' || mode == 'p' || mode == 'q';
         sImageTicks[0] = 3760;
         sImageTicks[1] = 3780;
         sImageTicks[2] = 3820;

@@ -53,6 +53,46 @@ def table(head, labels, columns):
     print()
 
 
+def producer_report(directory, first, last):
+    with (directory / 'aquas-draw.csv').open(newline='') as stream:
+        samples = [row for row in csv.DictReader(stream) if first <= int(row['tick']) <= last]
+    phases = {}
+    for row in samples:
+        phases.setdefault(row['phase'], []).append(row)
+    ticks = {row['tick']: row for row in samples}
+    if not ticks or any(len(rows) != len(ticks) for rows in phases.values()):
+        raise ValueError('Incomplete producer samples')
+    print(f'## Producer attribution ({len(ticks)} sampled draws)\n')
+    print(f'Mean instrumented draw time {mean(int(r["draw_us"]) for r in ticks.values()) / 1000:.3f} ms, '
+          f'{mean(int(r["commands"]) for r in ticks.values()):.1f} master-list commands and '
+          f'{mean(int(r["matrices"]) for r in ticks.values()):.1f} task matrix slots.\n')
+    names = list(phases)
+    table(('Calls per draw', 'Exclusive ms per draw'), names,
+          [[mean(int(row[key]) for row in phases[name]) / scale for name in names]
+           for key, scale in (('calls', 1), ('exclusive_us', 1000))])
+    alignment = ('aligned', 'left_unaligned', 'right_unaligned', 'both_unaligned', 'overlap')
+    table(('Calls',), alignment, [[sum(int(row[key]) for row in phases['multiply']) for key in alignment]])
+    with (directory / 'aquas-multiply.csv').open(newline='') as stream:
+        multiply = {key: int(value) for key, value in next(csv.DictReader(stream)).items()}
+    print(f'Across the full capture {multiply["matrix_bit_differences"]}/{multiply["samples"]} real matrix pairs '
+          f'changed bits ({multiply["element_bit_differences"]} elements).\n')
+    table(('Batch mean µs per call',), ('Scalar', 'Stage right operand', 'Aligned'),
+          [[multiply[k] / multiply['calls_per_arm'] for k in ('scalar_us', 'staged_us', 'aligned_us')]])
+
+
+def compare_images(left, right):
+    ticks = (3760, 3780, 3820, 3851)
+    width, height, overlay = 480, 272, 18
+    for tick in ticks:
+        name = f'corneria-view-{tick}.rgb565'
+        a, b = (path.joinpath(name).read_bytes() for path in (left, right))
+        if len(a) != width * height * 2 or len(b) != len(a):
+            raise ValueError(f'Unexpected framebuffer dimensions at tick {tick}')
+        if a[width * overlay * 2:] != b[width * overlay * 2:]:
+            raise ValueError(f'Framebuffer differs below the overlay at tick {tick}')
+    print(f'All {len(ticks)} paired RGB565 framebuffers match below the {overlay}-line overlay.\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stock', type=Path)
@@ -60,6 +100,9 @@ def main():
     parser.add_argument('--diagnostic', type=Path)
     parser.add_argument('--baseline-diagnostic', type=Path)
     parser.add_argument('--ordered-comparison', action='store_true')
+    parser.add_argument('--producer', type=Path)
+    parser.add_argument('--paired-visual', action='store_true')
+    parser.add_argument('--labels', nargs=2, metavar=('BASELINE', 'CANDIDATE'))
     parser.add_argument('--first', type=int, default=3740)
     parser.add_argument('--last', type=int, default=3890)
     args = parser.parse_args()
@@ -78,18 +121,20 @@ def main():
     recorded = [signatures(r) for r in presentations]
     shared_ticks = set.intersection(*(set(r) for r in recorded))
     mismatches = [tick for tick in sorted(shared_ticks) if len({r[tick] for r in recorded}) > 1]
+    if args.paired_visual and shared_ticks != set(range(args.first, args.last + 1)):
+        parser.error('paired validation needs matching gameplay signatures at every requested tick')
     if mismatches or not shared_ticks:
         parser.error(f'fixture signatures differ at {mismatches[:10]}' if mismatches else 'no shared simulation ticks')
     wakes = [[row for row in read_rows(path, 'wakes') if first <= row['tick'] <= last] for path in arms]
     for arm, (rows, work) in enumerate(zip(presentations, wakes, strict=True)):
         if not work or any(row['sim_vis'] != 3 or row['present_vis'] != 1 for row in work):
             parser.error('capture does not maintain 20 Hz simulation and 60 Hz presentation targets')
-        if arm < 2 and any(row['sampled'] for row in rows):
+        if arm < 2 and (any(row['sampled'] for row in rows) or (arms[arm] / 'aquas-draw.csv').exists()):
             parser.error('detailed clocks are enabled in a performance arm')
     print(f'# Aquas controlled capture\n\nTicks {first}–{last}. Gameplay signatures agree at all '
           f'{len(shared_ticks)} common presented ticks.\n')
     print('## Presentation results\n')
-    names = (('Existing ordered replay', 'Prepared ordered replay') if args.ordered_comparison else
+    names = args.labels or (('Existing ordered replay', 'Prepared ordered replay') if args.ordered_comparison else
              ('Conventional Fast GU', 'Ordered native Fast GU'))
     table(names, ('Presentations', 'Delivered FPS', 'Mean interval (ms)', 'p50 interval (ms)',
                   'p95 interval (ms)', 'p99 interval (ms)', 'Missed scheduled presentation deadlines',
@@ -158,6 +203,13 @@ def main():
                   f'{mean(r["fast_setups"] for r in sampled):.1f} prepared setup applications and '
                   f'{mean(r["fast_matrices"] for r in sampled):.1f} specialised matrix loads.')
         print()
+    if args.producer:
+        producer = signatures([row for row in read_rows(args.producer, 'presentations') if first <= row['tick'] <= last])
+        if any(producer.get(tick) != recorded[0][tick] for tick in shared_ticks):
+            parser.error('producer diagnosis does not match the clean gameplay signatures')
+        producer_report(args.producer, first, last)
+    if args.paired_visual:
+        compare_images(args.stock, args.ordered)
 
 
 if __name__ == '__main__':

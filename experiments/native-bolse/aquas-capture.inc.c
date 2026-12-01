@@ -6,6 +6,10 @@ volatile unsigned gAquasWakeCount, gAquasMEWaitCount, gAquasMEWaitUs;
 AquasNative gAquasNative;
 unsigned gAquasGameDraw;
 
+#ifdef NATIVE_AQUAS_DRAW_PROFILE
+#include "experiments/native-bolse/aquas-draw.inc.c"
+#endif
+
 typedef struct {
     unsigned wake, tick, signature, at, interval, frontend, submit, overlay, swap, pack;
     unsigned audioWaits, audioWaitUs, native, culled, candidates, compatibility, compatVertices, ge, clipPlan;
@@ -52,6 +56,9 @@ static void AquasCapture_Save(void) {
     }
     fclose(file);
     Bench_SaveImages();
+#ifdef NATIVE_AQUAS_DRAW_PROFILE
+    if (gAquasMode == 'a') AquasDraw_Save();
+#endif
     file = fopen("host0:/aquas-done.txt", "w");
     if (file) {
         fprintf(file, "mode=%c rows=%u wakes=%u\n", gAquasMode, sAquasCount, gAquasWakeCount);
