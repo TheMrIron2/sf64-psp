@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "selection": [
+    {"asset": "aKattShipDL", "variant": "opaque"},
+    {"asset": "aKattShipDL", "variant": "coverage"},
+    {"asset": "aCommanderDL", "variant": "coverage"},
+    {"asset": "aGreatFoxIntactDL", "variant": "coverage"},
+    {"asset": "aGreatFoxDamagedDL", "variant": "opaque"},
+    {"asset": "aGreatFoxDamagedDL", "variant": "coverage"},
+    {"asset": "aGreatFoxLaserDL", "variant": "opaque"},
+    {"asset": "aGreatFoxLaserDL", "variant": "coverage"}
+  ]
+}

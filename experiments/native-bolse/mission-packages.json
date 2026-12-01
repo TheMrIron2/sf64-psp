@@ -6,6 +6,7 @@
     "ast_great_fox"
   ],
   "shared_models": [
+    "aKattShipDL",
     "aPlFireSmokeFrame1DL", "aPlFireSmokeFrame2DL", "aPlFireSmokeFrame3DL",
     "aPlFireSmokeFrame4DL", "aPlFireSmokeFrame5DL", "aPlFireSmokeFrame6DL",
     "aPlFireSmokeFrame7DL", "aPlFireSmokeFrame8DL", "aPlFireSmokeFrame9DL",
@@ -72,6 +73,21 @@
       "clip_groups": ["ast_aquas", "ast_blue_marine"],
       "clip_models": ["aGreatFoxIntactDL"],
       "particle_models": ["aBlueMarineBubbleDL", "aSmoke1DL"]
+    },
+    "sector_z": {
+      "level": "LEVEL_SECTOR_Z",
+      "renderer": "ordered",
+      "groups": ["ast_sector_z"],
+      "auto_groups": ["ast_sector_z"],
+      "clip_groups": ["ast_sector_z"],
+      "clip_models": ["aGreatFoxDamagedDL"],
+      "ordered_reuse": ["aDebris1DL", "aDebris2DL"],
+      "variants": {
+        "aSzSpaceJunk4DL": ["coverage"]
+      },
+      "defer_assets": {
+        "aSzBackgroundDL": "draws before the ordered region in the backdrop pass"
+      }
     }
   }
 }

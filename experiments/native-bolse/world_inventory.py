@@ -121,11 +121,15 @@ def source_risks(lists, arrays, sources, root):
         try:
             uses = source_uses(text, hits, writers)
         except ValueError:
-            if path == Path('src/engine/fox_bg.c'):
-                for name in ('aCoGroundAllRangeDL', 'aMeBackdropDL'):
-                    direct = f'gSPDisplayList(gMasterDisp++, {name});'
-                    if not re.search(rf'\b{name}\b', text.replace(direct, '')):
-                        hits.discard(name)
+            direct_lists = {
+                Path('src/engine/fox_bg.c'): ('aCoGroundAllRangeDL', 'aMeBackdropDL', 'aSzBackgroundDL'),
+                Path('src/engine/fox_360.c'): ('aSzInvaderIIIDL', 'aKattShipDL'),
+                Path('src/overlays/ovl_i4/fox_sz.c'): ('aSzSpaceJunk2DL', 'aSzSpaceJunk4DL'),
+            }
+            for name in direct_lists.get(path, ()):
+                direct = f'gSPDisplayList(gMasterDisp++, {name});'
+                if not re.search(rf'\b{name}\b', text.replace(direct, '')):
+                    hits.discard(name)
             other_risks.update(hits)
             for name in hits:
                 risk.setdefault(name, AssetRejected('unverified-alias', f'unparsed references in {path}'))

@@ -4,7 +4,8 @@ cd "$(dirname "$0")/../.."
 features=()
 assets=(--corneria --residency --inventory build/experiments/native-bolse/inventory.json
     --selection experiments/native-bolse/corneria-selection.json
-    --selection experiments/native-bolse/meteo-selection.json)
+    --selection experiments/native-bolse/meteo-selection.json
+    --selection experiments/native-bolse/sector-z-selection.json)
 if [[ ${NATIVE_CORNERIA_CAPTURE:-0} == 1 ]]; then
     features+=(CAPTURE=1)
     if [[ ${NATIVE_AQUAS_DRAW_PROFILE:-0} == 1 ]]; then

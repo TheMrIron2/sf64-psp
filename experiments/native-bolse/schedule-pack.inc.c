@@ -9,6 +9,7 @@ static void World_CensusTag(void) {
     int playerState = gPlayer[0].state;
     unsigned phase = WC_RAILS;
     unsigned boss = gBosses[0].obj.status != OBJ_FREE ? gBosses[0].obj.id : 0;
+    if (gCurrentLevel == LEVEL_SECTOR_Z && boss == OBJ_BOSS_SZ_GREAT_FOX) boss = 0;
 
     if (playerState == PLAYERSTATE_LEVEL_INTRO) phase = WC_INTRO;
     else if (playerState == PLAYERSTATE_LEVEL_COMPLETE || playerState == PLAYERSTATE_NEXT) phase = WC_CLEAR;
