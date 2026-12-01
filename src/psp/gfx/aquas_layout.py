@@ -36,6 +36,8 @@ for index, chunk in enumerate(plan['chunks']):
                 if not remaining:
                     break
                 donor = plan['chunks'][donor_index]
+                if not donor['functions']:
+                    continue
                 used = max(f['offset'] + f['size'] for f in donor['functions'])
                 take = min(remaining, donor['slot'] - ((used + 63) & ~63))
                 donor['slot'] -= take

@@ -11,6 +11,7 @@
   ],
   "shared_models": [
     "aKattShipDL",
+    "aSpPinkExplosionDL",
     "aPlFireSmokeFrame1DL", "aPlFireSmokeFrame2DL", "aPlFireSmokeFrame3DL",
     "aPlFireSmokeFrame4DL", "aPlFireSmokeFrame5DL", "aPlFireSmokeFrame6DL",
     "aPlFireSmokeFrame7DL", "aPlFireSmokeFrame8DL", "aPlFireSmokeFrame9DL",

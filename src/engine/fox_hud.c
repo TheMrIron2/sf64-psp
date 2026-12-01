@@ -2260,6 +2260,14 @@ s32 HUD_RadarMarks_Update(void) {
         gRadarMissileAlarmTimer--;
     }
 
+#ifdef TARGET_PSP
+    Gfx* radarRange = NULL;
+
+    if (!gVersusMode && gCamCount == 1) {
+        radarRange = gMasterDisp++;
+    }
+#endif
+
     for (i = ARRAY_COUNT(gRadarMarks) - 1; i >= 0; i--) {
         if ((gRadarMarks[i].enabled == 0) || (fabsf(gRadarMarks[i].pos.x) >= (temp2 + 1000.0f)) ||
             (fabsf(gRadarMarks[i].pos.z) >= (temp2 + 1000.0f))) {
@@ -2282,6 +2290,12 @@ s32 HUD_RadarMarks_Update(void) {
 
         gRadarMarks[i].enabled = false;
     }
+
+#ifdef TARGET_PSP
+    if (radarRange != NULL) {
+        PSP_RENDERER_DL_RADAR_RANGE(radarRange, gMasterDisp - radarRange - 1);
+    }
+#endif
 
     Matrix_Pop(&gGfxMatrix);
 

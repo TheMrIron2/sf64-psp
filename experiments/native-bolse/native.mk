@@ -13,7 +13,10 @@ $(eval $(call hook,src/overlays/ovl_menu/fox_map,$(if $(or $(if $(MANUAL),,1),$(
 $(eval $(call hook,src/psp/renderer_bridge,$(if $(MANUAL),$(EXP)/manual.inc.c,$(EXP)/bench.inc.c)))
 $(eval $(call hook,src/psp/gfx/gfx_psp_dl,$(EXP)/render.inc.c src/psp/gfx/gfx_psp_aquas_particles.inc.c))
 LAYOUT_OBJECTS := $(addprefix $(BUILD_DIR)/src/psp/gfx/,gfx_psp_dl.o gfx_psp_gu_device.o gfx_psp_backend_gu.o gfx_psp_gu_texture.o)
-$(BUILD_DIR)/gfx-layout-aquas.json: $(EXP)/probe_layout.py $(PSP_LAYOUT_BASE_PLAN) $(LAYOUT_OBJECTS)
+ifdef PACING
+LAYOUT_OBJECTS += $(addprefix $(BUILD_DIR)/src/psp/,frame_interpolation.o platform.o audio_me.o audio_output.o renderer_bridge.o)
+endif
+$(BUILD_DIR)/gfx-layout-aquas.json: $(EXP)/probe_layout.py $(PSP_LAYOUT_BASE_PLAN) $(LAYOUT_OBJECTS) $(EXP)/native.mk
 	$(PYTHON) $< --base $(PSP_LAYOUT_BASE_PLAN) --object $(LAYOUT_OBJECTS) --output $@
 
 $(BUILD_DIR)/src/psp/renderer_bridge.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: CFLAGS += -std=gnu99
@@ -74,4 +77,13 @@ endif
 ifdef DRAW_PROFILE
 $(BUILD_DIR)/src/psp/renderer_bridge.o: $(EXP)/aquas-draw.inc.c $(EXP)/aquas-draw.h
 $(addprefix $(BUILD_DIR)/src/engine/,fox_std_lib.o fox_edisplay.o fox_display.o fox_game.o): $(EXP)/aquas-draw.h
+endif
+
+ifdef PACING
+PACE := experiments/frame-pacing
+$(foreach source,src/psp/platform src/psp/frame_interpolation src/psp/audio_output,$(eval $(call hook,$(source),$(PACE)/trace.h)))
+$(addprefix $(BUILD_DIR)/,src/engine/fox_game.o src/sys/sys_main.o src/psp/renderer_bridge.o \
+    src/psp/gfx/gfx_psp_gu_device.o src/psp/audio_me.o): $(PACE)/trace.h
+$(BUILD_DIR)/src/psp/renderer_bridge.o: $(PACE)/trace.inc.c
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_gu_device.o: $(PACE)/vsync.inc.c
 endif

@@ -11,6 +11,27 @@ Disabled builds omit scratchpad sources, assembly rewriting, linker wrappers,
 image generation and verification. The compile flags stamp rebuilds affected
 objects when switching settings in the same build directory.
 
+## Graphics quality policy
+
+Fast is the primary development and experimentation target for renderer optimisation.
+
+Accurate is intended to preserve original rendering semantics, not the original N64 command-processing implementation.
+
+Optimisations that preserve rendering semantics should ultimately be shared between Accurate and Fast. Examples include redundant state elimination, batching, caching, equivalent geometry preparation and native submission.
+
+Optimisations that intentionally relax numerical or visual precision must remain conditional on Fast mode.
+
+During development, classify new optimisations as:
+- Semantically equivalent.
+- Intentional approximation.
+- Equivalence not yet established.
+
+Do not duplicate renderer implementations unnecessarily. Prefer shared infrastructure with quality-dependent behaviour only where rendering semantics differ.
+
+Continue prioritising Fast development for now. A subsequent dedicated qualification pass will promote proven equivalent optimisations into the shared GU path.
+
+Retain compatibility fallbacks and validate promoted capabilities on physical hardware.
+
 ## OOT gap audit — October 2026
 
 The [current-head comparison](OOT_PSP_OPTIMISATION_GAP_AUDIT.md) recommends a
@@ -546,7 +567,24 @@ A ready-task notification removes that avoidable scheduling gap in the GU
 candidate without another framebuffer. Host models escape the 30 FPS step for
 17–20 ms rendering; PSP validation is pending. Triple buffering would cost
 272 KiB of the texture arena and cannot remove the task pickup delay by itself.
-See `docs/codex/frame_interpolation.md` for the ownership limits and tests.
+See `docs/codex/legacy/frame_interpolation.md` for the ownership limits and tests.
+
+On PSP, a fixed-seed Meteo GU Fast capture measured about 21 ms at the
+software swap p99 while every sampled VBlank advanced by one framebuffer
+generation. Fresh tasks run simulation and build their lists before dispatch,
+so their immediate swaps occur later within the refresh than replay swaps.
+Compare hardware Vcount and framebuffer generation with software timings
+before using the latter to justify a scheduler change. In immediate mode a
+VBlank pointer sample still leaves scanline tearing and panel latency
+unobserved. [Frame pacing measurements](psp-frame-pacing.md)
+
+The queued GU swap changes SDK buffer roles before the hardware latch.
+Flipping at VSync with two color buffers therefore requires proving the former
+front buffer is free before starting the next GE list. On Bolse this improved
+the VBlank generation intervals at 60 Hz while moving first observed selection
+about one refresh later relative to its logical sample. At 30 Hz the buffer
+was already released at all 300 ownership checks. Measure both caps before
+judging the pacing and latency cost of queued swaps. [Queued VSync experiment](psp-frame-pacing.md#bounded-follow-up-on-bolse-and-queued-vsync)
 
 When multiple PSP processors are involved, reducing the total amount of computation is not necessarily the objective.
 

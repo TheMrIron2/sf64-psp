@@ -2,11 +2,19 @@
 from pathlib import Path
 
 import os
+import sys
 
 import draw_prep
 
 manual = os.environ.get('NATIVE_BOLSE_MANUAL') == '1'
-capture = os.environ.get('NATIVE_CORNERIA_CAPTURE') == '1'
+pacing = manual and os.environ.get('NATIVE_FRAME_PACING') == '1'
+if pacing:
+    sys.path.insert(0, 'experiments/frame-pacing')
+    from hooks import HOOKS
+else:
+    HOOKS = {}
+
+capture = not pacing and os.environ.get('NATIVE_CORNERIA_CAPTURE') == '1'
 draw_profile = capture and os.environ.get('NATIVE_AQUAS_DRAW_PROFILE') == '1'
 atan_trial = capture and os.environ.get('NATIVE_AQUAS_ATAN_TRIAL') == '1'
 profile = capture and os.environ.get('NATIVE_CORNERIA_PROFILE') == '1'
@@ -20,7 +28,7 @@ exp = 'experiments/native-bolse'
 aquas_header = f'#include "{exp}/aquas-capture.h"\n'
 def edit(source, changes):
     data = Path(source).read_text()
-    for old, new in changes:
+    for old, new in [*changes, *HOOKS.get(source, ())]:
         expected = 6 if source == 'src/engine/fox_bg.c' and 'gSPDisplayList(gMasterDisp++, aCoGroundOnRailsDL)' in old else 1
         if data.count(old) != expected:
             raise ValueError((source, old))
@@ -477,3 +485,7 @@ if not manual:
 
 edit('src/overlays/ovl_i4/fox_bo.c', [('void Bolse_BoBaseShield_Update(', 'extern unsigned gWorldShieldPhase;\nvoid Bolse_BoBaseShield_Update('),
     ('    Lib_Texture_Scroll(aBoBaseShieldTex, 16, 16, 0);\n\n', '    Lib_Texture_Scroll(aBoBaseShieldTex, 16, 16, 0);\n    gWorldShieldPhase=(gWorldShieldPhase+1)&7;\n\n')])
+
+if pacing:
+    for source in ('src/psp/platform.c', 'src/psp/frame_interpolation.c', 'src/psp/audio_output.c'):
+        edit(source, [])

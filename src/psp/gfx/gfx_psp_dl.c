@@ -6429,6 +6429,10 @@ static void psp_gfx_dl_set_hud_anchor(const Gfx* param) {
 
 static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth);
 
+#if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
+#include "gfx_psp_radar.inc.c"
+#endif
+
 #if PSP_GFX_BACKEND_GU
 #include "gfx_psp_aquas_particles.inc.c"
 #endif
@@ -6549,6 +6553,9 @@ static unsigned psp_gfx_dl_submit_ia_rows(PspGfxDlContext* ctx, const Gfx* cmd) 
 
 static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {
     const Gfx* pc = dl;
+#if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
+    const Gfx* radarEnd = NULL;
+#endif
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
     int worldReported = 0;
 #endif
@@ -6650,6 +6657,33 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
         if (World_TryRegionMarker(ctx, cmd)) continue;
+#endif
+#if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
+        if (!depth && opcode == G_NOOP && (cmd->words.w1 & 0xffff0000u) == PSP_RENDERER_DL_RADAR_TAG &&
+            PspGfxBackend_IsGu()) {
+            radarEnd = pc + (u16)cmd->words.w1;
+            continue;
+        }
+        if (radarEnd != NULL) {
+            if (cmd >= radarEnd) {
+                radarEnd = NULL;
+            } else {
+                unsigned count = psp_gfx_dl_radar_count(cmd, radarEnd);
+                if (count > 1 && count * PSP_RADAR_ORB_COMMAND_BUDGET <=
+                                     PSP_GFX_DL_MAX_COMMANDS - ctx->stats.commandCount) {
+#ifdef NATIVE_WORLD_CENSUS
+                    WorldCensusScope radarScope;
+                    if (sCensusMode) World_CensusOpen(&radarScope, ctx, aOrbDL, depth, WC_NATIVE_2D);
+#endif
+                    psp_gfx_dl_submit_radar(ctx, cmd, count);
+#ifdef NATIVE_WORLD_CENSUS
+                    if (sCensusMode) World_CensusClose(&radarScope, depth, count);
+#endif
+                    pc = cmd + count * PSP_RADAR_ORB_COMMANDS;
+                    continue;
+                }
+            }
+        }
 #endif
         if ((opcode == G_NOOP) && PSP_RENDERER_DL_MARKER_MATCH(cmd->words.w1)) {
 #if PSP_GFX_BACKEND_GU

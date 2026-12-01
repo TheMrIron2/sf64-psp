@@ -82,6 +82,10 @@
 #define PSP_RENDERER_DL_HUD_ANCHOR_PARAM(pkt, x, y) \
     gDPNoOpTag((pkt), (((u32) (u16) (x)) << 16) | (u16) (y))
 
+#define PSP_RENDERER_DL_RADAR_TAG 0x52440000u
+#define PSP_RENDERER_DL_RADAR_RANGE(pkt, count) \
+    gDPNoOpTag((pkt), PSP_RENDERER_DL_RADAR_TAG | (u16)(count))
+
 #define PSP_RENDERER_DL_OP_MTXF G_RESERVED0
 #define PSP_RENDERER_DL_OP_INVALIDATE_RGBA16 G_RESERVED1
 #define PSP_RENDERER_DL_MTXF(pkt, m, p) \

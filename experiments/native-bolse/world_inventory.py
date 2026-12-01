@@ -126,8 +126,9 @@ def source_risks(lists, arrays, sources, root):
                 if path != reviewed_tables.get(table):
                     reviewed_tables.pop(table, None)
     asset_files = set(sources.values())
+    radar = Path('src/psp/gfx/gfx_psp_radar.inc.c')
     for path in sorted(Path('src').rglob('*.c')):
-        if path.name.endswith('.inc.c') or (root in path.parents and path not in asset_files):
+        if (path.name.endswith('.inc.c') and path != radar) or (root in path.parents and path not in asset_files):
             continue
         text = comments_removed(path.read_text())
         def hide_definition(match):
@@ -142,7 +143,7 @@ def source_risks(lists, arrays, sources, root):
         except ValueError:
             direct_lists = {
                 Path('src/engine/fox_bg.c'): (
-                    'aCoGroundAllRangeDL', 'aMeBackdropDL', 'aSzBackgroundDL',
+                    'aCoGroundAllRangeDL', 'aMeBackdropDL', 'aSzBackgroundDL', 'aFoGroundDL', 'aKaGroundDL',
                     'aMaTerrainBumpDL', *(f'aMaFloor{i}DL' for i in range(1, 6)),
                 ),
                 Path('src/engine/fox_360.c'): (
@@ -203,6 +204,19 @@ def source_risks(lists, arrays, sources, root):
                 continue
             if name == 'aOrbDL':
                 if kind == 'unknown' and use['line'] == read_only_orb_line:
+                    continue
+                if (path == Path('src/psp/gfx/gfx_psp_dl.c') and
+                        lines[use['line'] - 1].strip() ==
+                        'if (sCensusMode) World_CensusOpen(&radarScope, ctx, aOrbDL, depth, WC_NATIVE_2D);'):
+                    continue
+                if path == radar and lines[use['line'] - 1].strip() in (
+                    'if (aOrbDL[8].words.w0 >> 24 != PSP_GFX_OP_F3D_VTX ||',
+                    'aOrbDL[9].words.w0 != triangles.words.w0 || aOrbDL[9].words.w1 != triangles.words.w1 ||',
+                    '!psp_gfx_dl_is_end(psp_gfx_dl_opcode(aOrbDL + 10))) return 0;',
+                    'cmd[4].words.w0 == call && cmd[4].words.w1 == (uintptr_t)aOrbDL) {',
+                    '__builtin_memcpy(texture, aOrbDL, PSP_RADAR_ORB_TEXTURE_COMMANDS * sizeof(Gfx));',
+                    'psp_gfx_dl_handle_vtx(ctx, aOrbDL + PSP_RADAR_ORB_TEXTURE_COMMANDS);',
+                ):
                     continue
                 if path == Path('src/psp/gfx/gfx_psp_aquas_particles.c'):
                     line = lines[use['line'] - 1].strip()
