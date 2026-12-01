@@ -89,9 +89,24 @@ def source_risks(lists, arrays, sources, root):
                  'gDPLoadTLUT_pal16': 2, 'gDPLoadTLUT_pal256': 1}
     reviewed_tables = {
         'sAqSanadaDLs': Path('src/overlays/ovl_i3/fox_aq.c'),
+        'sEffectTiDustFrames': Path('src/engine/fox_effect.c'),
+        'sSoRockFlareFrames': Path('src/overlays/ovl_i3/fox_so.c'),
+        'sSoFlareS12FrameDLs': Path('src/overlays/ovl_i3/fox_so.c'),
+        'sSoVulkainDebrisDLs': Path('src/engine/fox_edisplay.c'),
+        **{f'sZo{name}DebrisDLs': Path('src/engine/fox_edisplay.c')
+           for name in ('Container', 'Bird', 'ZGull', 'Shrimp', 'Troika', 'Obnema')},
+        **{f'gTi{name}DebrisDLs': Path('src/overlays/ovl_i5/fox_ti.c')
+           for name in ('Rasco', 'DesertCrawler', 'Goras')},
         **{f'sAq{name}DebrisDLs': Path('src/engine/fox_edisplay.c')
            for name in ('AnglerFish', 'Sculpin', 'SpindlyFish', 'Garoa', 'Squid', 'Boulder', 'Coral', 'Jellyfish')},
     }
+    external_tables = {f'gTi{name}DebrisDLs' for name in ('Rasco', 'DesertCrawler', 'Goras')}
+    external_reader = Path('src/engine/fox_edisplay.c')
+    index = r'(?:this->(?:work_046|work_048|unk_4C|animFrame)|type)'
+
+    def strip_table_reads(text, table):
+        return re.sub(rf'gSPDisplayList\(gMasterDisp\+\+, {table}\[{index}\]\);', '', text)
+
     table_pattern = re.compile(rb'\b(?:' + b'|'.join(name.encode() for name in reviewed_tables) + rb')\b')
     declaration = re.compile(rb'(?m)^extern Gfx\* (' + b'|'.join(name.encode() for name in reviewed_tables) +
                              rb')\[\];\r?$')
@@ -100,10 +115,13 @@ def source_risks(lists, arrays, sources, root):
             if path.suffix not in ('.c', '.h', '.s', '.S') or (path.name.endswith('.inc.c') and root in path.parents):
                 continue
             data = path.read_bytes()
-            if path == Path('include/variables.h'):
+            if path in (Path('include/variables.h'), Path('include/i5.h')):
                 data = declaration.sub(b'', data)
             for hit in table_pattern.findall(data):
                 table = hit.decode()
+                if path == external_reader and table in external_tables:
+                    if not re.search(rf'\b{table}\b', strip_table_reads(data.decode(), table)):
+                        continue
                 if path != reviewed_tables.get(table):
                     reviewed_tables.pop(table, None)
     asset_files = set(sources.values())
@@ -123,7 +141,11 @@ def source_risks(lists, arrays, sources, root):
         except ValueError:
             direct_lists = {
                 Path('src/engine/fox_bg.c'): ('aCoGroundAllRangeDL', 'aMeBackdropDL', 'aSzBackgroundDL'),
-                Path('src/engine/fox_360.c'): ('aSzInvaderIIIDL', 'aKattShipDL'),
+                Path('src/engine/fox_360.c'): (
+                    'aSzInvaderIIIDL', 'aKattShipDL', 'aFoInvaderIDL', 'aVenomFighter1DL',
+                    'aKaEnemyDL', 'aKaEnemyLowPolyDL', 'aKaCornerianFighterDL',
+                    'aStarWolfStandardShipDL', 'aStarWolfUpgradedShipDL',
+                ),
                 Path('src/overlays/ovl_i4/fox_sz.c'): ('aSzSpaceJunk2DL', 'aSzSpaceJunk4DL'),
             }
             for name in direct_lists.get(path, ()):
@@ -152,8 +174,10 @@ def source_risks(lists, arrays, sources, root):
             initializer = re.search(rf'Gfx\* {table}\[\d*\]\s*=\s*\{{[^}}]*\}};', text)
             if initializer:
                 remainder = text[:initializer.start()] + text[initializer.end():]
-                index = r'(?:this->work_048|type)' if table in reviewed_tables else r'[^\]\n]+'
-                remainder = re.sub(rf'gSPDisplayList\(gMasterDisp\+\+, {table}\[{index}\]\);', '', remainder)
+                if table in reviewed_tables:
+                    remainder = strip_table_reads(remainder, table)
+                else:
+                    remainder = re.sub(rf'gSPDisplayList\(gMasterDisp\+\+, {table}\[[^\]\n]+\]\);', '', remainder)
                 if not re.search(rf'\b{table}\b', remainder):
                     table_ranges.append((text.count('\n', 0, initializer.start()) + 1,
                                          text.count('\n', 0, initializer.end()) + 1))

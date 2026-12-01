@@ -76,18 +76,21 @@ class Packages:
         header.append('static unsigned World_PackageForLevel(int level) {')
         header.append('    switch (level) {')
         for name, policy in POLICY['missions'].items():
-            header.append(f'        case {policy["level"]}: return {self.ids[name] + 1};')
+            for level in (policy['level'], *policy.get('level_aliases', ())):
+                header.append(f'        case {level}: return {self.ids[name] + 1};')
         header.extend(['        default: return 0;', '    }', '}'])
         header.append('unsigned World_MissionFlags(int level) {')
         header.append('    switch (level) {')
         for policy in POLICY['missions'].values():
             flags = {'ordered': 'WORLD_POLICY_ORDERED', 'bolse': 'WORLD_POLICY_BOLSE'}[policy['renderer']]
-            header.append(f'        case {policy["level"]}: return {flags} | WORLD_POLICY_CENSUS;')
+            for level in (policy['level'], *policy.get('level_aliases', ())):
+                header.append(f'        case {level}: return {flags} | WORLD_POLICY_CENSUS;')
         header.extend(['        default: return 0;', '    }', '}'])
         header.append('const char* World_MissionLabel(int level) {')
         header.append('    switch (level) {')
         for name, policy in POLICY['missions'].items():
-            header.append(f'        case {policy["level"]}: return "{name[:2].upper()}";')
+            for level in (policy['level'], *policy.get('level_aliases', ())):
+                header.append(f'        case {level}: return "{name[:2].upper()}";')
         header.extend(['        default: return "GU";', '    }', '}'])
         shared = len(self.payloads[0])
         report = dict(format=1, signature=signature.hex(), archive_bytes=16 + len(contents),

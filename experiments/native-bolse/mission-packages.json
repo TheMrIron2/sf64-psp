@@ -3,7 +3,11 @@
     "ast_common",
     "ast_arwing",
     "ast_enmy_space",
-    "ast_great_fox"
+    "ast_great_fox",
+    "ast_enmy_planet",
+    "ast_landmaster",
+    "ast_star_wolf",
+    "ast_warp_zone"
   ],
   "shared_models": [
     "aKattShipDL",
@@ -19,8 +23,7 @@
       "level": "LEVEL_CORNERIA",
       "groups": [
         "ast_corneria",
-        "ast_bg_planet",
-        "ast_enmy_planet"
+        "ast_bg_planet"
       ],
       "renderer": "ordered"
     },
@@ -28,8 +31,7 @@
       "level": "LEVEL_BOLSE",
       "groups": [
         "ast_bolse",
-        "ast_bg_space",
-        "ast_star_wolf"
+        "ast_bg_space"
       ],
       "renderer": "bolse"
     },
@@ -88,6 +90,229 @@
       "defer_assets": {
         "aSzBackgroundDL": "draws before the ordered region in the backdrop pass"
       }
+    },
+    "sector_x": {
+      "level": "LEVEL_SECTOR_X",
+      "renderer": "ordered",
+      "groups": [
+        "ast_sector_x"
+      ],
+      "auto_groups": [
+        "ast_sector_x",
+        "ast_warp_zone"
+      ],
+      "clip_groups": [
+        "ast_sector_x",
+        "ast_warp_zone"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aSxBackdropDL": "draws before the ordered region in the backdrop pass",
+        "aWzBackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "area_6": {
+      "level": "LEVEL_AREA_6",
+      "renderer": "ordered",
+      "groups": [
+        "ast_area_6"
+      ],
+      "auto_groups": [
+        "ast_area_6"
+      ],
+      "clip_groups": [
+        "ast_area_6"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aA6BackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "sector_y": {
+      "level": "LEVEL_SECTOR_Y",
+      "renderer": "ordered",
+      "groups": [
+        "ast_sector_y"
+      ],
+      "auto_groups": [
+        "ast_sector_y"
+      ],
+      "clip_groups": [
+        "ast_sector_y"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aSyBackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "venom_1": {
+      "level": "LEVEL_VENOM_1",
+      "renderer": "ordered",
+      "groups": [
+        "ast_venom_1",
+        "ast_ve1_boss"
+      ],
+      "auto_groups": [
+        "ast_venom_1",
+        "ast_ve1_boss"
+      ],
+      "clip_groups": [
+        "ast_venom_1",
+        "ast_ve1_boss"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aVe1BackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "solar": {
+      "level": "LEVEL_SOLAR",
+      "renderer": "ordered",
+      "groups": [
+        "ast_solar"
+      ],
+      "auto_groups": [
+        "ast_solar"
+      ],
+      "clip_groups": [
+        "ast_solar"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aSoBackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "zoness": {
+      "level": "LEVEL_ZONESS",
+      "renderer": "ordered",
+      "groups": [
+        "ast_zoness"
+      ],
+      "auto_groups": [
+        "ast_zoness"
+      ],
+      "clip_groups": [
+        "ast_zoness"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aZoBackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "macbeth": {
+      "level": "LEVEL_MACBETH",
+      "renderer": "ordered",
+      "groups": [
+        "ast_macbeth"
+      ],
+      "auto_groups": [
+        "ast_macbeth"
+      ],
+      "clip_groups": [
+        "ast_macbeth"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aMaBackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "titania": {
+      "level": "LEVEL_TITANIA",
+      "renderer": "ordered",
+      "groups": [
+        "ast_titania",
+        "ast_7_ti_1",
+        "ast_7_ti_2",
+        "ast_8_ti",
+        "ast_9_ti",
+        "ast_A_ti"
+      ],
+      "auto_groups": [
+        "ast_titania",
+        "ast_7_ti_1",
+        "ast_7_ti_2",
+        "ast_8_ti",
+        "ast_9_ti",
+        "ast_A_ti",
+        "ast_landmaster",
+        "ast_enmy_planet"
+      ],
+      "clip_groups": [
+        "ast_titania",
+        "ast_7_ti_1",
+        "ast_7_ti_2",
+        "ast_8_ti",
+        "ast_9_ti",
+        "ast_A_ti",
+        "ast_landmaster",
+        "ast_enmy_planet"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aTiBackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "fortuna": {
+      "level": "LEVEL_FORTUNA",
+      "renderer": "ordered",
+      "groups": [
+        "ast_fortuna"
+      ],
+      "auto_groups": [
+        "ast_fortuna",
+        "ast_star_wolf"
+      ],
+      "clip_groups": [
+        "ast_fortuna",
+        "ast_star_wolf"
+      ],
+      "ordered_reuse": ["aStarWolfStandardShipDL"],
+      "all_variants": true,
+      "defer_assets": {
+        "aFoBackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "katina": {
+      "level": "LEVEL_KATINA",
+      "renderer": "ordered",
+      "groups": [
+        "ast_katina"
+      ],
+      "auto_groups": [
+        "ast_katina"
+      ],
+      "clip_groups": [
+        "ast_katina"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aKaBackdropDL": "draws before the ordered region in the backdrop pass"
+      }
+    },
+    "venom_2": {
+      "level": "LEVEL_VENOM_2",
+      "renderer": "ordered",
+      "groups": [
+        "ast_venom_2",
+        "ast_andross"
+      ],
+      "auto_groups": [
+        "ast_venom_2",
+        "ast_andross"
+      ],
+      "clip_groups": [
+        "ast_venom_2",
+        "ast_andross"
+      ],
+      "all_variants": true,
+      "defer_assets": {
+        "aVe2BackdropDL": "draws before the ordered region in the backdrop pass",
+        "aVe2AndBrainBackdropDL": "draws before the ordered region in the backdrop pass",
+        "aAndBackdropDL": "draws before the ordered region in the backdrop pass"
+      },
+      "level_aliases": [
+        "LEVEL_VENOM_ANDROSS"
+      ]
     }
   }
 }

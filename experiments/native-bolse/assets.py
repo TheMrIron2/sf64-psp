@@ -56,6 +56,7 @@ names |= corneria_models
 lists, arrays, sources = extract_assets(ROOT)
 auto_groups = set(args.auto_group)
 policy_variants = {}
+all_variant_groups = set()
 deferred_assets = {}
 ordered_reuse = set()
 particle_models = set()
@@ -64,6 +65,8 @@ if args.residency:
     for mission in POLICY['missions'].values():
         auto_groups.update(mission.get('auto_groups', ()))
         policy_variants.update(mission.get('variants', {}))
+        if mission.get('all_variants'):
+            all_variant_groups.update(mission.get('auto_groups', ()))
         deferred_assets.update(mission.get('defer_assets', {}))
         ordered_reuse.update(mission.get('ordered_reuse', ()))
         particle_models.update(mission.get('particle_models', ()))
@@ -669,7 +672,8 @@ if args.inventory or args.auto_group or args.selection:
             row['compilation_deferred'] = deferred_assets[name]
             return
         requested[name, next(iter(row['variants']))] = None
-        for variant in policy_variants.get(name, ()):
+        variants = row['variants'] if row['group'] in all_variant_groups else policy_variants.get(name, ())
+        for variant in variants:
             if variant not in row['variants']:
                 raise ValueError(f'mission variant is not qualified: {name} / {variant}')
             requested[name, variant] = None
