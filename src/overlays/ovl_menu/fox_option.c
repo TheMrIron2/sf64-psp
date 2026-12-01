@@ -880,6 +880,15 @@ void Option_MainMenu_Setup(void) {
     D_menu_801B9198.unk_4 = 0;
 }
 
+#ifdef TARGET_PSP
+// D-pad left/right toggles the Expert cards that the stick normally moves
+static bool Option_Input_ExpertDPad(s32* cursor) {
+    if (!(gControllerPress[gMainController].button & (L_CBUTTONS | R_CBUTTONS))) return false;
+    *cursor = !*cursor;
+    return true;
+}
+#endif
+
 void Option_MainMenu_Update(void) {
     s32 i;
     f32 var_fs0;
@@ -942,7 +951,14 @@ void Option_MainMenu_Update(void) {
             // clang-format on
 
             if ((sMainMenuCursor == OPTION_MAP) && sExpertModesEnabled &&
-                Option_Input_MoveCursor_Y(&sExpertModeCursor, 1, 0, 0, 20, 5, 4, gMainController, &D_menu_801B9190)) {
+#ifdef TARGET_PSP
+                (Option_Input_ExpertDPad(&sExpertModeCursor) ||
+#endif
+                Option_Input_MoveCursor_Y(&sExpertModeCursor, 1, 0, 0, 20, 5, 4, gMainController, &D_menu_801B9190)
+#ifdef TARGET_PSP
+                )
+#endif
+                ) {
                 AUDIO_PLAY_SFX(NA_SE_ARWING_CURSOR, gDefaultSfxSource, 4);
                 if (sExpertModeCursor) {
                     sOptionCardList[OPTION_MAP].tex.texture = aExpertCardTex;
@@ -961,7 +977,14 @@ void Option_MainMenu_Update(void) {
             }
 
             if ((sMainMenuCursor == OPTION_SOUND) && sExpertModesEnabled &&
-                Option_Input_MoveCursor_Y(&sExpertSoundCursor, 1, 0, 0, 20, 5, 4, gMainController, &D_menu_801B9198)) {
+#ifdef TARGET_PSP
+                (Option_Input_ExpertDPad(&sExpertSoundCursor) ||
+#endif
+                Option_Input_MoveCursor_Y(&sExpertSoundCursor, 1, 0, 0, 20, 5, 4, gMainController, &D_menu_801B9198)
+#ifdef TARGET_PSP
+                )
+#endif
+                ) {
                 AUDIO_PLAY_SFX(NA_SE_ARWING_CURSOR, gDefaultSfxSource, 4);
                 if (sExpertSoundCursor) {
                     sOptionCardList[OPTION_SOUND].tex.texture = aExpertCardTex;
