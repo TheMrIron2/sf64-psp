@@ -3510,3 +3510,14 @@ Precomputing the exact coefficients of the arctangent recurrence cut
 0.155 ms from dense Sculpin draw generation in the paired run. It left
 delivery at 53.687 FPS and expanded the routine from 196 to 836 bytes.
 The playable build keeps the scalar loop.
+
+## Direct secondary light direction
+
+The [Aquas second-light comparison](native-world-second-light.md)
+removed two angle conversions by rotating the already normalised light
+direction into view space. Caching the camera rotation by effective
+roll, pitch and yaw avoids repeated setup across lights in a view.
+The paired PSP run saved 1.532 ms in producer draw generation and
+delivered 56.042 FPS from 54.599. Four captured framebuffers matched.
+One-unit packed-direction differences in the host probe limit the
+change to GU Fast.

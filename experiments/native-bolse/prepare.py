@@ -222,6 +222,10 @@ if manual:
                 }
                 gSPDisplayList(gMasterDisp++, aCoGroundOnRailsDL);''')])
     edit('src/engine/fox_edisplay.c', [
+        *([('#include "global.h"', '#include "global.h"\n' + aquas_header),
+           ('!PspSettings_UseFastGraphics() || !Display_SecondLightDirectionFast',
+            "gAquasMode != 's' || !Display_SecondLightDirectionFast")]
+          if capture else []),
         ('void Object_DrawAll(s32 cullDirection) {',
          f'#include "{exp}/world.h"\nvoid Object_DrawAll(s32 cullDirection) {{\n'
          '    WORLD_SOURCE(cullDirection < 0 ? WORLD_SOURCE_REFLECTED : WORLD_SOURCE_SCENERY);'),

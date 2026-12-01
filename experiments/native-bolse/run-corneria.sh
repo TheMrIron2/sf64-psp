@@ -17,7 +17,7 @@ sha256sum "$app/starfox64.psp.prx" > "$out/sha256.txt"
 for mode in "$@"; do
     files=(corneria-run.csv corneria-done.txt)
     limit=135
-    if [[ $mode == [apqtwxyz] ]]; then
+    if [[ $mode == [apqrstwxyz] ]]; then
         files=(aquas-presentations.csv aquas-wakes.csv aquas-done.txt)
         limit=280
     fi

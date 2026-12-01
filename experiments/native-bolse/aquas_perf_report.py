@@ -80,18 +80,40 @@ def producer_report(directory, first, last):
           [[multiply[k] / multiply['calls_per_arm'] for k in ('scalar_us', 'staged_us', 'aligned_us')]])
 
 
-def compare_images(left, right):
+def compare_images(left, right, require_exact=True):
     ticks = (3760, 3780, 3820, 3851)
     width, height, overlay = 480, 272, 18
+    results = []
     for tick in ticks:
         name = f'corneria-view-{tick}.rgb565'
         a, b = (path.joinpath(name).read_bytes() for path in (left, right))
         if len(a) != width * height * 2 or len(b) != len(a):
             raise ValueError(f'Unexpected framebuffer dimensions at tick {tick}')
-        if a[width * overlay * 2:] != b[width * overlay * 2:]:
-            raise ValueError(f'Framebuffer differs below the overlay at tick {tick}')
-    print(f'All {len(ticks)} paired RGB565 framebuffers match below the {overlay}-line overlay.\n')
-
+        crop = width * overlay * 2
+        if require_exact:
+            if a[crop:] != b[crop:]:
+                raise ValueError(f'Framebuffer differs below the overlay at tick {tick}')
+            continue
+        changed = 0
+        significant = 0
+        maximum = [0, 0, 0]
+        for offset in range(crop, len(a), 2):
+            first = a[offset] | a[offset + 1] << 8
+            second = b[offset] | b[offset + 1] << 8
+            if first == second:
+                continue
+            changed += 1
+            delta = [abs(((first >> shift) & mask) - ((second >> shift) & mask))
+                     for shift, mask in ((0, 31), (5, 63), (11, 31))]
+            significant += max(delta) > 1
+            maximum = [max(old, new) for old, new in zip(maximum, delta)]
+        results.append((tick, changed, significant, '/'.join(map(str, maximum))))
+    if require_exact:
+        print(f'All {len(ticks)} paired RGB565 framebuffers match below the {overlay}-line overlay.\n')
+    else:
+        print(f'## Paired RGB565 framebuffers below the {overlay}-line overlay\n')
+        table(('Changed pixels', 'Pixels changing by more than one code', 'Maximum R/G/B delta'),
+              [r[0] for r in results], list(zip(*(r[1:] for r in results))))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -101,7 +123,9 @@ def main():
     parser.add_argument('--baseline-diagnostic', type=Path)
     parser.add_argument('--ordered-comparison', action='store_true')
     parser.add_argument('--producer', type=Path)
-    parser.add_argument('--paired-visual', action='store_true')
+    visual = parser.add_mutually_exclusive_group()
+    visual.add_argument('--paired-visual', action='store_true')
+    visual.add_argument('--visual-diff', action='store_true')
     parser.add_argument('--labels', nargs=2, metavar=('BASELINE', 'CANDIDATE'))
     parser.add_argument('--first', type=int, default=3740)
     parser.add_argument('--last', type=int, default=3890)
@@ -121,7 +145,7 @@ def main():
     recorded = [signatures(r) for r in presentations]
     shared_ticks = set.intersection(*(set(r) for r in recorded))
     mismatches = [tick for tick in sorted(shared_ticks) if len({r[tick] for r in recorded}) > 1]
-    if args.paired_visual and shared_ticks != set(range(args.first, args.last + 1)):
+    if (args.paired_visual or args.visual_diff) and shared_ticks != set(range(args.first, args.last + 1)):
         parser.error('paired validation needs matching gameplay signatures at every requested tick')
     if mismatches or not shared_ticks:
         parser.error(f'fixture signatures differ at {mismatches[:10]}' if mismatches else 'no shared simulation ticks')
@@ -208,8 +232,8 @@ def main():
         if any(producer.get(tick) != recorded[0][tick] for tick in shared_ticks):
             parser.error('producer diagnosis does not match the clean gameplay signatures')
         producer_report(args.producer, first, last)
-    if args.paired_visual:
-        compare_images(args.stock, args.ordered)
+    if args.paired_visual or args.visual_diff:
+        compare_images(args.stock, args.ordered, require_exact=args.paired_visual)
 
 
 if __name__ == '__main__':

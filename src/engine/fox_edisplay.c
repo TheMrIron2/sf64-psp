@@ -35,6 +35,7 @@
 #ifdef TARGET_PSP
 #include "src/psp/frame_interpolation.h"
 #include "src/psp/renderer.h"
+extern int PspSettings_UseFastGraphics(void);
 #endif
 
 Vec3f D_edisplay_801615D0;
@@ -1652,18 +1653,64 @@ void Scenery360_Draw(Scenery360* this) {
     }
 }
 
+static void Display_SecondLightDirection(const Vec3f* delta, Vec3f* direction) {
+    f32 yaw = Math_Atan2F(delta->x, delta->z);
+    f32 pitch = -Math_Atan2F(delta->y, sqrtf(SQ(delta->x) + SQ(delta->z)));
+    Vec3f forward = { 0.0f, 0.0f, -100.0f };
+
+    Matrix_Push(&gCalcMatrix);
+    Matrix_RotateZ(gCalcMatrix, gPlayer[gPlayerNum].camRoll * D_ctx_80177950 * M_DTOR, MTXF_NEW);
+    Matrix_RotateX(gCalcMatrix, -gPlayer[gPlayerNum].camPitch, MTXF_APPLY);
+    Matrix_RotateY(gCalcMatrix, gPlayer[gPlayerNum].camYaw + yaw, MTXF_APPLY);
+    Matrix_RotateX(gCalcMatrix, pitch, MTXF_APPLY);
+    Matrix_MultVec3fNoTranslate(gCalcMatrix, &forward, direction);
+    Matrix_Pop(&gCalcMatrix);
+}
+
+#ifdef TARGET_PSP
+static bool Display_SecondLightDirectionFast(const Vec3f* delta, f32 distance, Vec3f* direction) {
+    static Matrix camera;
+    static f32 cachedRoll, cachedPitch, cachedYaw;
+    static bool valid;
+    f32 roll = gPlayer[gPlayerNum].camRoll * D_ctx_80177950 * M_DTOR;
+    f32 pitch = -gPlayer[gPlayerNum].camPitch;
+    f32 yaw = gPlayer[gPlayerNum].camYaw;
+    Vec3f scaled;
+    f32 scale;
+
+    if (!(distance >= 0.001f) || !__builtin_isfinite(distance) ||
+        !(fabsf(roll) <= 8.0f * M_PI && fabsf(pitch) <= 8.0f * M_PI && fabsf(yaw) <= 8.0f * M_PI)) {
+        return false;
+    }
+
+    if (!valid || cachedRoll != roll || cachedPitch != pitch || cachedYaw != yaw) {
+        Matrix_RotateZ(&camera, roll, MTXF_NEW);
+        Matrix_RotateX(&camera, pitch, MTXF_APPLY);
+        Matrix_RotateY(&camera, yaw, MTXF_APPLY);
+        cachedRoll = roll;
+        cachedPitch = pitch;
+        cachedYaw = yaw;
+        valid = true;
+    }
+
+    // Rotate the reversed light direction into view space
+    scale = -100.0f / distance;
+    scaled.x = delta->x * scale;
+    scaled.y = delta->y * scale;
+    scaled.z = delta->z * scale;
+    Matrix_MultVec3fNoTranslate(&camera, &scaled, direction);
+    return true;
+}
+#endif
+
 void Display_SetSecondLight(Vec3f* pos) {
     Vec3f sp9C;
-    f32 sp98;
-    f32 sp94;
     f32 lightDist;
     Vec3f sp84;
     f32 temp1;
     f32 temp2;
     f32 lightFade;
-    Vec3f sp6C;
     f32 temp3;
-    f32 pad;
 
     if (gLight3Brightness > 0.01f) {
         sp9C.x = pos->x - gLight3x;
@@ -1687,22 +1734,12 @@ void Display_SetSecondLight(Vec3f* pos) {
             lightFade = 1.0f;
         }
 
-        sp94 = Math_Atan2F(sp9C.x, sp9C.z);
-        sp98 = -Math_Atan2F(sp9C.y, sqrtf(SQ(sp9C.x) + SQ(sp9C.z)));
-
-        Matrix_Push(&gCalcMatrix);
-        Matrix_RotateZ(gCalcMatrix, gPlayer[gPlayerNum].camRoll * D_ctx_80177950 * M_DTOR, MTXF_NEW);
-        Matrix_RotateX(gCalcMatrix, -gPlayer[gPlayerNum].camPitch, MTXF_APPLY);
-        Matrix_RotateY(gCalcMatrix, gPlayer[gPlayerNum].camYaw + sp94, MTXF_APPLY);
-        Matrix_RotateX(gCalcMatrix, sp98, MTXF_APPLY);
-
-        sp6C.x = 0.0f;
-        sp6C.y = 0.0f;
-        sp6C.z = -100.0f;
-
-        Matrix_MultVec3fNoTranslate(gCalcMatrix, &sp6C, &sp84);
-
-        Matrix_Pop(&gCalcMatrix);
+#ifdef TARGET_PSP
+        if (!PspSettings_UseFastGraphics() || !Display_SecondLightDirectionFast(&sp9C, lightDist, &sp84))
+#endif
+        {
+            Display_SecondLightDirection(&sp9C, &sp84);
+        }
 
         temp1 = gLight3R * gLight3Brightness * lightFade;
         temp2 = gLight3G * gLight3Brightness * lightFade;
