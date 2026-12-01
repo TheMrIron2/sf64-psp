@@ -1,4 +1,5 @@
 #include "sys.h"
+#include "context.h"
 
 OSContPad gControllerHold[4];
 OSContPad gControllerPress[4];
@@ -44,6 +45,16 @@ void Controller_AddDeadZone(s32 contrNum) {
     if (var_v0 < -60) {
         var_v0 = -60;
     }
+#ifdef TARGET_PSP
+    // Let the D-pad navigate menu cursors that only read the stick
+    if (gGameState == GSTATE_MENU && contrNum == gMainController) {
+        if (gControllerHold[contrNum].button & U_CBUTTONS) {
+            var_v0 = 60;
+        } else if (gControllerHold[contrNum].button & D_CBUTTONS) {
+            var_v0 = -60;
+        }
+    }
+#endif
     gControllerPress[contrNum].stick_x = var_a0;
     gControllerPress[contrNum].stick_y = var_v0;
 }

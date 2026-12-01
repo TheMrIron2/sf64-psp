@@ -2,6 +2,7 @@
 #define PSP_SETTINGS_H
 
 #include <n64psp/display.h>
+#include "src/psp/audio_mode.h"
 #include "src/psp/gfx/gfx_psp_backend.h"
 
 typedef enum {
@@ -24,6 +25,8 @@ int PspSettings_PrepareGePersistentVertices(void);
 PspGraphicsQuality PspSettings_GetGraphicsQuality(void);
 PspGraphicsQuality PspSettings_GetActiveGraphicsQuality(void);
 void PspSettings_SetGraphicsQuality(PspGraphicsQuality quality);
+PspAudioMode PspSettings_GetAudioMode(void);
+void PspSettings_SetAudioMode(PspAudioMode mode);
 void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault);
 PspGfxBackendKind PspSettings_GetGraphicsBackend(void);
 int PspSettings_SetGraphicsBackend(PspGfxBackendKind backend);

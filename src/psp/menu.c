@@ -20,7 +20,7 @@
 
 void Versus_LeaveMultiplayer(void);
 
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
 #include "experiments/native-bolse/world.h"
 #endif
 #define MENU_ROWS 12
@@ -216,7 +216,7 @@ static int menu_rows(void) {
     if (sScreen == MENU_MAIN) return 3 + !!PSP_MENU_DIAGNOSTICS + sHostingContinued + 2 * PspSpectate_IsWatching() + PspNetStats_Available();
     if (sScreen == MENU_GRAPHICS) {
         return 3 + !!PSP_FPS_OVERLAY + PSP_GFX_BACKEND_SELECTABLE
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
             + 1
 #endif
             ;
@@ -311,10 +311,11 @@ void PspMenu_Update(u32 pressed) {
         else if (activate && sSelected == 6) sStatsAction = 2;
         else if (activate && sSelected == 7) { sScreen = MENU_MAIN; sSelected = 0; }
     } else if (sScreen == MENU_SETTINGS) {
-        if (sSelected == 0) PspAudioMode_Request((PspAudioMode_GetRequested() + direction + PSP_AUDIO_MODE_COUNT) % PSP_AUDIO_MODE_COUNT);
+        if (sSelected == 0) PspSettings_SetAudioMode(
+            (PspAudioMode) ((PspSettings_GetAudioMode() + direction + PSP_AUDIO_MODE_COUNT) % PSP_AUDIO_MODE_COUNT));
         else sColour = (sColour + direction + 3) % 3;
     } else if (sScreen == MENU_GRAPHICS) {
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
         if (sSelected == menu_rows() - 1) {
             gCorneriaTrial = (gCorneriaTrial + direction + WORLD_CORNERIA_MODE_COUNT) % WORLD_CORNERIA_MODE_COUNT;
         } else
@@ -628,7 +629,7 @@ void PspMenu_Publish(void) {
         static const char* const audio[] = { "Off", "Sync", "Async (fast)" };
         static const char* const colours[] = { "Green", "Red", "Blue" };
         snprintf(view.title, MENU_TEXT, "%s", "Settings");
-        ROW("Audio: %s", audio[PspAudioMode_GetRequested()]);
+        ROW("Audio: %s", audio[PspSettings_GetAudioMode()]);
         ROW("Colour: %s", colours[sColour]);
         if (PspAudioMode_GetRequested() != PspAudioMode_GetActive())
             snprintf(view.status, MENU_TEXT, "%s", "Switching audio...");
@@ -646,7 +647,7 @@ void PspMenu_Publish(void) {
 #if PSP_FPS_OVERLAY
         ROW("Performance overlay: %s", PspSettings_PerformanceVisible() ? "On" : "Off");
 #endif
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
         static const char* const trialModes[] = { "Off (Fast GU)", "On", "On + log", "Retained only" };
         ROW("World packets: %s", trialModes[gCorneriaTrial]);
 #endif
