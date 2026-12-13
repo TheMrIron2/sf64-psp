@@ -44,6 +44,8 @@ Following the philosophy of Dreamcast's SH4ZAM library:
 
 Be ambitious in exploiting the PSP's hardware. Prefer eliminating work and transferring responsibility for entire processing stages over accelerating isolated operations. Consider the GE, VFPU, ME and VME as complementary resources. Measure the complete cost of an optimisation, including preparation, memory traffic, cache maintenance, synchronisation and execution. A rejected implementation does not necessarily invalidate the underlying hardware capability.
 
+Physical PSP hardware is the primary optimisation target. Preserve a functional execution path when ME or VME access is unavailable (emulator and PS Vita). Prefer shared processing interfaces with hardware-specific implementations. The fallback shouldn't expect equivalent performance, but the engine must not fundamentally depend on ME/VME availability.
+
 ## Validation
 
 - Build the PSP target after changes. (You may use -j$(nproc) to compile faster)
