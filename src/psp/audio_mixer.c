@@ -356,6 +356,16 @@ void aSetLoopImpl(ADPCM_STATE* adpcm_loop_state) {
 
 #ifndef SSE2_AVAILABLE
 
+// Keep the low word in LO across the predictor sum
+static inline int32_t adpcm_madd(int32_t sum, int16_t coefficient, int16_t sample) {
+#if defined(TARGET_PSP) && defined(__mips__)
+    __asm__("madd %1, %2" : "+l"(sum) : "r"((int32_t) coefficient), "r"((int32_t) sample) : "hi");
+    return sum;
+#else
+    return (int32_t) ((uint32_t) sum + (uint32_t) (coefficient * sample));
+#endif
+}
+
 void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state) {
 #if PSP_LOG_ENABLED
     static s32 sLoggedAdpcmDecode;
@@ -404,10 +414,18 @@ void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state) {
                     ins[j * 2 + 1] = (((*in++ & 0xf) << 28) >> 28) << shift;
                 }
             }
+#if defined(TARGET_PSP)
+#pragma GCC unroll 8
+#endif
             for (j = 0; j < 8; j++) {
-                int32_t acc = tbl[0][j] * prev2 + tbl[1][j] * prev1 + (ins[j] << 11);
+                int32_t acc = ins[j] * 2048;
+                acc = adpcm_madd(acc, tbl[0][j], prev2);
+                acc = adpcm_madd(acc, tbl[1][j], prev1);
+#if defined(TARGET_PSP)
+#pragma GCC unroll 8
+#endif
                 for (k = 0; k < j; k++) {
-                    acc += tbl[1][((j - k) - 1)] * ins[k];
+                    acc = adpcm_madd(acc, tbl[1][j - k - 1], ins[k]);
                 }
                 acc >>= 11;
                 *out++ = clamp16(acc);

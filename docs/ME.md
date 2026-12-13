@@ -1,0 +1,460 @@
+# Media Engine research
+
+[Build and replay instructions](../experiments/audio-capacity/README.md)
+include the exact host tests, fixture modes, report commands and quiet
+campaign packaging. Use the script in the branch for reproductions.
+
+## Baseline and evidence
+
+This notebook separates implementation observations, historical console data,
+new PSPLink measurements and proposals. See [VME](VME.md) for the datapath.
+The starting point is native `51ed6b08efd42ddb80f3148923b085afddd5a408`,
+also the remote head at branch creation. Existing local campaign and n64psp
+changes travelled with it. The preserved GU campaign under
+`build/experiments/audio-optimisation/reference/` is the original
+`build/psp/campaign-release/` package. Verify with `sha256sum -c sha256.txt`
+inside that directory. EBOOT SHA-256 starts `43e1e880f4275d74`, kcall
+`3f35bdcea388a5d9`. The newer manual build had the FPS overlay enabled.
+It is archived separately as `manual-before`.
+
+## SF64 task contract
+
+Read `src/audio/audio_thread.c:AudioThread_CreateTask`,
+`src/psp/audio_me.c:meLibOnProcess` and `src/psp/audio_output.c:psp_audio_output_thread`.
+The producer waits before reuse, commits the previous reserved PCM in Async,
+handles game commands and builds an ABI list with AudioSynth_Update. Sync mixes
+on Allegrex. Off bypasses synthesis. Async publishes the command list and
+referenced inputs with writeback, drains the completion semaphore and publishes
+RUN through an uncached mailbox. The ME invalidates inputs, interprets, validates
+the mixer, writes back outputs and mixer, synchronises, publishes IDLE and
+optionally interrupts Allegrex. The consumer invalidates writes. A 32 kHz
+stereo queue targets three blocks, including the block held across blocking
+output. An empty queue at return is a starvation indicator. It cannot certify
+an audible DAC underrun.
+
+Completion observation includes the delay until the next producer demand.
+Separately time the ME around input, interpreter and output using its own
+Count register. Calibrate against successive Allegrex publication times.
+Compare service with both block duration and actual next demand. Keep sampled
+opcode timings out of the clean task distribution and export after the window.
+Use the seeded frame-pacing fixture with GU Fast at 333 MHz.
+
+## Processor and publication
+
+**External sources.** The [survival guide](https://github.com/TheMrIron2/psp-survival-guide/blob/fe2d4001d1ae92fed9aaf6c5efca550f2de085f2/optimisation.md)
+describes the ME as a second MIPS processor without Allegrex VFPU, with
+2 MiB local RAM on Phat and 4 MiB on later systems. That includes memory
+used by the runtime. Do not equate this with GE VRAM or assume all of it
+is allocatable. Scalar integer, HI/LO MADD and scalar FPU use have working
+examples in OOT. Preserve FCSR across workload changes. Check the linked
+call graph for VFPU, libc copies, profiling, kernel stubs and implicit
+compiler helpers. Use explicit ME-safe implementations. A C fallback
+executed on Allegrex establishes neither ME instruction safety nor ME speed.
+
+See [custom core](https://github.com/mcidclan/psp-media-engine-custom-core/tree/fe871e12754060f3b42fbca6b251bb8ee3ade453)
+`hw-registers.h`, `me-core.h`, `me-lib.c` and `me-core-mapper.h`.
+The mapper uses model-specific tables, ME local base zero, main RAM via
+the configured mapping and user uncached alias bit 0x40000000. Keep the
+64-byte line as the transfer unit including the final padding. A sync
+orders access but cannot publish dirty cache contents. A cached stale
+writer can undo an uncached update later. Align inputs, outputs, metadata
+and allocator strides, assign one writer per line and never invalidate a
+line containing unrelated dirty bytes. Publish code before executing a
+new image and handle instruction cache independently. Cache capacities,
+replacement, contention and cross-model timing remain unmeasured here.
+
+**SF64 implementation history.** Initial worker
+`174cd1483f3d42ec1d7190f025d882e607d98860`, range publication and semaphores
+`0c49a1dd54a8897ac87e6571b0d8bb2f84bd2ae2`, runtime modes
+`2f12fe98e30de5ab6c0316e56ca95d874600b3bd`. See PspAudioMe_Boot and
+PspAudioMe_Init in `src/psp/audio_me.c`. The mapped core and kcall start
+the BOOTING worker. Allegrex releases it, waits for READY and sets up the
+optional completion interrupt. The worker polls when idle. Unoccupied
+service time does not imply a sleeping core. The 250 ms watchdog and
+10 ms interrupt recovery interval are fault handling, far beyond a block.
+STOP leads to HALTED in the worker. A request to stop is not proof of
+termination. Current mode switching drains audio and transfers mixer
+ownership. A still-running job bars CPU fallback. A future graphics worker
+must acknowledge cancellation and release GE references separately.
+
+**Alternative launch model.** [MIST](https://github.com/mcidclan/psp-media-engine-mist/tree/5c5743fcfbd237e43b40e783d314a1f8edbe1b60)
+README and `samples/poc-mist-vme` describe asynchronous custom tasks under
+the firmware wrapper. The author reports working suspend on Phat and Slim
+and requires a persistent loop to exit before sleep or another ME syscall.
+This is a lifecycle alternative to investigate independently of DSP kernels.
+
+## PSPLink baseline checkpoint
+
+Physical Type B via WSL, CPU reports 333 MHz, requested bus 166 MHz,
+no independent model identification. GU Fast, neutral controls, fixed seed,
+60 Hz target. Captures under `build/experiments/frame-pacing/captures/audio-base`.
+The original probe and its build scripts are preserved under
+`build/experiments/audio-optimisation/baseline`, PRX SHA-256
+`8224495fb0acf22f673ff6437782b8d506f6d977ef3c855df75b89bac0a76e83`.
+Production has no probes. The diagnostic uses the same native-world.pak
+(SHA-256 `3d2f8f4ca4679b2ba4b8f743b86e2c404f31d8192f4d6c4decc6bb116858ed93`).
+Initial commands from the repository root, one fixture per reset.
+
+```sh
+usbipd.exe attach --wsl --busid 8-2
+mkdir -p build/experiments/audio-optimisation/hostfs
+(cd build/experiments/audio-optimisation/hostfs && usbhostfs_pc)
+# In another shell
+NATIVE_FRAME_PACING=1 PSP_FPS_OVERLAY=0 NATIVE_MANUAL_BUILD_DIR=build/experiments/audio-optimisation/diagnostic bash experiments/native-bolse/build-manual.sh
+AUDIO_TRIAL=original bash experiments/audio-capacity/build.sh
+export PSPLINK_HOSTFS=build/experiments/audio-optimisation/hostfs
+export PACE_BUILD=build/experiments/audio-optimisation/diagnostic
+bash experiments/frame-pacing/run.sh audio-base A
+timeout 5 pspsh -e reset
+sleep 4
+usbipd.exe attach --wsl --busid 8-2
+bash experiments/frame-pacing/run.sh audio-base B
+python3 experiments/audio-capacity/report.py build/experiments/frame-pacing/captures/audio-base/{A,B}
+```
+
+Use a new label on rerun. Check the bus ID first. The runner stages the
+matching unified kcall. A and B here mean missions, not code variants.
+All times below in ms unless marked. Task wait includes completion
+invalidation. ME service brackets input invalidation through output sync,
+excluding mailbox dispatch and notification. The sampled interpreter runs
+every 17th job with per-op Count brackets. Jobs not sampled use the ordinary
+interpreter. Count deltas between successive starts divided by corresponding
+publication intervals gave a median 331.36 ticks/µs in both scenes.
+The mailbox and reporting probes themselves cost time. Treat short opcode
+times as rankings including counter overhead, not isolated instruction costs.
+
+| Physical baseline | Aquas ticks 3740–3890 | Bolse ticks 600–899 |
+| --- | ---: | ---: |
+| Completed jobs / timed by opcode | 457 / 26 | 607 / 36 |
+| Unsampled service mean / p95 / p99 / max | 5.972 / 8.426 / 9.348 / 9.781 | 8.201 / 10.657 / 12.156 / 12.499 |
+| Mixer alone mean | 5.799 | 7.989 |
+| Duty estimate / longest service margin in 16.5 ms | 36.20% / 6.719 | 49.71% / 4.001 |
+| Synthesis / range collection / CPU writeback / invalidate | .545 / .130 / .031 / .018 | .861 / .172 / .037 / .022 |
+| PCM statistics scan / producer ME wait | .053 / 6.128 | .055 / 8.360 |
+| Commands per job | 516.57 | 634.16 |
+| Envelope calls / total time per sampled job | 51.23 / 2.375 | 61.42 / 2.843 |
+| ADPCM calls / total | 51.58 / 1.449 | 67.25 / 2.819 |
+| Resample calls / total | 51.23 / 1.318 | 61.42 / 1.583 |
+| Software swaps/s / frontend mean | 59.363 / 12.007 | 59.892 / 6.559 |
+| Estimated fraction of ME span inside frontend wall interval | 71.08% | 37.99% |
+
+All 1,064 waits found work running. The producer asks almost immediately,
+so its wait is a dependency, not an available gap before demand. It can
+sleep while graphics runs. Overlap uses release plus calibrated service,
+not hardware GE occupancy or a CPU run clock. All jobs hit the 16-input-range
+limit and used the full publication fallback. Output ranges averaged 22.47
+and 26.00. No loss of trace records, empty queue at output return, output
+errors, rejects or ME errors. Next compare stereo mixing, scalar predictor
+and logging-only PCM inspection within the same executable.
+
+## Comparison protocol and negative control
+
+The quieter seeded Meteo control (2288–2593) recorded 619 Async jobs,
+582 unsampled. Mean / p99 / max service 4.820 / 8.369 / 8.936 ms,
+29.21% duty, zero output errors or queue empties. The same executable
+delivered 59.931 swaps/s Async versus 59.926 Off, frontend wall time
+6.245 versus 5.408 ms. This includes preemption and memory effects and
+does not isolate a graphics optimisation. Use modes M and O separately.
+
+The comparison rotates original, stereo scalar rewrite, integer MADD
+predictor, then both by submission serial modulo four. Never interpret
+the four-way average as an optimised build. On every 17th job compare
+one live decode and one stereo mix to the old implementation from the
+same input, including full mixer storage and the external decoder history.
+Exclude those jobs from variant timing. Only for the scan comparison,
+odd arms skip reading PCM for diagnostics. Measure errors and queue health
+independently of the ME's success code.
+
+**Rejected diagnostic** `audio-ab/B` (PRX `08b80a4eaf97f1c8`). All 264
+checks per operation matched, yet 1,024 jobs ran in ten seconds, queue
+depth stayed zero and no output completion was recorded. The symbol map
+placed ME counters at 0x11bebc0 and Allegrex reservation fields at
+0x11bebd8 in the same 64-byte line. False sharing is the leading explanation.
+The replacement gives the counters their own complete line and uses a
+separate statically addressed shadow instead of switching the live pointer.
+The report now rejects missing output. This failure is a reason to audit
+the final linked image even if each individual transfer looks correct.
+
+## Rendering literature and requirements
+
+**External implementations.** [OOT-PSP](https://github.com/z2442/oot-PSP/commit/afc762c4d1a30a4f71411720be486c035af3de35)
+is the published main tip at inspection. Earlier graphics work
+`b6c4ce289290447c9de12c133f5414d979e1afd6` precedes it. Checked all
+published heads including subsequent PC_Port
+`0e2d3b119bf14edf6076b282689c1bf15bab9d7c`. Relative to that main tip,
+the latter changes Fast3D, compatibility definitions and mixer pointer
+width / padding in src/port/psp. It does not replace the ME driver or
+audio worker. Recheck upstream before implementing.
+
+* In `src/port/psp/oot_psp_me_render.c`, the Allegrex driver runs above
+  gameplay priority, publishes inputs, sets RUN, handles service requests
+  and updates GE stalls by serial. It sleeps in 100 µs polls. The 64-byte
+  mailbox and separate whole-line renderer state, FCSR handover and ME
+  writeback protocol matter as much as dispatch. The driver duration
+  includes service and polling. Timeout disables rendering and returns
+  without proving the worker has released its references.
+* Follow `src/port/psp/sched_psp.c:289` to Enqueue. It copies task
+  metadata and queues a pointer, with interrupts disabled while claiming
+  a slot because the audio thread can also drain that queue. Outstanding
+  work includes ordered non-render tasks. The game still limits in-flight
+  frames. See `oot_psp_game.c:598` and `oot_psp_renderer.c:39` in the
+  same directory for WaitIdle. In `gfx/gfx_psp_submit.c:166–220` the
+  list and inline data are uncached. The translation unit override in
+  `oot_psp_me_render_tu.h:20` redirects stall updates. Texture sync and
+  monochrome service calls cross back in `gfx/gfx_scegu.c:182,518`.
+  Copying a task descriptor does not snapshot mutable SF64 storage.
+* `src/port/psp/oot_psp_audio_backend.c` polls audio before rendering and
+  texture jobs. MeServiceAudio can build the list into private output via
+  `src/audio/internal/synthesis.c:AudioSynth_BuildCommandListMe`.
+  `src/port/psp/gfx/gfx_fast3d.c` yields every 256 commands. A single
+  expensive SF64 native packet can violate a time bound despite such a
+  command counter. Check inside material misses and long runs as well.
+* `src/port/psp/oot_psp_mixer.c` uses LO-resident predictor sums,
+  scalar storage and inactive VME readiness. Compare mixer history
+  `74afcdac7b1e65e59789623c0e06d2721f221723`, cache changes
+  `72e9cd2fc712d882130256a80bbb5f850d39ffa5` and suspend work
+  `49b008d493087a130b36110c109c2ecf12ee2acd`. A historical VME
+  startup regression is a reason to separate boot from DSP validation.
+  The OOT gap audit in docs/codex identifies the same predictor lead.
+* [Perfect Dark](https://github.com/z2442/perfect_dark-PSP/blob/e42ca9b76a2b72cc38da49ac5abb040596ad1cec/port/src/mixer_me.c)
+  uses a four-entry sequence queue of command and auxiliary pointers and
+  broad cache maintenance around mixerExecCommandList. Queue capacity
+  alone does not extend the lifetime of those pointees or provide safe
+  lookahead into the next SF64 reverb update.
+* Local n64psp and published main match at
+  `b65916a7f7ce6e860197e8923c52e1c6474f9834` before local edits.
+  `include/n64psp/detail/memory_psp_impl.h` contains VFPU copies.
+  Keep Allegrex fast paths off the ME. Good eventual library candidates
+  are a scalar fixed-point decoder plus boundary vectors, cache-line
+  ownership tests and a worker timing API. Keep scheduling, mutable
+  package lifetime and the experiment harness project-specific.
+
+## What the previous renderer trial established
+
+**Historical physical PSP Go**, [scalar feasibility](optimisation.md#scalar-feasibility-on-the-psp-go).
+Four Allegrex call sites switched to scalar math, with audio Off and a
+VFPU-capable copy path. Aquas rose from 17.700 to 20.544 ms and Bolse from
+21.328 to 24.089 ms. Neither was an ME execution measurement. The early
+full frontend exceeded one 60 Hz interval before publication, audio or
+driver service. Today the native campaign has prebuilt geometry, resident
+mission packages and GE admission. New wall times include audio and a
+different workload. Recount *remaining* transformed, lit, clipped and
+fallback vertices before extrapolating any historical ratio.
+
+**Proposed design.** Keep `src/psp/gfx/gfx_psp_dl.c` backend-neutral.
+Split at an owned, immutable task boundary. The event thread must resume
+forwarding VI messages while a driver handles the worker. Pin current and
+previous interpolation generations, matrices, mutable vertices, texture
+sources, segment backing and mission package generations through the last
+reader. Snapshot mutable sources or fence them individually. Isolate pool
+strides, worker state and GE-visible output by cache line. Let Allegrex
+own GU start/finish, kernel calls, GE stall and enqueue, EDRAM operations
+and presentation. Publish complete bounded chunks before advancing a
+stall. Keep GE references alive beyond frontend completion. On transitions,
+suspend and faults require separate producer cancellation, worker-stop
+and GE-drain acknowledgements. Verify replay as well as fresh frames.
+Start with a discardable packet preparation job. Where GE can consume
+native geometry directly, remove software transformation before budgeting
+an ME substitute. A shared VME would require a single context owner and
+bounded drain before an audio yield.
+
+## Graphics capacity model
+
+A 528-frame block lasts 16.500 ms. For each adjacent pair of publications
+with exactly one complete space reservation, subtract the reservation
+bracket from the publication interval. This keeps mixer dependency,
+handoff, wakeup, commit, generation and preemption in the cycle. Subtract
+the result from one block duration. This **model** includes sampled jobs
+and treats the whole reservation bracket as elastic, including a little
+mutex and probe time. It ignores buffering credit, changes to cache and
+bus contention, and future scheduling variation. It estimates the cost
+of delaying every audio job. It is not a hardware guarantee.
+
+| Baseline | Cycles | Mean / minimum margin ms | Cycles over one block with 1 / 2 / 4 ms added |
+| --- | ---: | ---: | ---: |
+| Aquas | 456 | 9.514 / 5.352 | 0 / 0 / 0 |
+| Bolse | 605 | 6.878 / 1.656 | 0 / 3 / 24 |
+| Meteo | 618 | 10.764 / 6.011 | 0 / 0 / 0 |
+
+Bolse has 8.299 ms mean ME time outside audio but can absorb far less
+uninterrupted delay. Start by polling at most every 250 µs including
+publication and service, then inject 0.25, 0.5 and 1 ms bounded work with
+a discardable result on hardware. Track worst service response and queue
+depth through transitions before increasing that quantum. Reserve additional
+time for contention. The CPU final GE sync averaged only 52 and 71 µs on
+Aquas and Bolse. DIRECT publication can overlap traversal, so these spans
+do not establish spare GE bandwidth.
+
+## Scalar trial record
+
+**Hypothesis.** Keep each triangular predictor sum in LO and stop reading
+every stereo sample solely for logging. A separate stereo mixer rewrite
+tested whether explicit channel temporaries beat compiler scheduling.
+The comparison binary `c4a4f80c4d04b06bfc11fe42613b9e3f28d3682221cac5a2c4fbd321b8b4fd88`
+(PRX) has the corrected state layout, ME test block at 0x11bcfc0,
+shadow at 0x11bd000 and CPU reservation fields starting 0x11bed04.
+The PSP was reconnected on 5-10. Always query the actual bus on reset.
+
+For Bolse the four mean timings were 8.263, 8.234, 7.125 and 7.037 ms
+(143, 143, 143 and 142 unsampled jobs respectively). Mean command counts
+were 636, 636, 639 and 636. Predictor alone cut 1.138 ms, 13.8%, with
+p99 10.298 versus 12.013 ms. The PCM scan bracket fell from 55.54 to
+1.43 µs (304 and 303 blocks). All 107 cumulative live checks per operation
+matched including pre-roll. 607 jobs, no queue empties, output errors,
+rejects or ME errors. Rotation makes nearby jobs comparable without
+guaranteeing identical voice content. Scan choice is coupled to envelope
+choice, so only use the dedicated CPU scan bracket to price that change.
+
+**Consumer contract.** Integer MADD reads LO as an accumulator. The low
+word of the sum is independent of carry into HI. The inline constraint
+keeps it in LO and declares HI clobbered. Preserve the signed shift by
+11, final saturation and the last 16 samples. No approximation is needed.
+A one-unit difference in a feedback predictor is not like an isolated
+output rounding difference. Signed residual extraction is inherited.
+The host fixture uses wrap semantics and disables shift sanitisation for
+the existing negative shifts. It exercises the portable implementation.
+The live checks exercise actual ME assembly. PCM sample inspection affects
+only internal summary statistics. Enabled logging retains both scans.
+No phase, reverb, scheduling or cache protocol change is required.
+
+**Other opportunities.** OOT's ResampleSample uses individually rounded
+products and final saturation. SF64 already takes that approach. A single
+dot product with one rounding changes the filter. Preserve accumulator
+carry, history and state[5] alignment in any future variant. The Bolse
+baseline prices book loads at only 55 µs per sampled task. The source
+pointer in `src/audio/audio_synthesis.c` can change with bookOffset and
+streamed content. A persistent cache needs a generation key. Measure
+before adding one. LOADBUFF and SAVEBUFF include byte copies. Do not call
+Allegrex VFPU memcpy on the ME. Investigate aligned scalar transfers with
+an explicit overlap contract.
+
+**Preparation split.** AudioSynth_Update first calls AudioSeq_ProcessSequences
+and AudioSynth_SyncSampleStates. Its second loop builds reverb and sample
+commands and mutates note and DMA state. Time these two phases separately
+before attempting the OOT split. Moving the entire second loop to the ME
+also spends the very capacity a graphics worker needs. A better first CPU
+test is to avoid repeated discovery of already-covered output lines while
+preserving full writeback on input overflow. Verify exact line coverage
+including overlapping cache lines. Do not skip input publication on the
+assumption that a sample page is still immutable.
+
+Aquas control, envelope, predictor and both averaged 6.062 / 5.992 /
+5.284 / 5.255 ms (108 / 107 / 107 / 109 unsampled jobs). The predictor
+arm had 506 commands versus 522 for control. Its 12.8% saving includes
+some workload variation. p99 fell from 9.176 to 7.898 ms. Scan bracket
+52.33 to 1.91 µs, 229 observations each. 694 checks per operation
+including pre-roll, zero differences. 457 completed blocks without
+queue, output or worker errors. The isolated layout resolved the observed
+output failure. It does not identify a particular evicting instruction.
+
+Keep the predictor and gate PCM statistics on existing logging. The
+stereo rewrite alone varied by less than 1.2% of full service in both
+scenes. Its small change relative to workload variation and mixed tails
+does not justify promotion. The patch in `experiments/audio-capacity`
+retains it for reproduction. Individual book and resample paths stay
+unchanged. Integer MADD attribution and the published OOT revision are
+in the literature section above.
+
+## Preparation trial checkpoint
+
+The selector-free predictor and scan build is archived locally at
+`build/experiments/audio-optimisation/selected`, PRX
+`36bf17955537c3c8366424cec48a302db37cfe989c34e5dce05c246e27cf838c`.
+Bolse Fast Async delivered 607 blocks, mean / p95 / p99 / maximum
+unsampled service 6.883 / 8.735 / 9.907 / 10.241 ms. Its ME duty was
+41.72%. The shortest producer margin rose from 1.656 to 4.242 ms across
+605 cycles. Mean command count changed from 634 to 620. Mean sampled
+ADPCM time was 24.78 µs for 322 decoded bytes versus 41.92 for 321
+before. Treat these as separate seeded windows. The rotating trial is
+the stronger causal control.
+
+**Physical delay test.** B2 in the same PRX held off audio for 166,000
+Count ticks after each RUN. The input bracket rose from 120 to 621 µs.
+607 completed blocks, mean / p99 / maximum unsampled service 7.450 /
+10.769 / 10.986 ms including that delay. Minimum model margin 3.426 ms.
+No empty returns, output errors, rejects or ME faults. This establishes
+tolerance of about 0.50 ms added response time in this scene without
+competing memory traffic. A useful first graphics slice is still 250 µs.
+Split an expensive submission or abort it before the next audio request.
+
+**Mode controls.** B1 switched to Sync and Accurate on the PSP, completing
+609 blocks without ME jobs or output problems. It reached 42.661 swaps/s.
+B3 Fast Off reached 59.898, with no synthesis, output or ME jobs.
+B Fast Async reached 59.899. B1 changed two variables, so it only tests
+functionality. The worker being initialised in Off is expected.
+
+**Next hypothesis.** Each 0xc0-byte NoteSynthesisBuffers contains a
+32-byte decoder and 32-byte final resampler state. Three ticks often
+refer to the same addresses. A zeroed per-task table indexed by bits
+5–11 of the address can skip the second full range search for both
+inputs and outputs on an exact address match for ADPCM, S8DEC and
+RESAMPLE. Null already has no effect. Equal indices with different
+addresses still take the original path. Coverage only grows until reset.
+Handle filters, loads and saves normally. The 512-byte table lives on
+the 64 KiB Allegrex thread stack in `src/psp/ultra_reimpl.c`.
+No extra ME publication is needed. The isolated test alternates jobs,
+including initialisation and CPU writeback in the comparison. The
+null and collision cases, overlapping lines and forced overflow passed
+4,096 generated host lists. Measure command generation separately from
+sequencing and sample state snapshots.
+
+**Aquas confirmation before range changes.** 458 output completions,
+431 unsampled services. Mean / p95 / p99 / maximum were 5.277 / 7.445 /
+8.349 / 8.637 ms, duty 31.98%. Mean available time outside service
+11.223 ms versus 10.528 baseline. Minimum producer margin 6.497 ms over
+457 cycles. No empty returns, rejects, output errors or ME faults.
+56.714 swaps/s, frontend mean 13.227 ms. The graphics cost in this
+window increased relative to the original probe. Check the combined
+build and compare layouts before attributing any change to audio.
+
+**Host validation.** `check.py` compares 65,536 pairs including 32,768
+consecutive decoder history updates without an INIT or LOOP. The tests
+include both encodings, coefficient tables, saturation, gain wrap, channel
+overlap and counts near batch boundaries. The compared PCM in DMEM and
+persistent state matched, implying zero peak and RMS difference for these
+vectors. Reserved and copied output retained the test samples for 1 to
+1,152 stereo frames with logging enabled and disabled. This checks memory
+contents, not DAC output or subjective listening. Host mode tests passed
+100 cycles including fallback and failure handling.
+
+## Per-task state lookup
+
+Recorded `audio-ranges` PRX
+`56653f9b733246e102132be2452cbd5a3c6a3132dd4ac004946f66d16a084f25`.
+Same settings and windows as baseline. Alternate control and table jobs.
+The timings below include table clearing and publication. Command counts
+refer to the number of ABI commands, not the time to generate them.
+
+| Scene | Tasks original / table | Commands mean | Lookup µs | Lookup + publication µs | p99 incl publication µs | Sequence + snapshot / build + reverb µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bolse | 303 / 304 | 624.27 / 623.82 | 159.48 / 120.40 | 198.22 / 155.81 | 326 / 241 | 327.64 / 513.90 |
+| Aquas | 228 / 229 | 509.90 / 511.24 | 123.02 / 96.31 | 154.86 / 125.41 | 254 / 236 | 245.30 / 292.58 |
+
+Keep the lookup. The inclusive bracket fell 21.4% on Bolse and 19.0% on
+Aquas with similar command counts. The 607 and 457 output completions had
+no empty returns, output errors, rejects or ME faults. Input overflow
+remains universal. No input flush or output invalidation was removed.
+This is a preparation saving, not a reduction in the sequence or reverb
+work. The latter timings include preemption and a few µs of instrumentation
+outside the sub-brackets.
+
+## Combined campaign checkpoint
+
+All changes are relative to the starting revision and local campaign
+changes recorded above. Compiler psp-gcc 15.2.0, -O2 and -fwrapv.
+The quiet campaign EBOOT at `build/psp/audio-optimisation` hashes to
+`8d958f35d593e270c0632955d2b2200e9d5133774ea95f660799c2190736231f`.
+Use kcall `3f35bdcea388a5d9a86b672282a35d5a66d8f4ef27fc36190bd07f2a126bab93`.
+Its 3,498,804-byte PSAR carries the same 17 packages as the reference.
+The build retains the existing four ordinary draw fallbacks due to stale
+source evidence in fox_enmy.c and fox_option.c. No layout or renderer
+edits were made for this work. The linked decoder contains 49 static
+MADD instructions. Check with the following command.
+
+```sh
+psp-objdump -d --disassemble=aADPCMdecImpl build/experiments/native-bolse/manual/starfox64.psp.elf
+```
+
+For timings use `audio-selected`, diagnostic PRX
+`8e289a604c63fd89039ddad59b07aa55f017c6f7f13264774674e5d8a33c8cd8`.
+No rotating selector, no injected delay, same physical setup and windows.

@@ -3559,3 +3559,60 @@ The paired PSP run saved 1.532 ms in producer draw generation and
 delivered 56.042 FPS from 54.599. Four captured framebuffers matched.
 One-unit packed-direction differences in the host probe limit the
 change to GU Fast.
+
+## Dynamic surface preparation
+
+The [Titania dynamic surface experiment](native-world-dynamic-surfaces.md)
+pairs immutable indexed topology with the live row geometry. Resolve each
+row's tagged matrix at presentation time, then classify bounds before
+preparing its vertices. Stage admitted vertices in GU-list storage so the
+GE can consume them after the renderer releases its task input lock.
+Carry forward the original texture phase, software lighting and fog, and
+keep the original clipping path for boundary rows. On Titania, row-wide
+bounds rejected almost every row for native drawing. Splitting at triangle
+boundaries admitted 8,674 of 9,360 rows but increased total frontend time
+by 0.379 ms in the paired run. Admission alone gives little information
+about packing and submission costs. Measure fresh and replay frontend
+time before promoting a new path.
+
+In the [Zoness follow-up](native-world-dynamic-surfaces.md#phase-2--zoness-geometry-reuse),
+GE projection bypassed compatibility vertex transforms for admitted
+groups. GE lighting removed the camera-dependent colour key and enabled
+46.9% reuse from earlier presentations. The remaining compatibility work
+and added preparation and submission still raised total frontend time
+by 0.230 ms. Measure how much of a surface's workload leaves the CPU
+before treating reuse or GE admission as a performance win.
+
+## Media Engine audio and graphics scheduling
+
+See [ME measurements and ownership](ME.md) and [VME datapath and previous
+experiments](VME.md). The native GU campaign delivers 528 stereo frames at
+32 kHz per block in the measured windows. The worker starts mixing almost
+immediately before the producer asks for completion. Awaiting that result
+can overlap rendering. Time the service on the worker, then price the
+whole producer cycle with the output-space wait separated.
+
+Baseline Aquas and Bolse used 36.2% and 49.7% of the ME for audio. Bolse
+had 8.30 ms free on average per block but as little as 1.66 ms of estimated
+margin after the producer and handoff costs. This argues for short
+interruptible graphics chunks and priority audio service. Pin the memory
+ownership of diagnostic state as carefully as production state. A trial
+that passed mixer comparisons lost all PCM output when ME counters shared
+a cache line with the CPU reservation fields. Verify consumption as well as
+arithmetic before interpreting throughput.
+
+Keep the low 32 bits of the ADPCM predictor in the integer accumulator
+through the multiply-add chain. Preserve saturation and decoder history.
+In rotating trials the predictor reduced average service by 12.8% in
+Aquas and 13.8% in Bolse. The original stereo envelope loop remains.
+The CPU now inspects each stereo sample for diagnostics only with logging
+enabled. This removed about 50–54 µs per block in the measured scan.
+These changes apply to both graphics qualities. See the [reproduction
+guide](../experiments/audio-capacity/README.md) for what each build
+measures and how to verify the quiet native campaign archive.
+
+Repeated state pointers also cost Allegrex time during command publication.
+A per-task exact address check saved 29 µs in Aquas and 42 µs in Bolse,
+including table clearing and publication. Keep the range overflow fallback.
+Synthesis still dominates CPU preparation. The larger ME saving is useful
+for bounded concurrent work even where presentation throughput is unchanged.

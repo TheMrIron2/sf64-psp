@@ -937,6 +937,7 @@ static void psp_audio_me_record_write(void* address, u32 size) {
 }
 
 static void psp_audio_me_collect_ranges(const Acmd* commands, s32 commandCount) {
+    u32 seen[128] = { 0 };
     s32 i;
 
     psp_audio_me_reset_ranges();
@@ -948,10 +949,18 @@ static void psp_audio_me_collect_ranges(const Acmd* commands, s32 commandCount) 
         switch (w0 >> 24) {
             case A_ADPCM:
             case A_RESAMPLE:
-            case A_S8DEC:
+            case A_S8DEC: {
+                // Both state ranges remain covered until the task completes
+                u32 slot = (w1 >> 5) & 127;
+
+                if (seen[slot] == w1) {
+                    break;
+                }
+                seen[slot] = w1;
                 psp_audio_me_record_input((void*) (uintptr_t) w1, sizeof(ADPCM_STATE));
                 psp_audio_me_record_write((void*) (uintptr_t) w1, sizeof(ADPCM_STATE));
                 break;
+            }
             case A_FILTER:
                 if (((w0 >> 16) & 0xFF) > A_INIT) {
                     psp_audio_me_record_input((void*) (uintptr_t) w1, 8 * sizeof(s16));
