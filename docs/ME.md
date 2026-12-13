@@ -458,3 +458,105 @@ psp-objdump -d --disassemble=aADPCMdecImpl build/experiments/native-bolse/manual
 For timings use `audio-selected`, diagnostic PRX
 `8e289a604c63fd89039ddad59b07aa55f017c6f7f13264774674e5d8a33c8cd8`.
 No rotating selector, no injected delay, same physical setup and windows.
+
+The audio changes were subsequently recorded in `fe0bcb50`, fixtures in
+`ab2776ce` and hooks in `3caa5b7e`. The binaries predate those commits.
+Use the capture hashes for exact replay. The original Bolse trace survived
+the interruption. The first Aquas launch had no binary or completion marker
+in the capture or HostFS. The replacement under `audio-recovered/A` used
+the identical PRX, PBP and helper. Its source-head file records the checkout
+at replay.
+
+**Bolse.** 607 output completions and 606 observed ME completions
+(the boundaries cut different events), 570 unsampled. Mean / p95 / p99 /
+maximum service 7.031 / 9.244 / 10.322 / 10.596 ms. Mean saving 1.170 ms
+(14.3%). Mean ABI count 632.92. ME duty 42.61%, leaving 9.469 ms per block
+on average. The longest service leaves 5.904 ms before producer costs.
+Across 605 complete cycles the mean / minimum margin was 8.167 / 3.847 ms.
+A 4 ms delay exceeds the single-block model three times, a 2 ms delay zero.
+ME wait 7.190 ms, queue space wait 8.170 ms. No empty returns, output
+errors, rejects or ME faults. Swaps/s 59.884 versus 59.892 originally.
+
+## Aquas presentation attribution
+
+Same 151 simulation ticks, GU Fast, Async, 333 MHz. See the reproduction
+guide for the paired analysis. The earlier frame-pacing control at
+`14918cead0d6ead50571d338ba267c453134d952` used the same three original
+audio sources without the additional audio probes. It is a historical
+comparison with different non-audio code.
+
+| Capture | Swaps/s | Missed presentations | Fresh / replay frontend ms | Simulation ms |
+| --- | ---: | ---: | ---: | ---: |
+| controls | 56.605 | 25 | 13.324 / 12.538 | 9.374 |
+| audio-base | 59.363 | 5 | 12.428 / 11.793 | 8.785 |
+| audio-compare | 59.724 | 2 | 11.659 / 11.065 | 8.860 |
+| audio-final | 56.714 | 24 | 13.650 / 12.997 | 9.466 |
+| audio-ranges | 56.538 | 26 | 13.355 / 12.748 | 9.238 |
+| audio-recovered | 59.042 | 7 | 12.572 / 11.943 | 9.182 |
+
+**What changed.** The 2.6–2.8 swaps/s loss in intermediate builds did
+not reproduce with the combined audio path. The remaining difference is
+−0.321 swaps/s and two additional presentation misses in one window.
+Fresh frontend p99 improved from 15.399 to 14.986 ms. Simulation mean
+increased 397 µs. No simulation misses, failed submissions or skipped
+renders. The evidence supports accepting audio without claiming an FPS
+gain or exact presentation equivalence.
+
+* **Probes.** Removing fresh frames overlapping an opcode sample in either
+  trace leaves 135 matched ticks for the combined comparison. Mean extra
+  frontend time is 140 µs versus 144 µs over all 151. For audio-final
+  it remains 1,232 versus 1,222 µs. The periodic probes cannot explain
+  the large change. Common instrumentation and its layout cost remain.
+* **Workload.** Replay counts differ. Matching fresh ticks avoids weighting
+  them differently. It cannot force identical particle, interpolation or
+  voice work. Mean command count fell 516.57 to 507.41. In audio-compare
+  the fresh frames nearest predictor-off and predictor-on publications
+  averaged 11.731 and 11.643 ms (69 and 72 frames after exclusions).
+  This association in one binary gives no indication of a large penalty.
+* **Contention.** The combined fresh frames overlapped 51 µs less observed
+  producer work and 561 µs less ME service on average. Even audio-final
+  had only 4 µs more producer overlap and 235 µs less ME overlap.
+  Final GE wait stayed near 52 µs. Shorter overlap cannot rule out bursts
+  of bus contention or cache misses. No bus counters were captured.
+* **Layout.** The pinned functions are checked at link time. ELF .data
+  starts at 0xa16740, 0xa17b80, 0xa16800, 0xa16ac0 and 0xa168c0 for
+  base, compare, final, ranges and combined respectively. The quiet
+  reference and release use 0xa0f4c0 and 0xa0f780. Different addresses
+  change cache placement. This is a plausible contributor, not proof.
+  The older control shows similarly low throughput before these audio
+  changes. An address-matched build pair with identical probes would be
+  needed to isolate the residual. Keep the existing pins.
+
+## Combined capacity and acceptance
+
+**Aquas.** 458 completed blocks, 431 unsampled services. Mean / p95 /
+p99 / maximum 5.280 / 7.202 / 8.154 / 8.564 ms. Mean saving 0.692 ms
+(11.6%). Duty 32.00%, mean time outside service 11.220 ms, margin after
+longest service 7.936 ms. Across 457 cycles the mean / minimum producer
+margin was 10.313 / 6.870 ms. ME wait 5.431 ms, queue space wait 10.314 ms.
+No empty returns, output errors, rejects or ME faults.
+
+| Per 16.5 ms block | Aquas original → combined | Bolse original → combined |
+| --- | ---: | ---: |
+| Sum of timed Allegrex preparation and return phases µs | 776.0 → 676.2 | 1145.5 → 1033.6 |
+| Mean ME time outside audio ms | 10.528 → 11.220 | 8.299 → 9.469 |
+| Minimum modelled cycle margin ms | 5.352 → 6.870 | 1.656 → 3.847 |
+
+These are separate windows. Use the rotating and alternating experiments
+for attribution. The preparation estimate excludes waits and is elapsed
+time, not a thread CPU counter. Mean ME time outside audio is an upper
+bound before graphics publication, contention and driver costs. No safe
+uninterrupted graphics budget is certified. Start with a **250 µs poll
+interval** including handoff, half the tested synthetic delay. Reserve
+audio priority and measure real traffic and transitions before expanding.
+The 0.50 ms test used the predictor build and no competing graphics job.
+
+**Release smoke.** Rechecked the package against the embedded PRX,
+campaign payload, helper, compile flags and linked symbols. PSPLink
+loaded the same PRX beside the quiet EBOOT and kcall. Both modules
+appeared in modlist and the 12-second screenshot showed the intro
+without overlays. This did not test a Memory Stick launch, suspend or
+audible output. The [guide](../experiments/audio-capacity/README.md)
+lists commands and remaining checks. Reports and a local trace archive
+are in `build/experiments/audio-optimisation` as combined.txt, paired.txt,
+presentation.txt and evidence.tar.gz.

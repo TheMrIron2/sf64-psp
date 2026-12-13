@@ -3616,3 +3616,25 @@ A per-task exact address check saved 29 µs in Aquas and 42 µs in Bolse,
 including table clearing and publication. Keep the range overflow fallback.
 Synthesis still dominates CPU preparation. The larger ME saving is useful
 for bounded concurrent work even where presentation throughput is unchanged.
+
+### Combined audio acceptance
+
+The [combined assessment](ME.md#combined-capacity-and-acceptance) records
+11.6% lower Aquas and 14.3% lower Bolse mean ME service. The Allegrex
+phase sum fell by 100 and 112 µs. The intermediate Aquas slowdown did
+not recur at its original magnitude. Final swaps/s were 59.042 versus
+59.363, with seven versus five presentation misses. Keep measuring
+presentation separately from audio service.
+
+1. Prioritise the [VME envelope gain sequence](VME.md#next-experiment-in-priority-order).
+   Verify address generation before spending time on another fused tail.
+2. Profile phase and coefficient reuse for individually rounded resampling,
+   then the command and reverb builder. Preserve decoder and filter history.
+3. For n64psp, extract the scalar predictor with its feedback vectors once
+   a second consumer can validate it. Generalise cache coverage tests
+   independently of SF64 command and worker ownership.
+4. For the PSP Survival Guide, propose a worked example on keeping low-word
+   sums in LO, protecting entire shared cache lines, validating audio at
+   consumption and budgeting from the worst producer cycle. Include the
+   negative control where matching mixer results hid a silent output queue.
+   Keep the measured timings specific to this workload.

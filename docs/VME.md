@@ -159,3 +159,36 @@ The upper-half saturation means modulo behaviour cannot be assumed.
 Record per-generation encodings and full signed inputs. Recheck mux fields
 against research correction `a062fdbc84e92f20f065e34c456361877c2c1d9c`.
 No VME code was enabled in the new campaign runs.
+
+## Next experiment in priority order
+
+1. **Envelope gain addresses.** This remains the largest measured mixer
+   operation after the decoder change. First prove an address sequence
+   with sentinel values 0 through 21, each read exactly eight times, for
+   176 outputs. Use a single bounded transaction, guarded output and a
+   scalar reference. Check the first and last group, lag, wrap, alternating
+   sign and gain overflow. Preserve the accumulator between voices. Stop on
+   an unexpected transfer or completion. Do not retry the hanging long run.
+2. **Only after the sequence works**, measure one complete save segment
+   with unchanged dry and wet dependencies. Sweep 1, 2, 4, 8, 16, 17 and
+   the actual maximum compatible voices. Count capture, RAM publication,
+   descriptor writes, pipeline fill, stalls, extraction and restoration.
+   Compare to the updated scalar code in one binary. Treat a faster kernel
+   as tentative until task latency and queue health also improve. If the
+   AGU cannot repeat gains cheaply, price scalar ramp generation directly
+   into local staging against the same baseline.
+3. **Independent opportunity.** Individually rounded resampling costs about
+   1.55 ms per Bolse job. Profile coefficient reuse and phase distributions
+   before another fused tail. A fixed phase schedule must pay for its own
+   classification and preserve carry across tasks.
+
+**Implementation reference, not a hardware specification.** In mcidclan's
+custom core revision linked above, `vme-lib.h` indexes four primary and
+four secondary FU descriptors at words 0–3 and 4–7, operand pairs at
+8–15 and 16–23. The helper shifts cycle count and AGU step by 16 in their
+respective words, FU code by 12 and saturation by 7. The reverse engineering
+notes report Q23 data and suggest a 64-bit rotating internal accumulator
+from shift probes. This does not establish when the datapath truncates.
+Use the library mux constants for that revision. The descriptor notes
+and header disagree on some selector bits. Preserve the raw context,
+firmware, model, clock and observed vectors with each future result.
