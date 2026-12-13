@@ -42,6 +42,16 @@ class Event(IntEnum):
     AUDIO_SPACE_END = 26
     ACQUIRE_BEGIN = 27
     ACQUIRE_END = 28
+    SYNTH = 29
+    PUBLISH = 30
+    ME_JOB = 31
+    ME_DETAIL = 32
+    MIX_OP = 33
+    OUTPUT = 34
+    PCM_SCAN = 35
+    AUDIO_CHECK = 36
+    SYNTH_PHASES = 37
+    RANGE_ARM = 38
 
 
 ROW = struct.Struct("<7I")

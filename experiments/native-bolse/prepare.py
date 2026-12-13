@@ -21,7 +21,8 @@ profile = capture and os.environ.get('NATIVE_CORNERIA_PROFILE') == '1'
 profile_define = '#define NATIVE_CORNERIA_PROFILE\n' if profile else ''
 census = manual and os.environ.get('NATIVE_WORLD_CENSUS') == '1'
 census_define = '#define NATIVE_WORLD_CENSUS\n' if census else ''
-profile_define += census_define
+quiet = manual and not (census or capture or pacing)
+profile_define += census_define + ('#define NATIVE_WORLD_QUIET\n' if quiet else '')
 out = Path('build/experiments/native-bolse/manual-gen' if manual else 'build/experiments/native-bolse/gen')
 out.mkdir(parents=True, exist_ok=True)
 exp = 'experiments/native-bolse'
@@ -52,7 +53,7 @@ elif manual:
     edit('src/overlays/ovl_menu/fox_map.c', [])
 if manual:
     edit('src/engine/fox_game.c', [
-        ('#include "global.h"', '#define MODS_BOOT_STATE 4\n#include "global.h"\n' + aquas_header),
+        ('#include "global.h"', ('' if quiet else '#define MODS_BOOT_STATE 4\n') + '#include "global.h"\n' + aquas_header),
         ('    Game_SetGameState();\n\n    if (gGameStandby)',
          '    extern int Bench_BootLevel(void);\n'
          '    extern void Bench_Arm(void);\n'
@@ -150,6 +151,9 @@ if manual:
          '            __asm__ volatile("" ::: "memory");\n'
          '            gAquasWakeCount++;\n        }'),
         ] if capture else [])])
+    edit('src/psp/menu.c', [
+        ('#include "src/psp/menu.h"', '#define NATIVE_WORLD_QUIET\n#include "src/psp/menu.h"'),
+    ] if quiet else [])
     edit('src/psp/main.c', [
         ('    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);',
          '    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);\n'
