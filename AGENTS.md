@@ -28,6 +28,22 @@ You may change the pinned layout if it makes sense to do so.
 
 Refer to `docs/optimisation.md` and https://themriron2.github.io/psp-survival-guide/optimisation.html for optimising the code. It contains useful lessons and should be updated if new learnings are discovered. Every optimisation that preserves the intended visual result belongs in Accurate. Fast inherits those optimisations and additionally permits selective visual simplification.
 
+## Optimisation philosophy
+
+Optimise for the requirements of the game, not fidelity to the original implementation. The N64 and PSP are different architectures and should not be expected to perform equivalent work in the same way.
+
+Following the philosophy of Dreamcast's SH4ZAM library:
+
+- Do not reject a faster implementation solely because its output is not bit-for-bit identical to the code it replaces.
+- Judge correctness by the intended result on screen, in audio, in gameplay and in simulation.
+- Expect and accept insignificant numerical differences as a normal consequence of hardware-optimised arithmetic.
+- Use tolerances appropriate to the operation, magnitude and consumer rather than demanding exact equality by default.
+- Retain exact arithmetic where correctness depends on it, including persistent decoder state, accumulated error, deterministic multiplayer, save data and replay compatibility. Explain why exactness is required.
+- Distinguish harmless numerical differences from intentional quality compromises. The former belong in Accurate as well as Fast.
+- Validate boundary conditions and long-running behaviour where errors may accumulate or propagate.
+
+Be ambitious in exploiting the PSP's hardware. Prefer eliminating work and transferring responsibility for entire processing stages over accelerating isolated operations. Consider the GE, VFPU, ME and VME as complementary resources. Measure the complete cost of an optimisation, including preparation, memory traffic, cache maintenance, synchronisation and execution. A rejected implementation does not necessarily invalidate the underlying hardware capability.
+
 ## Validation
 
 - Build the PSP target after changes. (You may use -j$(nproc) to compile faster)
