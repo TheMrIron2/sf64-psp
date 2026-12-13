@@ -1,5 +1,6 @@
 """Verify the quiet campaign build before staging it for Memory Stick use."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -7,8 +8,12 @@ import shutil
 import struct
 import subprocess
 
-source = Path('build/experiments/native-bolse/manual')
-dest = Path('build/psp/audio-optimisation')
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--compact', action='store_true', help='verify and stage the compact envelope campaign separately')
+compact = parser.parse_args().compact
+source = Path('build/experiments/vme-agu/quiet' if compact else 'build/experiments/native-bolse/manual')
+dest = Path('build/psp/audio-compact' if compact else 'build/psp/audio-optimisation')
+gen = Path('build/experiments/native-bolse/manual-gen')
 helper = Path('build/psp/unified/kcall.prx')
 archive = Path('build/experiments/native-bolse/manual-gen/native-world.pak').read_bytes()
 report = json.loads((source/'native-package-report.json').read_text())
@@ -38,7 +43,13 @@ for name in ('Pace_', 'gPaceActive', 'Probe_Select', 'probe_execute', 'NativeCen
 for name in ('sWorldPackageSignature', 'sWorldPackages', 'sWorldPackageStore', 'PspAudioMe_Submit'):
     if name not in symbols:
         raise ValueError(name)
-if '#define NATIVE_WORLD_QUIET' not in (source.parent/'manual-gen/renderer_bridge.c').read_text():
+if compact:
+    if 'PspAudioEnvelope_Mix' not in symbols:
+        raise ValueError('missing compact envelope')
+    for name in ('live_execute', 'gAgu', 'probe_count', 'noteCount', 'checkedVoices'):
+        if name in symbols:
+            raise ValueError(name)
+if '#define NATIVE_WORLD_QUIET' not in (gen/'renderer_bridge.c').read_text():
     raise ValueError('campaign instrumentation enabled')
 dest.mkdir(parents=True, exist_ok=True)
 paths = [source/'EBOOT.PBP', helper, source/'native-package-report.json']

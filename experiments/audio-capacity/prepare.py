@@ -34,6 +34,13 @@ if mode == 'original':
     mix = original('audio_mixer.c')
 if mode == 'compare':
     mix = candidate()
+if mode == 'original':
+    mix = mix.replace('s32 commandCount) {\n#endif\n    s32 i;', 's32 commandCount, PspAudioEnvelope* env) {\n#endif\n    s32 i;')
+    mix = mix.replace('PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount)',
+                      'PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount, PspAudioEnvelope* env)')
+    mix = mix.replace('psp_audio_mixer_execute_command_list(commands, commandCount);',
+                      'psp_audio_mixer_execute_command_list(commands, commandCount, NULL);')
+if mode == 'compare':
     base = original('audio_mixer.c')
     decode = base[base.index('void aADPCMdecImpl'):].split('\n}\n', 1)[0] + '\n}\n'
     env = base[base.index('void aEnvMixerImpl'):].split('\n}\n', 1)[0] + '\n}\n'
@@ -70,11 +77,12 @@ sample = change(sample, '        }\n#if PSP_AUDIO_PROFILE\n        if (profile) 
         }
 #if PSP_AUDIO_PROFILE
         if (profile) {''')
-sample = change(sample, 'static s32 probe_execute(const Acmd* commands,\n                                                s32 commandCount) {',
-                's32 probe_execute(const Acmd* commands, s32 commandCount, ProbeOp* op) {\n    unsigned voices = 0;')
+sample = change(sample, 'static s32 probe_execute(const Acmd* commands,\n                                                s32 commandCount, PspAudioEnvelope* env) {',
+                's32 probe_execute(const Acmd* commands, s32 commandCount, ProbeOp* op) {\n    PspAudioEnvelope* env = NULL;\n    unsigned voices = 0;')
 (gen/'audio_mixer.c').write_text(mix + timer + sample)
 
 me = (gen/'audio_me.c').read_text()
+me = change(me, 'if (PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_ENVELOPE] &&', 'if (0 &&')
 
 old = original('audio_me.c')
 start = 'static void psp_audio_me_collect_ranges'
@@ -99,7 +107,7 @@ me = change(me, '            if (sMeInvalidateMixer) {', '''
             unsigned sampled = JOB[0];
             unsigned begin = probe_count(), mix, finish, end;
             if (sMeInvalidateMixer) {''')
-me = change(me, '            sMeResult = PspAudioMixer_ExecuteCommandListMe(commands, commandCount);', '''
+me = change(me, '            sMeResult = PspAudioMixer_ExecuteCommandListMe(commands, commandCount, envelope);', '''
             mix = probe_count();
             if (sampled) {
                 ProbeOp op[32];
@@ -110,7 +118,7 @@ me = change(me, '            sMeResult = PspAudioMixer_ExecuteCommandListMe(comm
                 sMeResult = probe_execute(commands, commandCount, op);
                 for (i = 0; i < 32; i++) OPS[i] = op[i];
             } else {
-                sMeResult = PspAudioMixer_ExecuteCommandListMe(commands, commandCount);
+                sMeResult = PspAudioMixer_ExecuteCommandListMe(commands, commandCount, NULL);
             }
             finish = probe_count();''')
 me = change(me, '            psp_audio_me_writeback_outputs_me(commands, commandCount);', '''

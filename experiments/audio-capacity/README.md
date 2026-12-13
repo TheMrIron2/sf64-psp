@@ -66,9 +66,9 @@ python3 experiments/audio-capacity/report.py "$root"/audio-base/{A,B,M,O}
 python3 experiments/audio-capacity/report.py "$root"/audio-compare/{A,B}
 python3 experiments/audio-capacity/report.py "$root"/audio-final/{A,B,B1,B2,B3}
 python3 experiments/audio-capacity/report.py "$root"/audio-ranges/{A,B}
-python3 experiments/audio-capacity/report.py "$root"/audio-selected/{A,B}
+python3 experiments/audio-capacity/report.py "$root"/audio-recovered/A "$root"/audio-selected/B
 python3 experiments/frame-pacing/report.py --csv "$root"/audio-final/{A,B}
-python3 experiments/frame-pacing/report.py "$root"/audio-{base,compare,final,ranges,selected}/{A,B}
+python3 experiments/frame-pacing/report.py "$root"/audio-{base,compare,final,ranges}/{A,B} "$root"/audio-recovered/A "$root"/audio-selected/B
 make -j$(nproc) psp
 NATIVE_CORNERIA_CAPTURE=0 NATIVE_WORLD_CENSUS=0 NATIVE_FRAME_PACING=0 PSP_FPS_OVERLAY=0 bash experiments/native-bolse/build-manual.sh
 python3 experiments/audio-capacity/package.py
@@ -100,3 +100,67 @@ Each row below describes the remaining five. Counters wrap at 32 bits.
 Work is defined by psp_audio_profile_command_work. ADPCM and buffer transfers count bytes, resampling and envelope count samples. The worker
 exports its result through the uncached mailbox. The CPU records rows 31–33 and 36 after completion. For overlap use the embedded publication timestamp and calibrated service duration.
 The event timestamp itself is a later observation.
+
+## Recovery and comparison
+
+The first audio-selected/A launch was interrupted before export. Keep it
+as launch evidence. Use the completed replacement audio-recovered/A for
+the two analysis commands above in place of audio-selected/A. Only the
+capture name changed. Compare the three hashes before combining reports.
+The recovery command used the exports above and a clean PSPLink session.
+
+```sh
+bash experiments/frame-pacing/run.sh audio-recovered A
+cmp "$root"/audio-{selected,recovered}/sha256.txt
+python3 experiments/audio-capacity/report.py "$root"/audio-recovered/A "$root"/audio-selected/B
+python3 experiments/audio-capacity/consolidate.py "$root"/audio-{base,compare,final,ranges,recovered}/A
+python3 experiments/audio-capacity/consolidate.py "$root"/audio-{base,selected}/B
+python3 experiments/frame-pacing/report.py "$root"/{controls,audio-base,audio-compare,audio-final,audio-ranges,audio-recovered}/A "$root"/audio-selected/B
+for variant in baseline compare selected ranges diagnostic; do
+    psp-readelf -SW build/experiments/audio-optimisation/$variant/starfox64.psp.prx | grep -E ' (\.text |\.bss |\.data )'
+done
+(cd build/experiments/audio-optimisation/reference && sha256sum -c sha256.txt)
+```
+
+The two lines per comparison cover all matched fresh frames and then
+those without sampled ME overlap in either trace. Producer time counts
+intersections with space-return to wait-entry and ME result event to
+space-request. These wall brackets include preemption and omit some
+completion work. ME intersections start at publication using the calibrated
+331.36 ticks/µs. Neither estimates bus occupancy. Arm association uses
+the publication closest to frame entry, excluding sampled jobs and frames
+overlapping them. It is a check for large effects, not a randomised graphics
+trial. Prep sums mean synthesis, range discovery, writeback, return
+invalidation and PCM inspection where present. It excludes blocking,
+output-thread work and general queue bookkeeping.
+
+For the rejected stereo trial, the default compare build applies
+`mixer.patch` only to a temporary source. Use the four arm report above.
+For the failed counter layout, inspect the archived `rejected-lines` PRX
+and `audio-ab/B` trace. The following report should fail the output check.
+The loose current-copy.c is a later intermediate, not the failed source.
+
+```sh
+python3 experiments/audio-capacity/report.py "$root"/audio-ab/B
+```
+
+For release validation, confirm the verified pair boots from Memory Stick,
+listen for clipping and gaps through scene changes, toggle Off, Sync and
+Async, and compare Accurate and Fast in Aquas and Bolse. Check suspend
+and resume separately from PSPLink resets.
+
+## Quiet HostFS smoke
+
+After packaging, stage the exact embedded executable beside the PBP and
+helper. Use the same reset and attach sequence as above between sessions.
+
+```sh
+app=build/experiments/audio-optimisation/hostfs/quiet
+mkdir -p "$app"
+cp build/psp/audio-optimisation/{EBOOT.PBP,kcall.prx} build/experiments/native-bolse/manual/starfox64.psp.prx "$app/"
+printf '%s\n' version=2 graphics_backend=gu graphics_quality=fast audio_mode=async ge_lighting=powered ge_side_clip=off ge_persistent_vertices=on > "$app/sf64-settings.cfg"
+timeout 15 pspsh -e './quiet/starfox64.psp.prx'
+sleep 12
+timeout 8 pspsh -e 'scrshot host0:/quiet/boot.bmp'
+timeout 5 pspsh -e modlist
+```

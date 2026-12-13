@@ -39,7 +39,10 @@ void aHiLoGainImpl(uint8_t g, uint16_t count, uint16_t addr);
 void aUnkCmd3Impl(uint16_t a, uint16_t b, uint16_t c);
 void aUnkCmd19Impl(uint8_t f, uint16_t count, uint16_t out_addr, uint16_t in_addr);
 s32 PspAudioMixer_ExecuteCommandList(const Acmd* commands, s32 commandCount);
-s32 PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount);
+typedef struct PspAudioEnvelope PspAudioEnvelope;
+int PspAudioEnvelope_Mix(PspAudioEnvelope* env, const Acmd* list, int i, int end,
+                         s16* pcm, s16* channels, const u16* vol, const u16* rate, u16 wet, u16 wetRate);
+s32 PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount, PspAudioEnvelope* env);
 s32 PspAudioMixer_ExecuteCommandListState(
     void* state, const Acmd* commands, s32 commandCount);
 s32 PspAudioMixer_ValidateState(void);

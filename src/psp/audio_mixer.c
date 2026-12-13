@@ -1510,7 +1510,7 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                                                 s32 commandCount, s32 profile) {
 #else
 static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
-                                                s32 commandCount) {
+                                                s32 commandCount, PspAudioEnvelope* env) {
 #endif
     s32 i;
     s32 segmentStart;
@@ -1617,6 +1617,10 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                 aEnvSetup1Impl((w0 >> 16) & 0xFF, w0 & 0xFFFF, w1 >> 16, w1 & 0xFFFF, 0, 0, 0, 0);
                 break;
             case A_ENVMIXER:
+#if defined(TARGET_PSP) && PSP_AUDIO && !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
+                if (env && PspAudioEnvelope_Mix(env, commands, i, segmentEnd, BUF_S16(0x450), BUF_S16(0x990),
+                                                rspa.vol, rspa.rate, rspa.vol_wet, rspa.rate_wet)) break;
+#endif
 #if defined(TARGET_PSP) && PSP_AUDIO_VME
                 if (captureSegment) {
                     PspAudioMe_CaptureEnvVoice(
@@ -1704,15 +1708,15 @@ s32 PspAudioMixer_ExecuteCommandList(const Acmd* commands, s32 commandCount) {
 #if PSP_AUDIO_PROFILE
     return psp_audio_mixer_execute_command_list(commands, commandCount, false);
 #else
-    return psp_audio_mixer_execute_command_list(commands, commandCount);
+    return psp_audio_mixer_execute_command_list(commands, commandCount, NULL);
 #endif
 }
 
-s32 PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount) {
+s32 PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount, PspAudioEnvelope* env) {
 #if PSP_AUDIO_PROFILE
     return psp_audio_mixer_execute_command_list(commands, commandCount, true);
 #else
-    return psp_audio_mixer_execute_command_list(commands, commandCount);
+    return psp_audio_mixer_execute_command_list(commands, commandCount, env);
 #endif
 }
 
@@ -1731,7 +1735,7 @@ s32 PspAudioMixer_ExecuteCommandListState(
     result = psp_audio_mixer_execute_command_list(
         commands, commandCount, false);
 #else
-    result = psp_audio_mixer_execute_command_list(commands, commandCount);
+    result = psp_audio_mixer_execute_command_list(commands, commandCount, NULL);
 #endif
     sRspa = previous;
     sRspaIsolated = previousIsolated;
