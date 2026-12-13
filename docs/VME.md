@@ -2,8 +2,9 @@
 
 See [ME](ME.md) for the worker and scheduling contract. Distinguish reverse
 engineering, implementation examples, historical hardware tests and new
-measurements. The scalar shipping configuration here has PSP_VME and
-PSP_AUDIO_VME both zero. The Stage 7 production claim in the local historical
+measurements. PSP_VME and PSP_AUDIO_VME both remain zero in ordinary builds.
+These flags select historical probes. The [compact envelope path](#production-implementation-and-limits)
+runs independently on the qualified ME profile. The Stage 7 production claim in the local historical
 notebook predates this configuration.
 
 ## Evidence map
@@ -162,6 +163,8 @@ No VME code was enabled in the new campaign runs.
 
 ## Next experiment in priority order
 
+Historical plan. See [production implementation](#production-implementation-and-limits) for the outcome.
+
 1. **Envelope gain addresses.** This remains the largest measured mixer
    operation after the decoder change. First prove an address sequence
    with sentinel values 0 through 21, each read exactly eight times, for
@@ -192,3 +195,384 @@ from shift probes. This does not establish when the datapath truncates.
 Use the library mux constants for that revision. The descriptor notes
 and header disagree on some selector bits. Preserve the raw context,
 firmware, model, clock and observed vectors with each future result.
+
+## Address generator checkpoint on audio-optimisation
+
+Base `37c1db04`. Keep the [quiet pair](ME.md#combined-campaign-checkpoint)
+unchanged. The standalone [probe](../experiments/vme-agu/) uses the installed
+PSPDEV core. Its vme-lib.h advertises 0xBe7a0005 like the pinned custom
+core above but lacks agu_mode. Record hashes with the PRX. The pinned
+extension's FFT lowerLegGenerator uses mode 2, step one, inner step one,
+period minus one and FORMAT_0 bit 17 to reuse a short twiddle table.
+The batched 3x3 matrix example uses mode 4 and bit 17 with a different
+inner pair. Neither demonstrates eight consecutive reads per gain. Test
+zero normal step with a nonzero inner step and compare against a linear
+control. Use an ordinary cycle 6 writer with independent count.
+
+**Completion protocol.** On the connected T2 image PSPLink disassembly at
+0x883209b4 and 0x883209d0 passes 0x200 and 0x800 to 0x88321168. After a
+halt, 0x883211e8 loops while status AND mask is **nonzero**. 0x88321210
+writes 0x80 OR (mask >> 8) to 0x440ff000. The trigger at 0x88320cd8 stores
+0x18 to 0x440ff008. These are busy masks when polling. Waiting for set
+as a completion indication would reverse the test. Use a finite poll and
+separate Allegrex deadline. Direct ring stores avoid transfer commands
+during address discovery.
+
+**Initial physical run** `0d309608`, T2, devkit 0x06060110, 333/166 MHz,
+PRX `2fd7c4b89aebc503`. PE0 multiply by one (words 0=00204000, 9=1),
+28–30=4440/4444/4440, 45–46=84060100/000100af. Zero elsewhere except
+TOP0. 33–34=84000020/000100af copied 0..175 to BASE0[256..431] intact
+with no prologue words. 0x810 → 0x10. With 33–37=82000020/000000af/
+00010007/0/00020000 the isolated zero-step mode 2 stayed at 0x810
+through 8192 polls. Stopped without readback or another trigger. PSPLink
+reset disconnected USB and reattachment showed a clean module list.
+Do not rerun this isolated configuration. Count was not initialised in
+this build, so discard timings. A lone mode 2 reader differs from the
+FFT topology which also has a normal advancing mode 4 reader.
+
+Session `02f64c51`, PRX `7da119bcd08c3adf` initialises Count and Compare
+before each request. Linear control passed (836 configure, 513 execute).
+Mode 4 with step one and 35=00010007, 37=00020000 produced a linear
+sequence (761 / 430). Changing only step to zero left 0x810 asserted
+at 196642 ticks. Stopped, reset and reattached. Exclude zero COUNT steps
+from further probes. This implicates zero stride independently of mode.
+
+Session `01b91a46`, PRX `3f28e642bb00f46b`, unit COUNT step only.
+Adding a BASE0 mode 4 reader (29=4440, 39=84000000, 40=000100af)
+and TOP mode 2, 35=00010007, 37=00020000 reproduced the FFT pattern
+0..7 repeated 22 times. Changing 35 to 00080000 held zero for all 176.
+Mode 4 alone, COUNT low 21, 35=00080000 gave 0..21 then held 21.
+35=00010007 gave four 0..21 passes then held 21 (88 is lcm(22,8)).
+Mode 4, COUNT low 175, 35=00010007, 37=00210000 held zero. Mode 2
+with BASE reader and 35=00080007 did not complete (0x810 at 196642).
+Halted, reset, confirmed clean reconnect. Avoid strides that cannot visit
+the terminal count. Keep both active steps at one for further tests.
+
+Session `02199202`, PRX `9be196813c8f58fb`, both steps one. Mode 4 with
+22 outer, 8 inner, FORMAT_0 10000 and 30000 both held the final value
+after a single linear pass. Mode 2 with 8 outer, 22 inner, FORMAT_0
+0/10000/20000/30000 gave linear 0..7 then hold / constant zero /
+cycling 0..21 then hold / constant zero. 200000 alone failed to finish
+(0x810 at 196642), stopped and reset. Retire this format sweep.
+
+**Alternative** Keep the observed cycle of 22 and transpose the sample
+index. Sample 8g+k belongs at ring index 22k+g. A complete block in
+this order reads 22 compact gains eight times. The independent DMAC
+group fields in pinned vme-lib.h and mat3x3-mul-batch-q8 suggest a
+way to do the permutation on the input and output transfers. First
+verify each direction independently with guards. Keep accumulators in
+that order across voices so only PCM crosses per voice.
+
+### Compact address proof
+
+**Physical result** `05622371`, T2 devkit 0x06060110, 333/166 MHz,
+PRX `81d274581e4731e1`. Words 0=00204000, 9=1, 28–30=4440 each,
+33=82000020, 34=000100af, 35=00010015, 37=00020000, 39=84000000,
+40=000100af, 45=84060100, 46=000100af. Zero all other words 0..105.
+TOP0[32..53] carries 22 gains. The writer emits 0..21 eight times at
+BASE0[256..431]. No software expansion. **The read AGU cycles, the
+transfer AGU transposes.** For n=176, use 0x440ff010=uncached local
+address, +14=00af0000, +18=00000100, +20=4 (2 for halfwords),
++24=7, +28=00010016, offsets relative to 0x440ff000. Control 50/52
+scattered words/halfwords 1..176 correctly, 58 gathered 32-bit outputs.
+Poll 200 clear, acknowledge 82. Request 03 gave 0 eight times through
+21 eight times. 05–07 matched alternating 32767−floor(j/2) and
+−32768+floor(j/2), (65530+17321j) mod 65536 and (3−12001j) mod 65536.
+The ME wraps before publication. No claim of VME 16-bit wrapping.
+This reduces **gain writes** from 528 to 66. Input transfer cost matters.
+
+Warm Count ticks for requests 05–07 were 760 programming all 106 words,
+426 trigger through poll and ack, 767 gather including invalidate after
+DMA (excludes prior clean). Producer 563/431/431 for one stream. Single
+input scatter 2512/2252 for words/halfwords excluding publication.
+08 with source 2037 and destination 1872 produced the expected initial
+runs but reported 528 guard errors. Stopped, archived and reset. Do not
+use that placement. Keep an unused margin at both ends.
+
+### Dependency census and envelope checkpoint
+
+Diagnostic `846d062e74f8a34f` on `26443345` (only AGENTS changed since
+the initial checkout), GU Fast Async, 333 MHz, event 39 on every 17th job,
+no dropped rows. Aquas 27 lists, 1383 envelopes, Bolse 36 lists, 2200.
+All 176 samples, 0x450 → 99b1c9e1. Flag 2 on 261 and 769 respectively,
+remaining flags zero. Conservative scratch-only classifier stops at saves,
+reverb and any unrecognised reach. Maximum compatible sample groups 18
+and 24, including with flag 2 excluded. Prefix the longest captured group
+for the timing sweep. Compare the real scalar function with generated
+nonzero dry and wet ramps, both wrap directions, clipping and seeded PCM.
+Do not infer audible correctness from the fixture alone. Bolse returned
+zero left and right initial gain on every sampled setup. Earlier audio-base
+event 35 maxima were 47/63 in Aquas/Bolse.
+
+**First envelope run** `0235d229`, PRX `59d2464d9412847b`. Three direct
+106-word configurations per voice, dry multiply and add with BASE reuse,
+wet multiply, wet add. Resident four-channel accumulation in transposed
+order, four local gathered outputs, zero descriptor restore without a
+wipe. 1/2/4/8/16/17/24 × 176 passed. At eight voices (request 05)
+64400 vs 124629 scalar ticks. Local copy + scatter DMA instead of direct
+ME scatter cost 75732 (09), PCM alone 22604 vs 11040. Request 10 wrote
+the next voice gains to TOP1..3 during the wet add, which has no active
+TOP reader specified. 61856 ticks but **345 mismatches**, first dry L
+index 8, 32374 expected vs 32767. All triggers reported busy then idle,
+guards intact. Halted, reset. Reject concurrent ring mutation. Test only
+local scratch generation against an identical sequential producer next.
+
+**Envelope sweep** session `0204303d`, PRX `da8474faa38c9a0b`. Requests
+09–32. Each cell gives scalar / inclusive VME Count ticks in one
+warm comparison with no mismatches. Seed = length + voices except
+176 uses 201 + voices. Flag 2 on 160 and 192. Only 176 appeared in
+the measured lists. The classifier sees prefixes of the 24-voice
+Bolse group with modified length and flag. Common PCM fixture injection
+and setup excluded. ME scatter immediately snapshots the current PCM.
+Includes classification, context construction, four accumulator loads,
+gain production, three full register programs and synchronous passes
+per voice, four guarded gathers and copyback, neutral register restore.
+Single owner, already enabled. No other client's context or saved ring
+contents. This is a local crossover, pending live task measurements.
+
+| Voices | 160 | 176 | 192 |
+| ---: | ---: | ---: | ---: |
+| 1 | 14327 / 20118 | 15636 / 21760 | 17146 / 22828 |
+| 2 | 28467 / 25919 | 31306 / 27910 | 34198 / 29164 |
+| 4 | 56992 / 37850 | 62537 / 40343 | 68450 / 42081 |
+| 8 | 113944 / 60818 | 125036 / 64381 | 136694 / 67125 |
+| 16 | 227863 / 106792 | 250030 / 112575 | 273195 / 117219 |
+| 17 | 241734 / 112576 | 265789 / 118611 | 290213 / 123577 |
+| 18 | 256010 / 118394 | 281415 / 124727 | 307171 / 129971 |
+| 24 | 341878 / 153989 | 375155 / 162211 | 409849 / 168993 |
+
+The first eight requests include a matched scalar overlap test. Eight
+voices × 176, seed 8. Generate next gains in **ME-local** memory, then
+publish after completion. Sequential 67261 and 67085 vs overlapped
+64637 and 64649 ticks, matching outputs. In request 04 the seven
+overlapped preparations took 2324 ticks inside the 3326 tick wet-add
+bucket vs 3424 for all eight adds in 03 without that work. Busy was
+observed at issue. Direct nonoverlapped production (08) took 64377
+overall. A useful overlap exists, but the extra representation consumed
+the benefit. Never assume availability of a future voice early.
+
+Both fixture captures show **all** initial dry gains and rates zero.
+A timed diagnostic should count actual nonzero setups, verify observed
+PCM and compare all four channels before using this as an acceptance
+test. Keep trials isolated with a fresh owner and capped service count.
+
+**Live gate** `9566b7ae3919388d`, `agu-shadow/B`. The diagnostic calls
+Audio_SetVolume for music, SFX and voice at 99 on forced level entry,
+matching the default save settings. 199 of 286 admitted voices now had
+nonzero initial dry gain or rate. Five jobs, 30 groups, all four resident
+channels matched scalar, 607 completions, no in-window starvation (one
+already recorded before entry). The next trial alternates normal jobs
+with real VME output and retains periodic scalar comparisons. Its replay
+buffer snapshots PCM and parameters in ME RAM in case of failure.
+A fault disables subsequent issues. Compare within this binary.
+
+**Alternating trial** `agu-paired/B`, same binary. Of 607 completions,
+286 scalar and 283 timed averaged 634.09 and 633.30 commands. Service
+mean / p95 / p99 / maximum in µs was 7046 / 8569 / 9966 / 10539 and
+5733 / 6899 / 7858 / 8375 respectively. 1701 timed groups, 17252 voices,
+10783 with nonzero dry settings, longest individual program or gather
+1729 ticks. All 228 shadow groups (2309 voices) passed. Empty count
+unchanged at one. **Listening check failed** for SFX and voice despite
+audible music. Treat the 18.6% service reduction as provisional.
+The forced jump calls Game_SetGameState and Audio_FadeOutAll after
+Audio_SetVolume. Only music restores the player fade through that API.
+For the next diagnostic, restore both other player levels at frame 240
+and count synthesis notes with nonzero pitch and pan gain by player.
+Keep commands, game and saved volume settings in the campaign untouched.
+
+`agu-paired/A` had 214 scalar jobs at 5358 / 7633 / 8117 / 8523 µs
+vs 214 timed at 4331 / 5995 / 6399 / 6727 µs. Mean commands 512.95
+and 515.15. 1272 groups, 10815 voices, 8369 active settings, longest
+program or transfer 1534 ticks. 29 shadow jobs passed (173 groups,
+1485 voices). Empty count stayed one. No lost events in either capture.
+The first prototype starts at two voices. Applying that threshold to
+the initial ABI census admits 1368/1383 Aquas and 2200/2200 Bolse
+envelopes. 53 Aquas groups had just two voices. No sampled flags outside
+the tested set. The largest observed runs are samples, not engine limits.
+
+Raw [measurement rows](../experiments/vme-agu/measurements.txt) include
+each distinct context and timing components. Word indices are decimal,
+values hexadecimal, omitted words zero. See the [reproduction guide](../experiments/vme-agu/README.md)
+for the ABI. Program durations include 106 writes. A zero register image
+does not restore arbitrary live VME state.
+
+### Live envelope decision
+
+Diagnostic `5193d112e2f15466` restores the SFX and voice player volumes
+once after entry. Bolse `agu-levels/B` now has nonzero pitch and at least
+one nonzero pan volume in 11430/11505 linked SFX and 697/702 linked voice
+note updates. Applied fade was 1 for both throughout. These counts use
+the current parent layer and exclude detached notes. They measure
+synthesis inputs, not speaker output. 34806/34880 timed envelopes had
+active dry gain or rate. 3418 timed groups. 228 additional groups
+matched on all four channels. No guard or completion fault.
+568 VME jobs at 5759 / 7262 / 7884 / 8314 µs. A scalar job already
+in flight at capture entry is excluded here.
+
+**Decision** Keep the compact domain as a research candidate. The
+crossover and inclusive service justify further validation. No change
+to the production default. Exact comparisons in these fixtures protect
+per-voice clipping and persistent reverb, where errors can propagate.
+The normal interpreter still owns setup, decoder and resampler state.
+Envelope ramps are local to the command. Only the four channel ranges
+are deferred. Copy current PCM and parameters for replay on timed jobs
+and publish the four results only after every gather passes. Retain the
+buffer for the worker lifetime on a fault. A reset is required before
+another trial. Recovery under a real stalled live transfer has not
+been validated. No guarantee for another VME client, clock transition,
+suspend, or runs longer than the bounded fixture. Keep resampling
+separate and first test for reusable schedules in the sampled lists.
+
+### VME2 tooling audit
+
+Isolated [VME2 Next Level](https://github.com/Th6uD1nk/vme2-next-level/tree/579784015203a16e72c3acc80192b1054e71ec67)
+at 579784015203a16e72c3acc80192b1054e71ec67 with mcidclan's
+[custom core](https://github.com/mcidclan/psp-media-engine-custom-core/tree/0197c99ea581d728188af30ccfd9bb5f7afe6280)
+0197c99ea581d728188af30ccfd9bb5f7afe6280. Same library version token
+as the installed core, different headers. The installed SDK lacks
+vme-fu-opcodes.h. No installation or library swap.
+
+[Direct three-pass sketch](../experiments/vme-agu/compare.vmeg.c) for
+flag zero, with independent volatile increments to locate the three
+[async slots](https://github.com/Th6uD1nk/vme2-next-level/blob/579784015203a16e72c3acc80192b1054e71ec67/doc/vmeg/blocks.md#1133-the-async-blocks-of-a-call).
+Agu(2) count 175 inner0 count 21 step 1 repeat true emits the ring token.
+Explicit 9/11/20 dry delays, 6 wet product, 9 wet sum. The compiler
+warns about the unbound TOP0 mux in the two disposable wet-sum lanes.
+It shares address generators and chooses different interconnect words
+(61106110/0/22002200 for dry vs three 3210), so this is not a verified
+descriptor replacement. Do not execute the audit ELF.
+
+Linked PSP audit entry 088043e8 enables clocks once. Each clear emits
+flow 2,8,3 then sync. Start selects 3 again, then direct register writes.
+First trigger at 08804440, ME store at 0880445c, indirect wait at
+08804464 via table slot 26. The sequence repeats, then clocks are
+disabled. No implicit PCM or context DMA here. No deadline or status
+return from that wait. Dropping clear risks stale writers on the wet
+pass. Memory mode can build once but reloads contexts through the
+transfer path. Extended splits two passes into 1024-word halves with
+staging bridges. Pipeline chooses passes and intermediate placement.
+Neither guarantees our resident ranges. Keep the handwritten bounded
+runner and full descriptor images. Cache the three templates per ME
+worker and patch the inversion mux between voices if testing reuse.
+Differential writes would also need to clear unused readers and writers.
+
+Async slots execute on the issuing ME. Local bookkeeping, a replay
+snapshot from immutable PCM or independent coefficient calculations
+are candidates. The next decode can overwrite PCM or consume history.
+Do not advance the interpreter speculatively or touch rings in flight.
+The measured local gain overlap already paid for an extra representation.
+Prefer VMEG for new isolated graph prototypes with routing inspection.
+Use vmee single stepping and vmeh buffer dumps as differential checks
+before guarded PSP timings. The host lacks 32-bit startup objects for
+g++ -m32. No emulator or automated hardware parity claim. Retain the
+pinned SDK and bounded waits for this domain.
+
+**Qualification checkpoint.** Recovered both agu-levels captures and
+archived the complete control PRX, build inputs and raw evidence in
+build/experiments/vme-agu/compact-reference.tar.gz before changes.
+Listening confirmed both effects and radio dialogue on Bolse. Extend
+shadow comparisons through the Aquas lead-in, with a 16000-job prefix
+cap and the normal bounded capture. Count completed checks including
+pre-window work. Disable further issue on the first failure.
+
+**Corrected comparison** See [ME service and ownership](ME.md#corrected-forced-entry-and-compact-envelope-validation).
+Next test the mode handoff with the ME idle during clock changes, then
+inject a failure after successful gathers and before the first
+accumulator write. Check replay against all four gathered channels,
+then require scalar only to the end of the fixture. No deliberate
+hardware hang or cancellation of a pending transfer.
+
+### Deferred FIR opportunities
+
+The initial sampled lists (muted forced entry) contain 1383 Aquas and
+2200 Bolse resamples of 176 samples. 194/505 distinct pitches, 768/964
+incoming phases and 1020/1446 distinct full coefficient schedules.
+Only 11/147 repeat the previous schedule within a save region. Retaining
+every schedule until save gives an optimistic 73/374 repeat uses, also
+matching relative input positions. All 64 rows were used. Common Bolse
+pairs are 0x8000 phase 0 (398 calls, row 0) and 0x4000 phase 0 (160,
+alternating rows 0 and 32). Aquas has 151 calls at 0x5800 phase 0,
+period 16. Confirm populations with corrected audio before development.
+Test a constant bank and contiguous delayed reads first. Row zero
+still has four taps. Keep per-product rounding, carry and history.
+Every sampled resample was followed by the two setups and envelope,
+but direct reuse would require a compatible transposed output and free
+ring capacity. No fused kernel or resampler change.
+
+**Extended shadow** agu-long/A, ba35f6203468a4e3. Through forced level
+loading and the end of the Aquas window, 11812 checked jobs, 69750
+committed comparison groups and 548492 voices. Four channels compared
+on each group. Zero differences or hardware faults. Maximum shadow
+hold 956237 ticks (2.886 ms). Window 458 jobs and outputs, no dropped
+rows or new starvation, minimum margin 5.323 ms including comparison.
+The longer check kept scalar output authoritative.
+
+**Rollback and transitions** agu-stress/B d23907d687a0d68e.
+939 shadow jobs, 5642 groups, 56996 voices, longest checked ownership
+1005888 ticks (about 3.04 ms). All five handover stages observed.
+Synthetic failure at capture index 250, replay matched all channels,
+356 subsequent scalar jobs, 607 outputs, no new starvation. This
+exercises the late precommit branch with completed DMA. Exclude live
+clock changes during issue. Never replay a complete job after the ME
+itself faults during interpretation since preceding groups, history
+and saves may already have been committed.
+
+**Integration gate.** Test the normal interpreter with optional ME
+envelope storage, prebuilt per-worker descriptors and replay in the
+worker. Restrict issue to the measured T2 core, devkit 06060110 and
+333/166 clocks. Capture counts and compare periodic scalar replays
+against gathered output. Keep the existing package separately and
+require a fresh linked campaign boot before accepting this path.
+
+### Production implementation and limits
+
+The ordinary ME worker now uses [audio_envelope.h](../src/psp/audio_envelope.h).
+It retains the existing scalar ABI and supplies optional per-worker
+storage to the interpreter. Off, Sync, isolated mixer state, unavailable
+ME, unsupported device profiles and incompatible commands do not issue
+VME work. The old PSP_VME flag still selects historical diagnostics.
+It is zero in the quiet package. It no longer describes use of the
+compact path. The current capability gate is deliberately narrow.
+Require the tested firmware version, CPU/bus pair and T2 boot result,
+then the ME-side witness. Check clocks on submission. Switch clocks
+only at a completed handover. No competing client may use these rings.
+
+The production scan uses ABI names and admits two through 24 compatible
+176-sample voices at a time. Split longer runs at that cap. Only
+0x450 PCM, destinations 99/b1/c9/e1 and low flags 0 or 2. Intervening
+scratch traffic must be entirely below 0x990. Flush before saves,
+reverb, unknown operations, other lengths and flags. Do not elide
+per-voice clamps. Scatter into ring slots k*22+g and stream three
+22-word gains. Keep dry products at 256 in BASE0/1, wet products at
+512 and accumulators at 256 and 768 in BASE2/3. Reuse the three
+descriptor templates across jobs, patch dry inversion on each voice
+and program all 106 words per pass. The compact path has no context
+DMA, wipe schedule, early publication or concurrent ring mutation.
+
+Use bounded 8192-poll waits on the worker, independent of Count setup.
+Retain the existing outer deadline. On a recoverable failure abandon
+VME for the worker lifetime, reserve all DMA targets, replay only
+the open group into untouched accumulators and continue scalar.
+Host injection covers faults and guard damage on all four gathers.
+An actual ME halt is different. Report the failed task and disable
+the worker without resubmitting its command list. A lost block or
+discontinuity remains possible. No real stalled DMA was induced in
+the game. The long validation covers one forced level entry. It does
+not establish suspend safety, hot clock changes or every campaign
+transition. No emulator or Vita performance claim.
+
+The integrated alternating Bolse gate (7c802ae6b5b5c26a) timed
+286 scalar and 283 compact jobs, mean commands 633.01/632.82.
+Service mean / p95 / p99 / maximum in µs was 7031/8847/10124/10232
+vs 5840/7326/8132/8433. Minimum modelled margins 3878 vs 6420 µs.
+1704 timed groups and 17230 voices. Each of 228 periodic groups
+compared the shipping scalar replay to all four gathered channels.
+No errors, 607 outputs. Those 38 extra-cost jobs reduced the
+whole-window minimum to 2758 µs.
+
+Integrated Aquas 214 scalar and 214 timed jobs. 1261 groups, 10565
+voices, 10507 active. 172 periodic groups matched. See the [final
+service table](ME.md#integrated-acceptance). The two-voice rule is
+accepted as part of this workload policy. Its standalone crossover
+excludes emergency snapshots and is not proof every individual pair
+wins. No live threshold sweep was inferred from these windows.

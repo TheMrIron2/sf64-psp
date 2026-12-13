@@ -3626,8 +3626,8 @@ not recur at its original magnitude. Final swaps/s were 59.042 versus
 59.363, with seven versus five presentation misses. Keep measuring
 presentation separately from audio service.
 
-1. Prioritise the [VME envelope gain sequence](VME.md#next-experiment-in-priority-order).
-   Verify address generation before spending time on another fused tail.
+1. The [compact envelope implementation](VME.md#production-implementation-and-limits)
+   resolves the gain sequence through cyclic reads and transposed samples.
 2. Profile phase and coefficient reuse for individually rounded resampling,
    then the command and reverb builder. Preserve decoder and filter history.
 3. For n64psp, extract the scalar predictor with its feedback vectors once
@@ -3638,3 +3638,36 @@ presentation separately from audio service.
    consumption and budgeting from the worst producer cycle. Include the
    negative control where matching mixer results hid a silent output queue.
    Keep the measured timings specific to this workload.
+
+## Compact VME envelope investigation
+
+The [corrected physical controls](ME.md#corrected-forced-entry-and-compact-envelope-validation)
+show an inclusive reduction of about 1.26 ms per job on both levels.
+Treat the earlier scalar fixtures as timing history. Forced scene entry
+can leave a sequence player muted even with full channel volumes.
+Validate music, effects and speech separately and check actual playback.
+
+The [address proof](VME.md#compact-address-proof) shows a useful PSP
+Survival Guide example. Permute PCM once per voice, cycle a short table
+and keep accumulators in that order through compatible work. Gather once
+per channel at the dependency boundary. This may also fit tiled texture
+or component transforms. Concurrent ME arithmetic can overlap VME work.
+Apparently idle rings were unsafe to modify. Keep bounded issue, guarded
+local transfers and the descriptor comparison harness as candidates for
+n64psp once another consumer confirms the contracts. Keep the SF64
+classifier and scene-specific checks local. See the [toolkit audit](VME.md#vme2-tooling-audit)
+before choosing a generated execution wrapper.
+
+**Accepted for the tested physical profile.** The
+[alternating integrated check](ME.md#integrated-acceptance) gives the
+production decision. Aquas mean service fell 17.9% and Bolse 16.9%
+with similar mean command counts. Both tails improved. Use the compact
+path on the qualified T2 ME at 333/166 with firmware 06060110, retain
+scalar everywhere else. The single owner prebuilds three register
+images and defers publication until all four outputs are validated.
+No graphics concurrency or resampling change. Prioritise longer
+campaign transitions and suspend checks before broadening that gate.
+Investigate [fixed FIR patterns](VME.md#deferred-fir-opportunities)
+separately. The diagnostic-free campaign is staged in
+`build/psp/audio-compact`. Keep `build/psp/audio-optimisation` as the
+scalar reference.

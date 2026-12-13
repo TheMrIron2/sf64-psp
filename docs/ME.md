@@ -560,3 +560,95 @@ audible output. The [guide](../experiments/audio-capacity/README.md)
 lists commands and remaining checks. Reports and a local trace archive
 are in `build/experiments/audio-optimisation` as combined.txt, paired.txt,
 presentation.txt and evidence.tar.gz.
+
+## Corrected forced entry and compact envelope validation
+
+The forced jump can leave SFX and voice players faded even with channel
+volume restored. Original ABI census gains were zero and the old output
+peaks were tiny. Keep the combined measurements above as historical
+performance references. They cannot establish full-mix correctness or
+serve as matched controls here. See [VME](VME.md#live-envelope-decision)
+and the [runner](../experiments/vme-agu/README.md). Both corrected runs
+used the same PRX 5193d112e2f15466, GU Fast Async 333 MHz. All three
+sources reached synthesis with nonzero pitch and pan volume. Listening
+confirmed effects and speech on Bolse.
+
+| Scalar → timed VME | Aquas | Bolse |
+| --- | ---: | ---: |
+| Jobs | 458 → 429 | 607 → 568 |
+| Mean commands | 529.07 → 507.06 | 631.43 → 637.60 |
+| Mean service ms | 5.529 → 4.267 | 7.025 → 5.759 |
+| p95 ms | 7.421 → 5.936 | 9.024 → 7.262 |
+| p99 ms | 8.266 → 6.460 | 9.959 → 7.884 |
+| Max ms | 8.456 → 6.812 | 10.280 → 8.314 |
+| Mean outside service ms | 10.971 → 12.233 | 9.475 → 10.741 |
+| Minimum modelled cycle margin ms by arm | 6.874 → 8.476 | 4.412 → 5.847 |
+| Mean CPU synthesis + range + publish + invalidate + output cache µs | 748 → 711 | 1076 → 1083 |
+| Swaps/s | 56.650 → 57.951 | 59.884 → 59.891 |
+| p99 swap interval ms | 27.892 → 28.047 | 24.464 → 24.376 |
+| Mean frontend ms | 13.171 → 13.011 | 6.366 → 6.430 |
+
+Separate windows. The observed 22.8% and 18.0% reductions include
+ME entry cache work, interpreter, snapshots and exit publication.
+The differing voice populations and command counts limit attribution.
+Timed rows exclude 29/38 shadow jobs and one Bolse entry scalar job.
+CPU and graphics rows cover the entire windows. Including comparisons,
+minimum margins were 6.095 and 3.274 ms. No new empty returns, rejects,
+output errors or ME faults. Cumulative empty count already one at entry.
+Input range overflow still uses the established fallback.
+
+Longest timed exclusive group from first accumulator staging to neutral
+configuration and completed copyback, including intervening scratch
+commands, was 408631/600062 ticks (1.233/1.811 ms at 331.36 ticks/µs).
+Shadow maxima 678829/939645 ticks (2.049/2.836 ms). Longest timed
+individual program or transfer 1700/1724 ticks (5.13/5.20 µs).
+The worker does not yield in a group or anywhere in the audio job.
+These durations and average outside time do not certify a graphics slot.
+
+As a sensitivity check, [matched.py](../experiments/vme-agu/matched.py)
+assigns each timed job the mean scalar cost at its exact command count.
+380 Aquas jobs had matches, 5.167 → 4.170 ms (19.3%). 484 Bolse jobs
+had matches, 7.004 → 5.686 ms (18.8%). Equal count still permits
+different note, decoder and batch composition.
+
+### Integrated acceptance
+
+The final alternating interpreter gate is the stronger attribution test.
+Both arms used PRX 7c802ae6b5b5c26a with corrected forced entry.
+Modes, clocks, firmware and linked audio workloads match the corrected
+comparison above. Checked jobs retain scalar replay after comparison.
+
+| Scalar → compact | Aquas | Bolse |
+| --- | ---: | ---: |
+| Jobs | 214 → 214 | 286 → 283 |
+| Mean commands | 502.79 → 505.50 | 633.01 → 632.82 |
+| Mean service ms | 5.245 → 4.305 | 7.031 → 5.840 |
+| p95 ms | 7.058 → 5.763 | 8.847 → 7.326 |
+| p99 ms | 8.048 → 6.448 | 10.124 → 8.132 |
+| Max ms | 8.579 → 7.030 | 10.232 → 8.433 |
+| Minimum modelled cycle margin ms | 6.557 → 8.238 | 3.878 → 6.420 |
+| Mean outside service ms | 11.255 → 12.195 | 9.469 → 10.660 |
+
+Including 29/38 checked jobs, minimum margins were 5.510/2.758 ms.
+458/607 outputs, no new starvation, rejects, reported ME errors or
+drops. Mixed-window throughput 59.190/59.876 swaps/s. The firmware and
+clock check is on Allegrex before submission and included in cycle
+margins. No additional producer-side PCM packing. The earlier group
+hold instrument was omitted here. The bounded worker still owns VME
+exclusively and cannot service another client mid-job. Handover drains
+the outstanding list. Keep the CPU mixer independent of ME state.
+
+**Quiet package.** EBOOT SHA-256
+`46bffcd7582871d9125904aa84d7559e1f2cd33dcd0d0475f0e214fb8e651a7f`
+and kcall
+`3f35bdcea388a5d9a86b672282a35d5a66d8f4ef27fc36190bd07f2a126bab93`
+in build/psp/audio-compact. Verified all 17 entries, 3498804 PSAR
+bytes, embedded PRX c28e653a8daf8e92, build flags and absence of
+trial symbols. Two fresh PSPLink launches of that PRX beside the PBP
+and helper, GU Fast with Sync and Async settings, both showed the
+intro without overlays and both modules loaded. This checks HostFS
+boot. Memory Stick launch and suspend/resume remain unverified.
+The previous quiet pair and the separate scalar reference still pass
+their original manifests. Raw capture archives, commands, disassembly
+and summaries are under build/experiments/vme-agu and the
+[reproduction guide](../experiments/vme-agu/README.md).
