@@ -1,0 +1,50 @@
+"""Verify the quiet campaign build before staging it for Memory Stick use."""
+
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+
+source = Path('build/experiments/native-bolse/manual')
+dest = Path('build/psp/audio-optimisation')
+helper = Path('build/psp/unified/kcall.prx')
+archive = Path('build/experiments/native-bolse/manual-gen/native-world.pak').read_bytes()
+report = json.loads((source/'native-package-report.json').read_text())
+pbp = (source/'EBOOT.PBP').read_bytes()
+start, end = struct.unpack_from('<II', pbp, 32)
+if pbp[:4] != b'\0PBP' or pbp[start:end] != (source/'starfox64.psp.prx').read_bytes():
+    raise ValueError('executable mismatch')
+if pbp[end:] != archive or archive[:16].hex() != report['signature'] or len(report['packages']) != 17:
+    raise ValueError('campaign mismatch')
+if hashlib.sha256(helper.read_bytes()).hexdigest() != '3f35bdcea388a5d9a86b672282a35d5a66d8f4ef27fc36190bd07f2a126bab93':
+    raise ValueError('verify changed kcall against the hardware pairing')
+flags = (source/'compile-flags.stamp').read_text().split()
+for key in ('PSP_LOG_ENABLED', 'PSP_TRACE_ENABLED', 'PSP_RENDERER_DIAGNOSTICS'):
+    if f'-D{key}=1' in flags:
+        raise ValueError(key)
+if '-DPSP_GFX_BACKEND_GU=1' not in flags or '-DPSP_AUDIO=1' not in flags:
+    raise ValueError('GU and audio required')
+for key in ('PSP_FPS_OVERLAY', 'PSP_AUDIO_PROFILE', 'PSP_VME', 'PSP_AUDIO_VME', 'PROFILE_CENSUS',
+            'PSP_NATIVE_COVERAGE_AB', 'PROFILE_PHASES', 'PROFILE_GPROF', 'PROFILE_FRAME_TRACE',
+            'PROFILE_HW_COUNTERS', 'PROFILE_COMPONENTS', 'PROFILE_POOL_LOOKUP', 'PROFILE_TRIVIAL_REJECTS'):
+    if f'-D{key}=0' not in flags:
+        raise ValueError(key)
+symbols = subprocess.check_output(['psp-nm', '--defined-only', source/'starfox64.psp.elf'], text=True)
+for name in ('Pace_', 'gPaceActive', 'Probe_Select', 'probe_execute', 'NativeCensus', 'World_Capture'):
+    if name in symbols:
+        raise ValueError(name)
+for name in ('sWorldPackageSignature', 'sWorldPackages', 'sWorldPackageStore', 'PspAudioMe_Submit'):
+    if name not in symbols:
+        raise ValueError(name)
+if '#define NATIVE_WORLD_QUIET' not in (source.parent/'manual-gen/renderer_bridge.c').read_text():
+    raise ValueError('campaign instrumentation enabled')
+dest.mkdir(parents=True, exist_ok=True)
+paths = [source/'EBOOT.PBP', helper, source/'native-package-report.json']
+for path in paths:
+    shutil.copy2(path, dest)
+with (dest/'sha256.txt').open('w') as stream:
+    subprocess.run(['sha256sum', *(p.name for p in paths)], cwd=dest, stdout=stream, check=True)
+subprocess.run(['sha256sum', '-c', 'sha256.txt'], cwd=dest, check=True)
+print(dest, 'packages', len(report['packages']), 'PSAR bytes', len(archive))

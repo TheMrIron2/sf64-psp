@@ -1,0 +1,102 @@
+# PSP campaign audio census
+
+Run commands from the repository root with the usual extracted US assets and PSPDEV. See [measurements](../../docs/ME.md) for interpretation.
+The original source is read from git at 51ed6b08. All builds share manual-gen, so build sequentially. The campaign build has its own output directory. The diagnostics reuse one incremental build directory.
+Archive the PBP, PRX, kcall and package report before changing variants.
+
+## Host and build commands
+
+```sh
+ASAN_OPTIONS=detect_leaks=0 python3 experiments/audio-capacity/check.py
+python3 tests/psp/test_audio_modes.py
+sh tests/psp/run_frame_pacing.sh
+export PSPLINK_HOSTFS=build/experiments/audio-optimisation/hostfs
+export PACE_BUILD=build/experiments/audio-optimisation/diagnostic
+mkdir -p "$PSPLINK_HOSTFS"
+AUDIO_TRIAL=original bash experiments/audio-capacity/build.sh assets
+```
+
+The assets argument regenerates the campaign archive and builds the base fixture before adding probes. Omit it when reusing the current archive.
+The four-way trial uses the production predictor and the archived experimental stereo patch. The production diagnostic keeps task probes,
+uses the selected mixer without the comparison selector and samples opcode cost on every seventeenth job. The quiet release contains none of these hooks.
+
+## PSPLink
+
+```sh
+usbipd.exe list
+usbipd.exe attach --wsl --busid 5-10
+(cd "$PSPLINK_HOSTFS" && usbhostfs_pc)
+```
+
+Use the connected Type B bus ID. If it is unshared, bind that ID once from elevated Windows. The original bus was 8-2, followed by 5-10 after
+a cable and port change. Use another terminal with the exports above for launch. The runner uses a new directory per label and mode. Leave controls
+neutral. Reset and reattach **between** launches when WSL releases the device. An example sequence follows.
+
+```sh
+bash experiments/frame-pacing/run.sh audio-base A
+timeout 5 pspsh -e reset
+sleep 4
+usbipd.exe attach --wsl --busid 5-10
+sleep 2
+bash experiments/frame-pacing/run.sh audio-base B
+```
+
+| Build command | Label | Modes in run order |
+| --- | --- | --- |
+| `AUDIO_TRIAL=original bash experiments/audio-capacity/build.sh` | audio-base | A B O M |
+| `bash experiments/audio-capacity/build.sh` | audio-compare | B A |
+| `AUDIO_TRIAL=predictor bash experiments/audio-capacity/build.sh` | audio-final | B B2 B1 B3 A |
+| `AUDIO_TRIAL=ranges bash experiments/audio-capacity/build.sh` | audio-ranges | B A |
+| `AUDIO_TRIAL=production bash experiments/audio-capacity/build.sh` | audio-selected | B A |
+
+The audio-final capture used production before adding the state table.
+The predictor mode recreates that configuration. For exact binary replay, set PACE_BUILD to the archived directory under build/experiments/audio-optimisation.
+In table order these are baseline, compare, selected, ranges and diagnostic. Check the PRX against the capture's sha256.txt before running.
+
+A is Aquas, B Bolse, M Meteo, O Meteo Off. For predictor and production only, B2 adds 166,000 ME Count ticks before input invalidation in every
+task, B1 selects Sync and Accurate, B3 selects Off. The other modes use Fast and normal Async unless marked Off. Check the completion metadata,
+as the runner records the initial settings file before the boot override. B2 charges delay to the input bucket. Wait until the done file is complete
+before resetting. The end-of-window export can interrupt gameplay.
+
+## Analysis and release
+
+```sh
+root=build/experiments/frame-pacing/captures
+python3 experiments/audio-capacity/report.py "$root"/audio-base/{A,B,M,O}
+python3 experiments/audio-capacity/report.py "$root"/audio-compare/{A,B}
+python3 experiments/audio-capacity/report.py "$root"/audio-final/{A,B,B1,B2,B3}
+python3 experiments/audio-capacity/report.py "$root"/audio-ranges/{A,B}
+python3 experiments/audio-capacity/report.py "$root"/audio-selected/{A,B}
+python3 experiments/frame-pacing/report.py --csv "$root"/audio-final/{A,B}
+python3 experiments/frame-pacing/report.py "$root"/audio-{base,compare,final,ranges,selected}/{A,B}
+make -j$(nproc) psp
+NATIVE_CORNERIA_CAPTURE=0 NATIVE_WORLD_CENSUS=0 NATIVE_FRAME_PACING=0 PSP_FPS_OVERLAY=0 bash experiments/native-bolse/build-manual.sh
+python3 experiments/audio-capacity/package.py
+(cd build/psp/audio-optimisation && sha256sum -c sha256.txt)
+```
+
+The ordinary make command checks unified GU and PSPGL. The last three commands produce and verify the quiet GU native campaign. Use its EBOOT
+and kcall together. The checker verifies the executable, all 17 package entries, the native payload and instrumentation flags. Keep the saved
+reference in build/experiments/audio-optimisation/reference untouched.
+
+## Trace keys
+
+Records extend the frame-pacing fixture's seven little-endian words. The first two are low system time in microseconds and event number.
+Each row below describes the remaining five. Counters wrap at 32 bits.
+
+| Event | Payload |
+| --- | --- |
+| 29 | Synthesis elapsed µs, command count, frames, rate, audio mode |
+| 30 | Range scan µs, publish µs, input and output range counts, overflow bits |
+| 31 | CPU publication timestamp, ME start Count, input, interpreter and exit ticks |
+| 32 | Return invalidation µs, sampled flag, commands, job serial, probe round trip |
+| 33 | Opcode, calls, work, ticks, job serial. Opcode 31 is a summary with segment count, maximum envelopes and segments with at least 16 |
+| 34 | Output cache µs, queue depth including playing block, cumulative empty returns, errors and rejects |
+| 35 | PCM scan µs, frames, nonzero count, peak, arm. Absent in production diagnostic |
+| 36 | Arm, cumulative decode checks, envelope checks, mismatched words, serial |
+| 37 | Sequencing and sample snapshot µs, command generation including reverb µs, command count, two reserved fields |
+| 38 | Range selector, discovery µs, writeback µs, command count, zero-based job serial |
+
+Work is defined by psp_audio_profile_command_work. ADPCM and buffer transfers count bytes, resampling and envelope count samples. The worker
+exports its result through the uncached mailbox. The CPU records rows 31–33 and 36 after completion. For overlap use the embedded publication timestamp and calibrated service duration.
+The event timestamp itself is a later observation.
