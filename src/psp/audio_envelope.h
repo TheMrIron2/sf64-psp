@@ -57,7 +57,7 @@ static int envelope_span(const Acmd* list, int count, unsigned length, unsigned 
     return end;
 }
 
-enum { Dry = 256, Product = 512, Wet = 768, Gain = 32 };
+enum { Dry = 256, Wet = 768, Gain = 32 };
 #define TOP ((volatile u32*) VME_TOP_BUFFERS)
 #define BASE ((volatile u32*) VME_BASE_BUFFERS)
 #define REG ((volatile u32*) VME_DATAPATH_BASE)
@@ -75,26 +75,54 @@ static void compact(u32* desc, u32 n) {
     desc[4] = VME_RING_TOKEN;
 }
 
-static void envelope_contexts(u32 ctx[3][Words], u32 n) {
+// Feed the two wet products directly into the saturated channel sums
+static void wet_context(u32* wet) {
+    for (int j = 0; j < Words; ++j) wet[j] = 0;
+    wet[27] = 0x30000000;
+    wet[28] = wet[29] = wet[30] = VME_DEF_MAPPER;
+    compact(wet+87, Length);
+    for (int i = 0; i < 2; ++i) {
+        u32 k = i*18;
+        wet[i] = VME_MUX_FRONT_TOP_3 | (VME_MUX_BACK_BASE_0 + (i << 23)) |
+                 VME_FU_OPCODE_MUL_VEC_RSHIFT | 16;
+        wet[i+2] = (VME_MUX_FRONT_BASE_2 + (i << 28)) |
+                   (VME_MUX_BACK_STAGING_0 + (i << 22)) | VME_FU_OPCODE_ADD_IBUF_RSHIFT;
+        wet[i+6] = (VME_MUX_BACK_STAGING_2 + (i << 22)) | VME_FU_OPCODE_CLAMP_BACK;
+        wet[20+2*i] = 32767;
+        wet[21+2*i] = -32768;
+        address(wet+39+k, 0, Dry, Length);
+        address(wet+75+k, 3, Wet, Length);
+        address(wet+81+k, 12, Wet, Length);
+    }
+}
+
+// Change every differing word including readers and writers being disabled
+static void wet_update(const u32* ctx) {
+    CONTROL = 3;
+    SYNC();
+    static const unsigned char changed[] = {
+        0,1,2,3,4,5,16,17,18,19,27,33,34,39,45,46,51,52,53,55,57,63,64,
+        69,70,71,73,75,81,87,88,89,91,93,99
+    };
+#pragma GCC unroll 35
+    for (unsigned j = 0; j < sizeof(changed); ++j) REG[changed[j]] = ctx[changed[j]];
+    SYNC();
+}
+
+static void envelope_contexts(u32 ctx[2][Words], u32 n) {
     u32* dry = ctx[0];
-    u32* wet = ctx[1];
-    u32* add = ctx[2];
-    for (int p = 0; p < 3; ++p) {
-        u32* c = ctx[p];
-        for (int i = 0; i < Words; ++i) c[i] = 0;
-        c[28] = c[29] = c[30] = VME_DEF_MAPPER;
-        if (p == 1) continue;
-        c[27] = 0xf0000000;
-        for (int i = 0; i < 4; ++i) {
-            c[4+i] = (VME_MUX_BACK_STAGING_0 + (i << 22)) | VME_FU_OPCODE_CLAMP_BACK;
-            c[16+2*i] = 32767;
-            c[17+2*i] = -32768;
-        }
+    wet_context(ctx[1]);
+    for (int i = 0; i < Words; ++i) dry[i] = 0;
+    dry[28] = dry[29] = dry[30] = VME_DEF_MAPPER;
+    dry[27] = 0xf0000000;
+    for (int i = 0; i < 4; ++i) {
+        dry[4+i] = (VME_MUX_BACK_STAGING_0 + (i << 22)) | VME_FU_OPCODE_CLAMP_BACK;
+        dry[16+2*i] = 32767;
+        dry[17+2*i] = -32768;
     }
     address(dry+33, 0, Dry, n);
     compact(dry+51, n);
     compact(dry+69, n);
-    compact(wet+87, n);
     for (int i = 0; i < 2; ++i) {
         u32 k = i*18;
         u32 sum = (VME_MUX_FRONT_BASE_2 + (i << 28)) |
@@ -105,16 +133,6 @@ static void envelope_contexts(u32 ctx[3][Words], u32 n) {
         address(dry+45+k, 9, Dry, n);
         address(dry+75+k, 11, Dry, n);
         address(dry+81+k, 20, Dry, n);
-        wet[i] = VME_MUX_FRONT_TOP_3 | (VME_MUX_BACK_BASE_0 + (i << 23)) |
-                 VME_FU_OPCODE_MUL_VEC_RSHIFT | 16;
-        address(wet+39+k, 0, Dry, n);
-        address(wet+45+k, 6, Product, n);
-        add[i] = (VME_MUX_BACK_BASE_0 + (i << 23)) | VME_FU_OPCODE_ADD_IBUF_RSHIFT;
-        add[i+2] = sum;
-        address(add+39+k, 0, Product, n);
-        address(add+45+k, 9, Dry, n);
-        address(add+75+k, 0, Wet, n);
-        address(add+81+k, 9, Wet, n);
     }
 }
 
@@ -162,15 +180,15 @@ static int transfer(void* local, u32 offset, u32 n, u32 ctrl) {
 }
 
 struct PspAudioEnvelope {
-    u32 ctx[3][Words], end, count, failure;
+    u32 ctx[2][Words], end, count, failure;
     u16 setup[Voices][7];
     s16 pcm[Voices][Length];
     s16 output[4][Length+64] __attribute__((aligned(64)));
 };
 
-static int run_context(const u32* ctx) {
+static int run_context(const u32* ctx, int delta) {
     if (STATUS & 0xa00) return 1;
-    program(ctx);
+    if (delta) wet_update(ctx); else program(ctx);
     CONTROL = 0x18;
     SYNC();
     for (int i = 0; i < 8192; ++i) {
@@ -253,8 +271,9 @@ int PspAudioEnvelope_Mix(PspAudioEnvelope* env, const Acmd* list, int i, int end
     }
     SYNC();
     env->ctx[0][4] = VME_MUX_BACK_STAGING_0 | (flags ? VME_FU_OPCODE_NOT : VME_FU_OPCODE_CLAMP_BACK);
-    for (int pass = 0; pass < 3; ++pass) {
-        if (run_context(env->ctx[pass])) {
+    // Reload every word at group entry and patch only between completed passes
+    for (int pass = 0; pass < 2; ++pass) {
+        if (run_context(env->ctx[pass], env->count > 1 || pass)) {
             env->failure = 2+pass;
             break;
         }
