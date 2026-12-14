@@ -623,7 +623,7 @@ upstream high lane with an ideal wide MAC on the original 16 vectors.
 Cases 1–4, 12, 13 and 15 lose word accuracy. Case 1 gives 2147479554
 instead of 192606210 but still clips positive. Cases 12, 13 and 15
 change clipping sign and hence feedback. Reject before hardware.
-A proven unsaturated high half or modular dot product would reopen it.
+This rejects the saturated high-lane reconstruction for exact feedback. A different dependency split or a proven modular dot product remains open.
 
 ### Corrected FIR decision
 
@@ -665,9 +665,9 @@ saves only 308 ticks on B, about 10 µs/job. The dry/wet patch does
 not apply to these three unrelated images. A half-rate schedule needs
 two interleaved outputs per input or duplication. Period 16 can cycle
 coefficients but input advances by floor(11*j/16), beyond a simple
-cyclic stride. No qualifying unit win to justify either extension.
-No expanded coefficient arrays or fused tail. A future transposing
-gather may change the threshold.
+cyclic stride. These measurements reject this three-image schedule and do not price
+other decompositions. See the [resampling handoff](audio-resampling.md)
+for the requirements on a new experiment.
 
 Linear BASE output cannot directly feed the k*22+g TOP input. BASE2/3
 already carry live sums during intervening resamples. Free offsets
@@ -707,3 +707,55 @@ two full programs 4049/5563, indexed differential 4055/5546. This
 isolates the gain from staging. The indexed loop barely helped.
 See [ME service](ME.md#final-service-and-capacity) for the unrolled
 trial, checked production schedule and limitations.
+
+## Prepared audio and future shared use
+
+The [PCM cache](audio-assets.md) reduces work between envelope commands.
+It adds no VME kernels. The accepted two-pass implementation still owns
+its private descriptors, scratch and DMA destinations through committed
+gather. The fixed diagnostic times the interval from first scatter through
+commit, including intermediate interpreter work. A shorter interval is
+useful scheduling evidence. It does not allow editing an executing ring.
+Scalar ME and synchronous CPU consumers use the same prepared data.
+
+Credit mcidclan for the [VME extension](https://github.com/mcidclan/psp-virtual-mobile-engine-ext),
+[datapath research](https://github.com/mcidclan/psp-media-engine-cracking-the-unknown/blob/main/the-psp-virtual-mobile-engine/the-vme-bitstream-and-datapath.md)
+and [custom ME core](https://github.com/mcidclan/psp-media-engine-custom-core).
+
+### VME2 Next Level and the dependency graph
+
+At revision [f9178abc](https://github.com/Th6uD1nk/vme2-next-level/tree/f9178abcf9096923ba0361f5f86a5a082928b438/samples/cpp/vmegc-vadpcm),
+mcidclan’s [C++ sample](https://github.com/Th6uD1nk/vme2-next-level/blob/f9178abcf9096923ba0361f5f86a5a082928b438/samples/cpp/vmegc-vadpcm/main.vmeg.cpp#L591-L895)
+makes the dependency chain small. The ME unpacks residuals into separate
+EDRAM arrays and groups half-frames by predictor. Two VME pipelines
+precompute the state-independent terms for outputs 6 and 7. The ME
+walks each stream in order to finish just those two samples, which seed
+the next half-frame. Three further pipelines recover rows 0–2, 3–4 and 5
+in batches. Inputs survive between related kernels in scratchpad. The ME
+mixes the voices. This is a different decomposition from trying to map
+the scalar inner product to one hardware accumulator.
+
+The [Python reference](https://github.com/Th6uD1nk/vme2-next-level/blob/f9178abcf9096923ba0361f5f86a5a082928b438/samples/cpp/vmegc-vadpcm/gen_stream.py#L18-L65)
+models both arithmetic paths. The VME version rounds individual products
+with `(product + 32) >> 6`, adds the scaled residual, then rounds by
+`(sum + 16) >> 5` and saturates. SF64 keeps the modular 32-bit sum and
+shifts arithmetically by eleven. Feedback makes early rounding observable.
+The sample synthesises 24 tracks at 44.1 kHz with a shared four-predictor
+book. Its startup comparison uses the same stream for both decoders,
+while interactive playback deliberately switches compositions. The
+author informally recalled a gain from one voice and about 22–76% versus
+ME alone. We have no independent reproduction. Neither the reported
+range nor the [fat compiler setting](https://github.com/Th6uD1nk/vme2-next-level/blob/f9178abcf9096923ba0361f5f86a5a082928b438/samples/cpp/vmegc-vadpcm/CMakeLists.txt)
+qualifies SF64 or a physical PSP-1000.
+
+Start future work from dependencies and precision bounds. Plan AGU
+streams, EDRAM layout, scratch lifetimes and transfers together. Use
+[graph bindings](https://github.com/Th6uD1nk/vme2-next-level/blob/f9178abcf9096923ba0361f5f86a5a082928b438/doc/VMEG.md)
+and [automatic pipeline scheduling](https://github.com/Th6uD1nk/vme2-next-level/tree/f9178abcf9096923ba0361f5f86a5a082928b438/samples/debug/vmegc-pipeline)
+to minimise reconfiguration and spills. Compare the
+[emulator](https://github.com/Th6uD1nk/vme2-next-level/blob/f9178abcf9096923ba0361f5f86a5a082928b438/doc/VMEE.md)
+with [PSPLink buffer checks](https://github.com/Th6uD1nk/vme2-next-level/blob/f9178abcf9096923ba0361f5f86a5a082928b438/doc/vmee/vmegt.md)
+before timing complete operations on hardware. Reuse this method in
+later geometry research. VADPCM could help misses on small caches,
+but the large PCM runs leave little predictor work. No VME2 dependency
+or new kernel is part of this branch.

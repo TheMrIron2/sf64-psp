@@ -795,7 +795,8 @@ ceiling. Include staging, return, barriers and lost overlap in any bid.
   timing measured 762 of 1015 and 1371 of 1764 µs, including inner
   stamps. Even perfect feedback offload would leave unpacking and
   state. The [split test](VME.md#streaming-review-and-two-pass-production-envelope)
-  precludes that arithmetic. Retain MADD.
+  ruled out that high-lane reconstruction for exact feedback. Keep MADD
+  for misses pending an inclusive win with a different decomposition.
 * The remaining envelope prep includes the rollback copy. A direct
   producer would have to own transposed PCM, history and fallback
   together to remove it. Only about 91/99 µs of program time remains.
@@ -816,5 +817,46 @@ and matching helper 3f35bdcea388a5d9a86b672282a35d5a66d8f4ef27fc36190bd07f2a126b
 17 campaign packages, 3498804 PSAR bytes, PRX 4545fb01bc65738d.
 The HostFS launch showed both modules and advanced from the starfield
 to the ship and radio without overlays. This qualifies boot only.
-Keep the older compact and scalar pairs intact. Audio can leave the
-primary optimisation programme under these limits.
+Keep the older compact and scalar pairs intact. This closed the lifecycle
+investigation. The PCM results below motivate a separate
+[resampling investigation](audio-resampling.md).
+
+## Immutable sample input
+
+The [startup cache](audio-assets.md) moves predictor work before the first
+worker boot. A successful allocation belongs to the process. The CPU
+decodes straight into the pool and writes back all rounded cache lines
+before publishing the lookup count. The ME sees ordinary A_LOADBUFF
+commands. Note selection, reverse lookup of temporary and persistent
+sample copies and the manifest stay on Allegrex. Only audio data crosses
+the boundary. Keep command publication, range overflow recovery, ME
+invalidation, output commit and worker retirement intact.
+
+The last decoded frame of a cached note is represented by a stable pointer.
+When a different codebook needs that history, command order restores it
+before A_ADPCM. A CPU store directly into synthesis state could race the
+previous job. A loop restart supplies its own history. Zero-input starts
+on a recycled note require special care because the original interpreter
+does not overwrite predictor history until the first decoder command.
+
+The extra 5,673,376-byte tier decoded in 426,540 µs in the fixed Bolse run.
+Its clean service averaged 3.480 ms and its minimum modelled producer
+margin was 10.177 ms. The raw control had more active effects, so use the
+[fixed results and population checks](audio-assets.md#fixed-mode-hardware)
+before attributing the difference. Saved worker time is an opportunity
+for future scheduling. It does not grant another owner access to a busy
+VME group. See the [reproduction guide](../experiments/audio-assets/README.md)
+for the isolated builds and manual checks.
+
+The [hardened comparison](audio-assets.md#review-build-with-the-lookup-guard)
+measured clean large-tier means of 3.022 and 3.544 ms in Aquas and Bolse.
+That leaves 13.478 and 12.956 ms on average outside measured service
+per 528-frame job. Bursts, publication, pending output and group ownership
+prevent treating that average as guaranteed schedulable time.
+
+The [paired lifecycle checks](audio-assets.md#switch-and-mission-transition-checks)
+found three cumulative empty returns before timing and none added during
+either measured window on both paths. Output completion with no successor
+also counts during a drain. Individual lead-in events were not traced.
+The corrected Meteo to Bolse fixture has a 33 ms deadline for 1,056 frames.
+No worker retirement, fault or ownership changes were required.

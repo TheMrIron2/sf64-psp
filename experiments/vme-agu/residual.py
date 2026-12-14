@@ -3,9 +3,13 @@ from wet import edit, gen
 
 mixer = gen/'audio_mixer.c'
 src = mixer.read_text()
+a = src.index('static inline int16_t* adpcm_frames(')
+b = src.index('\n}', a)+2
+frames = src[a:b].replace('adpcm_frames(', 'feedback_frames(unsigned* elapsed, ')
 a = src.index('void aADPCMdecImpl(')
 b = src.index('\n}', a)+2
 decode = src[a:b].replace('void aADPCMdecImpl(', 'static void feedback_decode(unsigned* elapsed, ')
+decode = frames+'\n'+decode.replace('adpcm_frames(', 'feedback_frames(elapsed, ')
 decode = edit(decode, '            int j, k;', '            int j, k;\n            unsigned start;')
 decode = decode.replace('#if defined(TARGET_PSP)\n#pragma GCC unroll 8', '''            start = probe_count();
 #if defined(TARGET_PSP)

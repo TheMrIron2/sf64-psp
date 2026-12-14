@@ -7,6 +7,7 @@
 #ifdef PSP_FULL
 #if PSP_AUDIO
 #include "src/psp/audio_me.h"
+#include "src/psp/audio_pcm.h"
 #endif
 #include "src/psp/settings.h"
 #include "src/psp/net_stats.h"
@@ -97,6 +98,7 @@ int main(int argc, char* argv[]) {
 #endif
 
 #if PSP_AUDIO
+    PspAudioPcm_Init();
     (void) PspAudioMe_Boot();
 #endif
 

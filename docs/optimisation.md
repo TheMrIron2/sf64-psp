@@ -3788,3 +3788,32 @@ SF64 has no measured equivalent speedup.
    A timeout quarantines worker storage until acknowledged. Fall back
    on independent inputs only, before ordered effects are submitted.
    No production renderer migration in this experiment.
+
+## Eliminate recurring audio work before scheduling more of it
+
+[Prepared samples](audio-assets.md) share the same resampler, effects,
+envelope and output paths in both graphics quality modes. The source bank
+is already resident. Decode selected samples once into aligned immutable
+storage before the worker boots. A runtime memory probe should hold the
+real candidate allocation while checking headroom. A maximum allocation
+after level load does not establish a safe peak through transitions.
+
+Rank avoided work per byte over several scenes and validate one common
+selection at every budget. The Aquas and Bolse density estimate at 512 KiB
+was 88.985%. The eleven-scene shared estimate was 75.753% with just 25.993%
+in Aquas. At 2 MiB the shared estimate reached 99.354%. Count actual
+requests separately from the ticks they would have cost. Keep a plain
+ADPCM control, isolate aligned loads and compare uninterrupted populations.
+See [commands and measurement definitions](../experiments/audio-assets/README.md).
+
+The hardened Go runs reduced matched ME service by 22.8% in Aquas
+and 32.6% in Bolse. In Aquas the frontend got faster while the VBlank
+proxy interval grew from 21.402 to 22.787 ms. The earlier series moved
+the other way. Keep software swaps, presentation and audio measurements
+separate. Manual Aquas acceptance covers gameplay and sound only.
+
+[Resampling](audio-resampling.md) now leads the sampled costs at 1,351
+and 1,602 µs. The previous exact FIR schedule lost time to staging and
+multiple passes. Future work should separate phase generation from
+independent filter outputs and charge all transfers and envelope
+interactions against complete service. See the [VME2 assessment](VME.md#vme2-next-level-and-the-dependency-graph).

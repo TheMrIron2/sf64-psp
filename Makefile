@@ -718,6 +718,15 @@ $(BUILD_DIR)/%.o: %.c Makefile src/psp/sources.mk $(COMPILE_FLAGS_STAMP)
 	$(call print,Compiling:,$<,$@)
 	$(V)$(CC) -c $(CFLAGS) $(source_warning_flags) -I$(dir $*) -o $@ $<
 
+PSP_AUDIO_BANKS := baserom/audio_table.us.rev1.bin baserom/audio_bank.us.rev1.bin
+$(BUILD_DIR)/audio_pcm.inc: src/psp/audio_banks.py src/psp/audio_priority.txt src/audio/audio_tables.c $(PSP_AUDIO_BANKS)
+	@mkdir -p $(@D)
+	$(PYTHON) $< $@
+
+$(BUILD_DIR)/src/psp/audio_assets.o: $(PSP_AUDIO_BANKS) baserom/audio_seq.us.rev1.bin
+$(BUILD_DIR)/src/psp/audio_pcm.o: $(BUILD_DIR)/audio_pcm.inc src/psp/audio_pcm.h
+$(BUILD_DIR)/src/audio/audio_synthesis.o $(BUILD_DIR)/src/psp/main.o: src/psp/audio_pcm.h
+
 $(BUILD_DIR)/src/psp/audio_me.o: CFLAGS += -std=gnu99
 $(BUILD_DIR)/src/psp/audio_mixer.o: CFLAGS += -std=gnu99 -fno-tree-loop-distribute-patterns -UPSP_LOG_ENABLED -DPSP_LOG_ENABLED=0
 
