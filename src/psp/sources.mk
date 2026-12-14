@@ -75,6 +75,7 @@ PSP_AUDIO_C_FILES := \
     src/audio/note_data.c \
     src/audio/wave_samples.c \
     src/psp/audio_mode.c \
+    src/psp/audio_pcm.c \
     src/psp/audio_mixer.c \
     src/psp/audio_output.c
 

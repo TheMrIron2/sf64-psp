@@ -32,7 +32,7 @@ source += now[now.index('#define ROUND_UP_64'):now.index('static PspAudioMixerSt
 source += 'static PspAudioMixerState states[2], *sRspa;\n#define rspa (*sRspa)\n'
 source += function(now, 'static inline int16_t clamp16')
 source += routines(base).replace('aADPCMdecImpl', 'old_decode').replace('aEnvMixerImpl', 'old_env')
-source += function(now, 'static inline int32_t adpcm_madd') + routines(now)
+source += function(now, 'static inline int32_t adpcm_madd') + function(now, 'static inline int16_t* adpcm_frames') + routines(now)
 source += Path('experiments/audio-capacity/cases.c').read_text()
 with tempfile.TemporaryDirectory() as folder:
     binary = Path(folder) / 'compare'

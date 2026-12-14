@@ -268,6 +268,22 @@ void aClearBufferImpl(uint16_t addr, int nbytes) {
 }
 
 void aLoadBufferImpl(const void* source_addr, uint16_t dest_addr, uint16_t nbytes) {
+#if defined(TARGET_PSP)
+    if (!(((uintptr_t)source_addr | dest_addr) & 3)) {
+        const u32* in = source_addr;
+        u32* out = (u32*)BUF_U8(dest_addr);
+        unsigned i;
+        for (i = 0; i < (nbytes >> 4); ++i) {
+            out[0] = in[0];
+            out[1] = in[1];
+            out[2] = in[2];
+            out[3] = in[3];
+            in += 4;
+            out += 4;
+        }
+        return;
+    }
+#endif
 #if __SANITIZE_ADDRESS__
     for (size_t i = 0; i < ROUND_DOWN_16(nbytes); i++) {
         BUF_U8(dest_addr)[i] = ((const unsigned char*) source_addr)[i];
@@ -366,6 +382,65 @@ static inline int32_t adpcm_madd(int32_t sum, int16_t coefficient, int16_t sampl
 #endif
 }
 
+// The sixteen preceding samples supply history even for a zero frame call
+static inline int16_t* adpcm_frames(const uint8_t* in, int16_t* out, int nbytes, uint8_t flags,
+                                    int16_t table[][2][8]) {
+    while (nbytes > 0) {
+        int shift = *in >> 4;          // should be in 0..12 or 0..14
+        int table_index = *in++ & 0xf; // should be in 0..7
+        int16_t(*tbl)[8] = table[table_index];
+        int i;
+
+        for (i = 0; i < 2; i++) {
+            int16_t ins[8];
+            int16_t prev1 = out[-1];
+            int16_t prev2 = out[-2];
+            int j, k;
+            if (flags & 4) {
+                for (j = 0; j < 2; j++) {
+                    ins[j * 4] = (((*in >> 6) << 30) >> 30) << shift;
+                    ins[j * 4 + 1] = ((((*in >> 4) & 0x3) << 30) >> 30) << shift;
+                    ins[j * 4 + 2] = ((((*in >> 2) & 0x3) << 30) >> 30) << shift;
+                    ins[j * 4 + 3] = (((*in++ & 0x3) << 30) >> 30) << shift;
+                }
+            } else {
+                for (j = 0; j < 4; j++) {
+                    int byte = *in++;
+                    ins[j * 2] = (((byte >> 4) ^ 8) - 8) * (1 << shift);
+                    ins[j * 2 + 1] = (((byte & 15) ^ 8) - 8) * (1 << shift);
+                }
+            }
+#if defined(TARGET_PSP)
+#pragma GCC unroll 8
+#endif
+            for (j = 0; j < 8; j++) {
+                int32_t acc = ins[j] * 2048;
+                acc = adpcm_madd(acc, tbl[0][j], prev2);
+                acc = adpcm_madd(acc, tbl[1][j], prev1);
+#if defined(TARGET_PSP)
+#pragma GCC unroll 8
+#endif
+                for (k = 0; k < j; k++) {
+                    acc = adpcm_madd(acc, tbl[1][j - k - 1], ins[k]);
+                }
+                acc >>= 11;
+                *out++ = clamp16(acc);
+            }
+        }
+        nbytes -= 16 * sizeof(int16_t);
+    }
+    return out;
+}
+
+// Prepare directly into the resident pool without borrowing the live mixer
+void PspAudioMixer_Predecode(s16* dst, const u8* src, unsigned frames, const s16* book, unsigned bookBytes) {
+    s16 table[8][2][8];
+    unsigned i;
+    for (i = 0; i < bookBytes / 2; ++i) table[i / 16][i / 8 % 2][i % 8] = __builtin_bswap16(book[i]);
+    memset(dst, 0, 32);
+    adpcm_frames(src, dst + 16, frames * 32, 0, table);
+}
+
 void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state) {
 #if PSP_LOG_ENABLED
     static s32 sLoggedAdpcmDecode;
@@ -390,49 +465,7 @@ void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state) {
     }
     out += 16;
 
-    while (nbytes > 0) {
-        int shift = *in >> 4;          // should be in 0..12 or 0..14
-        int table_index = *in++ & 0xf; // should be in 0..7
-        int16_t(*tbl)[8] = rspa.adpcm_table[table_index];
-        int i;
-
-        for (i = 0; i < 2; i++) {
-            int16_t ins[8];
-            int16_t prev1 = out[-1];
-            int16_t prev2 = out[-2];
-            int j, k;
-            if (flags & 4) {
-                for (j = 0; j < 2; j++) {
-                    ins[j * 4] = (((*in >> 6) << 30) >> 30) << shift;
-                    ins[j * 4 + 1] = ((((*in >> 4) & 0x3) << 30) >> 30) << shift;
-                    ins[j * 4 + 2] = ((((*in >> 2) & 0x3) << 30) >> 30) << shift;
-                    ins[j * 4 + 3] = (((*in++ & 0x3) << 30) >> 30) << shift;
-                }
-            } else {
-                for (j = 0; j < 4; j++) {
-                    ins[j * 2] = (((*in >> 4) << 28) >> 28) << shift;
-                    ins[j * 2 + 1] = (((*in++ & 0xf) << 28) >> 28) << shift;
-                }
-            }
-#if defined(TARGET_PSP)
-#pragma GCC unroll 8
-#endif
-            for (j = 0; j < 8; j++) {
-                int32_t acc = ins[j] * 2048;
-                acc = adpcm_madd(acc, tbl[0][j], prev2);
-                acc = adpcm_madd(acc, tbl[1][j], prev1);
-#if defined(TARGET_PSP)
-#pragma GCC unroll 8
-#endif
-                for (k = 0; k < j; k++) {
-                    acc = adpcm_madd(acc, tbl[1][j - k - 1], ins[k]);
-                }
-                acc >>= 11;
-                *out++ = clamp16(acc);
-            }
-        }
-        nbytes -= 16 * sizeof(int16_t);
-    }
+    out = adpcm_frames(in, out, nbytes, flags, rspa.adpcm_table);
     memcpy(state, out - 16, 16 * sizeof(int16_t));
 #if PSP_LOG_ENABLED
     psp_audio_probe_signal(&sAdpcmProbe, "audio first ADPCM peak", "audio ADPCM signal peak",
