@@ -205,6 +205,11 @@ make -j$(nproc) psp
 
 ## Integrated release gate
 
+The compact packaging commands below refer to the archived checkpoint.
+Do not overwrite that reference with the current worker. Follow the
+[lifecycle build](../audio-capacity/README.md#lifecycle-and-quiet-successor)
+for the current source.
+
 The original probe PRX and all three pre-integration programs are
 archived locally in compact-reference.tar.gz and qualification.tar.gz
 under the experiment build directory. Use the integrated generator
@@ -255,3 +260,76 @@ For Memory Stick testing use the quiet pair in build/psp/audio-compact.
 Check normal boot, mute in Off, music, radio and effects in Sync and
 Async, transitions into a second level, then suspend and resume.
 Switch clocks with audio Off and resume at 333/166 for acceleration.
+
+## Corrected FIR, staged wet sums and residual capture
+
+See [PROGRESS.md](PROGRESS.md), [VME](../../docs/VME.md) and
+[ME](../../docs/ME.md). Use the same physical profile, quiet GU Fast
+campaign with pacing enabled only in the diagnostic. A and B restore
+SFX and voice playback. Event 41 checks nonzero players. Run from root.
+Build one variant at a time because manual-gen is shared. The three
+research generators load the archived three-pass image from git at
+9f7b2228. The integrated and lifecycle modes use the current header.
+Generated copies and logs in build are local evidence.
+
+```bash
+d=build/experiments/audio-lifecycle
+mkdir -p "$d/hostfs2"
+for variant in fir wet residual; do
+    bash experiments/vme-agu/census.sh "$variant" > "$d/$variant.log" 2>&1 || break
+    cp build/experiments/native-bolse/manual-gen/{audio_me,audio_mixer,audio_thread,audio_synthesis,renderer_bridge,fox_game}.c "build/experiments/vme-agu/$variant/"
+done
+ASAN_OPTIONS=detect_leaks=0 python3 experiments/vme-agu/test_fir.py
+python3 experiments/vme-agu/check_split.py
+python3 experiments/vme-agu/check_wet.py
+python3 experiments/vme-agu/test_audio_envelope.py
+sha256sum "$PSPDEV"/psp/{include/me-core-mapper/vme-lib.h,lib/libme-core*.a}
+export PSPLINK_HOSTFS=$PWD/$d/hostfs2
+printf '640 0\n' > "$PSPLINK_HOSTFS/agu-trial.txt"
+(cd "$PSPLINK_HOSTFS" && usbhostfs_pc > ../usb2.log 2>&1)
+```
+
+In a second shell export the same HostFS path. Query usbipd.exe list
+before each attach. The observed Shared Type B was 5-10. Substitute the
+current Type B ID. Skip attachment if already attached. Check USBHostFS
+and absence of game/helper. Between runs issue the reset below, wait
+for reconnection, query and reattach. Stop at missing completion, bad
+guards, invalid audio or a hardware error. Keep distinct capture labels.
+
+```bash
+export PSPLINK_HOSTFS=$PWD/build/experiments/audio-lifecycle/hostfs2
+usbipd.exe list
+usbipd.exe attach --wsl --busid 5-10
+timeout 5 pspsh -e modlist | grep -Ei "USBHostFS|Star Fox|kcall|probe|error|connect"
+PACE_BUILD=build/experiments/vme-agu/fir bash experiments/frame-pacing/run.sh fir-stream B
+timeout 5 pspsh -e reset; sleep 4; usbipd.exe list
+```
+
+The remaining independent launches and reports were as follows.
+Recheck the device between each. Use the same binary for both scenes.
+The successful FIR rebuild log is fir2.log.
+
+```bash
+PACE_BUILD=build/experiments/vme-agu/fir bash experiments/frame-pacing/run.sh fir-stream A
+PACE_BUILD=build/experiments/vme-agu/wet bash experiments/frame-pacing/run.sh wet-stream B
+PACE_BUILD=build/experiments/vme-agu/wet bash experiments/frame-pacing/run.sh wet-stream A
+PACE_BUILD=build/experiments/vme-agu/residual bash experiments/frame-pacing/run.sh residual B
+PACE_BUILD=build/experiments/vme-agu/residual bash experiments/frame-pacing/run.sh residual A
+python3 experiments/vme-agu/fir_report.py build/experiments/frame-pacing/captures/fir-stream/{A,B}
+python3 experiments/vme-agu/service.py build/experiments/frame-pacing/captures/wet-stream/{A,B}
+python3 experiments/vme-agu/residual_report.py build/experiments/frame-pacing/captures/residual/{A,B}
+```
+
+For wet and residual use 640 0 to rotate per job, or 640 1/2/3 for
+reference, staged full or patched. In residual, event 32 field two
+marks 0 clean, 1 replay, 2 sampled opcode and VME costs, 3 separate
+predictor feedback and six-plane work. First six and every 29th replay,
+otherwise every 11th samples and every 23rd tries overlap. Event 33
+uses slots 27–30 for preparation/program/trigger, gather/DMA/trials,
+busy pairs/ticks/mask checksum and predictor ticks. Check masks from
+the independently generated integer planes. A trigger interval includes
+polling, barriers and acknowledgement. Slots 0–26 are ABI opcodes.
+Event 40 hold in residual ends after copyback on timing jobs, omitted
+on replay. The earlier wet capture ended at neutral restore.
+Events 46–49 in fir-stream cover schedules and out-of-band captured
+comparisons. FIR arm 2 is a shadow. Exclude all checks from clean means.

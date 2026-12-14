@@ -4,6 +4,10 @@ Run commands from the repository root with the usual extracted US assets and PSP
 The original source is read from git at 51ed6b08. All builds share manual-gen, so build sequentially. The campaign build has its own output directory. The diagnostics reuse one incremental build directory.
 Archive the PBP, PRX, kcall and package report before changing variants.
 
+The original package commands below are historical. Keep the existing
+scalar and compact directories intact. For current builds use the
+[separate lifecycle package](#lifecycle-and-quiet-successor).
+
 ## Host and build commands
 
 ```sh
@@ -164,3 +168,71 @@ sleep 12
 timeout 8 pspsh -e 'scrshot host0:/quiet/boot.bmp'
 timeout 5 pspsh -e modlist
 ```
+
+## Lifecycle and quiet successor
+
+Use the [VME guide](../vme-agu/README.md#corrected-fir-staged-wet-sums-and-residual-capture)
+for the corrected paired runs, HostFS and bus checks. Preserve the
+per-variant PRX, generated sources and matching helper. The local
+evidence directory is build/experiments/audio-lifecycle. The host
+fixture in this directory travels with the research sources.
+
+```bash
+d=build/experiments/audio-lifecycle
+mkdir -p "$d"
+ASAN_OPTIONS=detect_leaks=0 python3 experiments/audio-capacity/check.py
+python3 experiments/audio-capacity/test_audio_modes.py
+python3 tests/psp/test_audio_modes.py
+sh tests/psp/run_frame_pacing.sh
+make -j$(nproc) psp > "$d/unified-final.log" 2>&1
+make -j$(nproc) PSP_VME=1 BUILD_DIR="$d/legacy" "$d/legacy/src/psp/audio_me.o" "$d/legacy/src/psp/audio_mixer.o" > "$d/legacy-final.log" 2>&1
+```
+
+The legacy objects are a compile check only. The physical lifecycle
+run below used the previous three-pass compact schedule. Its source
+and PRX are preserved under build/experiments/vme-agu/lifecycle.
+The current generator uses the two-pass worker. Use a fresh label
+when repeating. This exits only after synchronized output writeback
+at job 100. Do not induce a real stall.
+
+```bash
+bash experiments/vme-agu/census.sh lifecycle
+export PSPLINK_HOSTFS=$PWD/build/experiments/audio-lifecycle/hostfs2
+echo '640 1' > "$PSPLINK_HOSTFS/agu-trial.txt"
+PACE_BUILD=build/experiments/vme-agu/lifecycle bash experiments/frame-pacing/run.sh me-exit B
+python3 experiments/vme-agu/check_lifecycle.py build/experiments/frame-pacing/captures/me-exit/B
+echo '640 0' > "$PSPLINK_HOSTFS/agu-trial.txt"
+```
+
+Build and package sequentially. The checker reads the just-generated
+archive and verifies the embedded PRX and diagnostic exclusions.
+
+```bash
+NATIVE_MANUAL_BUILD_DIR=build/experiments/audio-lifecycle/quiet NATIVE_CORNERIA_CAPTURE=0 NATIVE_WORLD_CENSUS=0 NATIVE_FRAME_PACING=0 PSP_FPS_OVERLAY=0 bash experiments/native-bolse/build-manual.sh > "$d/quiet.log" 2>&1
+python3 experiments/audio-capacity/package.py --lifecycle
+for p in build/psp/audio-{compact,optimisation,lifecycle} build/experiments/audio-optimisation/reference; do
+    (cd "$p" && sha256sum -c sha256.txt)
+done
+app=build/experiments/audio-lifecycle/hostfs2/release
+mkdir -p "$app"
+cp build/psp/audio-lifecycle/{EBOOT.PBP,kcall.prx} build/experiments/audio-lifecycle/quiet/starfox64.psp.prx "$app/"
+printf '%s\n' version=2 graphics_backend=gu graphics_quality=fast audio_mode=async > "$app/sf64-settings.cfg"
+```
+
+On a fresh checked connection with HostFS serving the parent directory
+of release, the final launch commands were
+
+```bash
+timeout 15 pspsh -e './release/starfox64.psp.prx' > "$d/launch.log" 2>&1
+sleep 12
+timeout 5 pspsh -e modlist > "$d/modules.log"
+timeout 8 pspsh -e 'scrshot host0:/release/combined.bmp'
+timeout 8 pspsh -e 'scrshot host0:/release/intro.bmp'
+timeout 5 pspsh -e reset; sleep 4; usbipd.exe list
+```
+
+On Memory Stick use build/psp/audio-lifecycle/EBOOT.PBP beside
+build/psp/audio-lifecycle/kcall.prx. Check menu, normal play, music,
+radio, effects, transitions across Async/Sync/Off and return to Async.
+Keep the overlay off. Check suspend separately after a drained Off
+transition. Restart on a failure. HostFS did not test these steps.

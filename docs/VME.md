@@ -526,6 +526,8 @@ require a fresh linked campaign boot before accepting this path.
 
 ### Production implementation and limits
 
+This section records the compact reference at 9f7b2228. See the [two-pass update](#accepted-envelope-changes) for the current schedule.
+
 The ordinary ME worker now uses [audio_envelope.h](../src/psp/audio_envelope.h).
 It retains the existing scalar ABI and supplies optional per-worker
 storage to the interpreter. Off, Sync, isolated mixer state, unavailable
@@ -576,3 +578,132 @@ service table](ME.md#integrated-acceptance). The two-voice rule is
 accepted as part of this workload policy. Its standalone crossover
 excludes emergency snapshots and is not proof every individual pair
 wins. No live threshold sweep was inferred from these windows.
+
+## Streaming review and two-pass production envelope
+
+This supersedes the reference descriptor count above. Credit to mcidclan
+for the ME runtime, datapath research, synchronization examples and tools.
+The [extension source](https://github.com/mcidclan/psp-virtual-mobile-engine-ext/tree/15884a0fd0c71dee14c0f3e87cce3c3db1f0673f)
+and [datapath notes](https://github.com/mcidclan/psp-media-engine-cracking-the-unknown/blob/f921778663f0c72d929006bacba9f7d0390de49f/the-psp-virtual-mobile-engine/the-vme-bitstream-and-datapath.md)
+are reverse engineering evidence. In particular treat the rotating wide
+accumulator model as a hypothesis. The shift, bit 6 rounding, saturation
+field and staging connections need operation-specific tests. Results here
+cover one physical T2, devkit 06060110, 333/166 with exclusive VME access.
+
+| Implementation inspected | What transfers to this workload |
+| --- | --- |
+| switching-ram-context | Triggers operations sharing inputs with different output addresses, waits for context transfers and finally for execution. Our wet pass consumes completed dry samples and the next voice reads both saturated sums. Those dependencies and the single descriptor port remain. No repeat of Stage 7C. |
+| mat4x4-mul-host-batching, distributed and vme-ext.h | Preload then change offsets, refresh invariant programs, distribute four rows or share one input. The padded stride and fourth-result gather are real costs. Keep a known image between voices. |
+| mat4x4-mul-batch and reset-acc | Cyclic matrices, staging, masked cancellation, four uploads or padded opposing products with delayed reads. Clearing an accumulated dot product cannot recover four independent roundings. |
+| mat3x3-mul-batch-q8 and saturate-clamp-second-fu | Route intermediate results into a second FU with explicit arrival delays. Bias and shift once in the matrix case. Clamp a sum at cycle 9 in the simpler example. |
+| fft-dif-16-point-radix-2 | Four products, cross-PE butterfly staging, cyclic twiddles and advancing streams, grouped DMA and eight contexts. This suggested keeping wet products in flight. |
+| 32bits-precision-output | A masked low lane and a duplicate MAC shifted by 16 with signed saturation, then merged. This cannot supply arbitrary low-word feedback. |
+
+The [custom core](https://github.com/mcidclan/psp-media-engine-custom-core/tree/0668e9770146d66f914c38647758ed8d32f70838)
+separates loading a context, triggering asynchronously and waiting.
+SendCustomContext waits for transfer before trigger. LoadCustomContext
+allows preload. The ICN invalidation path triggers twice. A refresh
+does not reconstruct a changed image. Witness selection, reset and
+startup wipe are separate from finishing a transfer. The installed
+PSPDEV vme-lib.h advertises the same 0xBe7a0005 yet lacks agu_mode,
+fu_sat, the complete staging aliases and the newer FU opcode header.
+Keep the installed runtime and the earlier VME2 audit. Revisions by
+SHA-256 in the order vme-lib.h, libme-core-lib.a, libme-core-mapper.a,
+libme-core.a follow.
+
+```text
+b59ec0110205c7dc08e9da919daec13214039fd86a9062bbf80c6eab55d1873d
+c527c2429d15c7b9cfd8672f676cccb0682685802fdb7ffc3f20b6a3011518d2
+674f7157a549f18857be7abe252ef2799f5db86b7035ee4ff7691858c02f8943
+afa089ad5ff10c884c31d9356f9686a843c0b9d75ed0efdc7a28b37192c7c636
+```
+
+[check_split.py](../experiments/vme-agu/check_split.py) models the
+upstream high lane with an ideal wide MAC on the original 16 vectors.
+Cases 1–4, 12, 13 and 15 lose word accuracy. Case 1 gives 2147479554
+instead of 192606210 but still clips positive. Cases 12, 13 and 15
+change clipping sign and hence feedback. Reject before hardware.
+A proven unsaturated high half or modular dot product would reopen it.
+
+### Corrected FIR decision
+
+Same PRX 2382d6c0 on both scenes. Counts require zero starting phase
+and 176 outputs. Timed means are complete clean service in µs.
+
+| Scene | Unit / half / period 16 / total | Scalar µs per job spent on those calls in samples | Original → specialised mean | p99 |
+| --- | --- | --- | --- | --- |
+| Aquas | 6 / 0 / 165 / 1472 | 5 / 0 / 146 | 4307 → 4340 | 6685 → 6704 |
+| Bolse | 401 / 164 / 0 / 2293 | 271 / 111 / 0 | 5794 → 5784 | 8272 → 8519 |
+
+Equal command counts gave 4174 → 4196 and 5705 → 5702. Reject scalar
+dispatch. 65536 host differential calls passed. Sampled jobs restore
+the candidate's output and input history before executing the original
+once on live state. Compare 176 samples and all 16 history words,
+including 128 overlapping Bolse cases. The earlier preliminary check
+skipped overlap. Exclude it and the invalid fir-compact trace.
+
+Unit-rate shadow issues after the last group, using captured input
+and state. Broadcast 179 contiguous words, four signed immediate taps
+with independent rounded shift 15, offset the four product readers by
+0/1/2/3, add pairs, then add and clamp. Validate all scratch guards,
+history, alignment and PCM. Two Aquas and 37 Bolse actual captures
+passed, plus a separate signed tie and clipping vector on each run.
+Mean Count ticks, including source history and final state but excluding
+test copies, guards and cold image construction, give an optimistic cost.
+
+| Scene | Input | Program/run 1 | 2 | 3 | Extract | Neutral | State | Total vs scalar |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Aquas | 2018 | 1223/439 | 1361/439 | 1302/439 | 2840 | 800 | 83 | 10944 vs 8517 |
+| Bolse | 1938 | 1293/439 | 1368/439 | 1185/439 | 2775 | 794 | 83 | 10753 vs 8508 |
+
+The loss is dominated by transfers and programming. Staging pair sums
+directly into the last PE could remove one program and execution.
+Even removing the most expensive such pair leaves 8946 ticks on B.
+The four offset reads still need independently delayed samples. An
+ideal zero-cost pair of internal reprograms with all three executions
+saves only 308 ticks on B, about 10 µs/job. The dry/wet patch does
+not apply to these three unrelated images. A half-rate schedule needs
+two interleaved outputs per input or duplication. Period 16 can cycle
+coefficients but input advances by floor(11*j/16), beyond a simple
+cyclic stride. No qualifying unit win to justify either extension.
+No expanded coefficient arrays or fused tail. A future transposing
+gather may change the threshold.
+
+Linear BASE output cannot directly feed the k*22+g TOP input. BASE2/3
+already carry live sums during intervening resamples. Free offsets
+alone do not solve the different banks, transpose, possible DMEM
+consumers and rollback snapshot. Skipping the round trip would require
+a different ownership contract. Defer that capability.
+
+### Accepted envelope changes
+
+Keep the existing dry product, inversion, delayed sum and per-voice
+clamp. Wet PE0/1 products feed PE2/3 through back staging. Delay the
+resident wet reads three cycles, clamp on the secondary FUs and write
+at cycle 12. This removes the intermediate 512 stream and an entire
+execution per voice. Both gain ramps and the four resident channel
+sums retain the original layout. Dry products must survive for wet.
+A single execution would need two dry multiplies, two dry sums, two
+wet multiplies, two wet sums, inversion and saturation with the
+required intermediate precision. No validated routing provides that
+ordering. More voices cannot run across a save, reverb, conflicting
+DMEM access or 24-snapshot boundary. Four BASE banks are occupied.
+Keep grouped extraction and atomic publication.
+
+Program all 106 words after the idle check on first dry entry. After
+each acknowledged execution write the 35 differing words in wet_update
+with an unrolled constant list and barriers. This includes inversion,
+FU enables, limits, inactive readers, cyclic extents, tokens and
+disabled writers. Mapper, unchanged channel clamps and common address
+fields persist. The other 71 words are equal across both complete
+images. Verify every word in both directions with check_wet.py.
+Restore all zeros on successful group completion. A failed operation
+never takes the next differential transition. Future shared use must
+reenter through a full load. Never mutate even apparently idle rings
+during execution.
+
+PRX bb287b2f on corrected Aquas/Bolse gave reference 4204/5779 µs,
+two full programs 4049/5563, indexed differential 4055/5546. This
+isolates the gain from staging. The indexed loop barely helped.
+See [ME service](ME.md#final-service-and-capacity) for the unrolled
+trial, checked production schedule and limitations.

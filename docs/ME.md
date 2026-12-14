@@ -652,3 +652,169 @@ The previous quiet pair and the separate scalar reference still pass
 their original manifests. Raw capture archives, commands, disassembly
 and summaries are under build/experiments/vme-agu and the
 [reproduction guide](../experiments/vme-agu/README.md).
+
+## Worker retirement and ownership
+
+The producer is serial. main calls Boot before platform Init, which
+calls Boot again. Only a cold process clears the mailbox. Accept a
+supported table (2 or 3) and release the worker once. Only the worker
+publishes IDLE. No mixer access before RUN. The retirement error
+survives later successful CPU jobs. No reset, retry or cached READY.
+A late startup completion cannot reopen submission. Unsupported
+bootstrap, missing helper or unconfirmed startup before any job can
+use Allegrex because no task was granted. An unsupported VME profile
+uses scalar ME when available. PPSSPP and Vita were not device tested.
+
+AudioThread_CreateTask calls SetAsync before loads, buffer rotation,
+pending PCM publication or applying the requested mode. Submit also
+checks handover. A completed switch writes back or invalidates mixer
+state at the owner boundary. Sync and CPU fallback never call the ME
+diagnostic interpreter. The completion semaphore is a wakeup only.
+The uncached exit word is worker-owned after bootstrap. A notification
+cannot overwrite RUN, cancel a command or establish cache visibility.
+
+| Observation | Action |
+| --- | --- |
+| Recoverable VME error | Disable issue permanently. The worker's aligned, private gather rows remain reserved even if DMA is outstanding. Replay only the uncommitted group into untouched accumulators on the same ME. |
+| IDLE after synchronized writeback | Acquire written ranges. A failed result or retired worker silences the pending block. Preserve committed state and run subsequent jobs on Allegrex. |
+| Controlled HALTED | Only before accepting work, at idle stop or in the after-writeback injection. Release a pending block only under this publication contract. |
+| FAULT during RUN | The interpreter has stopped touching task data. Dirty cache lines, a partial mixer update or hardware transfers can remain. Pin the task, ranges, output reservation and mixer until restart. No silence write into that storage. |
+| No completion | At 250 ms retire, send one interrupt, allow 10 ms. Subsequent scheduler attempts return without resynthesis or repeated interruption. Only a later clean publication resolves the hold. |
+
+Neither sync nor a halt drains autonomous DMA. The worker does not
+unwind its stack or recycle a failed transfer target. Never replay
+the ABI list. The legacy smoke path also excludes handover during
+unconfirmed execution. An exception while idle has no live job.
+The race between the last idle check and RUN is conservative. If a
+fault wins without a published task result, keep ownership pinned.
+Loss of output is preferable to using indeterminate shared state.
+
+The me-exit/B injection after writeback and before IDLE on job 100
+(PRX 35884b92) produced Boot and Init −2, 2112 zero bytes, 507 CPU
+jobs, 607 outputs and no further empty returns. This is a controlled
+exit. No real stall or asynchronous fault was induced. Host fixtures
+cover 100 mode cycles, stale progress, late completion, no helper,
+clock wrap, direct and delayed unpublished faults, polling and semaphore
+waits. SDK sleep/wake hooks and example resets do not publish or drain
+SF64 state. Suspend during a job, process teardown with stuck hardware,
+live clock changes and automatic recovery remain unqualified. Drain to
+Off before deliberate power transitions. Restart after uncertain loss
+of ME state. No new reset or wake protocol is assumed.
+
+## Final service and capacity
+
+[Reproduce](../experiments/vme-agu/README.md#corrected-fir-staged-wet-sums-and-residual-capture)
+with residual PRX 31f3236ec845dd84. Same executable, corrected music,
+SFX and radio, GU Fast, Async T2 06060110, 333/166, one presentation
+VI, simulation every three/two VIs. Windows A 3740–3891, B 600–900.
+Rotate original compact, full staged and staged with unrolled updates.
+The interpreter uses the accepted MADD predictor. Service runs from
+worker entry through input acquisition, interpretation, validation,
+output and mixer writeback and sync. Count calibrated at 331.364
+ticks/µs. Exclude event export, CPU acquisition, shadow and sampled
+jobs. Producer margin includes scheduling and handoff. Subtract the
+publication interval less one contained output-space wait from 16500
+µs, omitting incomplete pairs. This is a model, sensitive to phase.
+
+| Scene and schedule | Clean jobs | Commands mean | Mean / p95 / p99 / max µs | Min margin µs | Max group µs |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Aquas compact | 126 | 524.41 | 4439 / 5916 / 6447 / 6467 | 8646 | 1228 |
+| Aquas staged full | 128 | 528.84 | 4273 / 5771 / 6259 / 6408 | 8803 | 1168 |
+| Aquas staged patch | 124 | 536.26 | 4173 / 5723 / 5914 / 6020 | 9310 | 1116 |
+| Bolse compact | 168 | 628.74 | 5715 / 7268 / 7909 / 8100 | 6853 | 1810 |
+| Bolse staged full | 168 | 617.21 | 5411 / 6775 / 7620 / 7628 | 6736 | 1727 |
+| Bolse staged patch | 166 | 628.78 | 5313 / 6520 / 7290 / 7337 | 7169 | 1649 |
+
+Accept staged patch under the existing profile. Mean reductions
+6.0%/7.0%. The final arm had slightly more commands on A. The
+rotation samples different jobs, with no claim of identical streams.
+Time outside mean audio service is 12327/11187 µs per block before
+other contention. Maximum uninterrupted VME group ownership includes
+intervening scratch commands through final channel publication.
+The worker still monopolises the ME for the whole task.
+
+457/606 services, 457/607 outputs. No dropped rows, failed jobs,
+additional empty returns or queue depth below three. All-job minimum
+margins with extra probes 6133/4052 µs. Full four-channel comparison
+on periodic groups against scalar replay gave 32384/33792 compact,
+30272/38720 staged full and 30976/38016 patched matching samples on
+A/B. Checks compare actual gathered PCM at the mixer boundary.
+They do not record the analogue output or compare every final DAC
+block. The earlier compact campaign also has user-confirmed gameplay.
+
+### Residual costs and break-even
+
+Event 33 on separate sampled jobs. Entries in µs/job. Columns use
+different notes and lengths. Opcode totals include call overhead.
+Input/output include cache handling and surrounding worker work.
+Interpreter remainder includes the cost of profiling. Neither is
+an instruction-retirement count.
+
+| Operation | A compact | A staged patch | B compact | B staged patch |
+| --- | ---: | ---: | ---: | ---: |
+| Resampling | 1351 | 1369 | 1486 | 1518 |
+| ADPCM decode | 931 | 905 | 1624 | 1646 |
+| Envelope | 1344 | 1025 | 1450 | 1090 |
+| Buffer operations and interleave | 377 | 375 | 447 | 456 |
+| Mixer and add mixer including reverb | 231 | 239 | 231 | 238 |
+| Setup | 76 | 77 | 82 | 85 |
+| Interpreter remainder | 118 | 122 | 133 | 141 |
+| Input / output | 104 / 84 | 104 / 85 | 118 / 94 | 121 / 95 |
+| Total | 4616 | 4302 | 5664 | 5388 |
+| Within envelope, admission, snapshots, scatter and ramps | 546 | 552 | 592 | 604 |
+| Programming | 365 | 91 | 401 | 99 |
+| Trigger through acknowledgement | 205 | 141 | 226 | 157 |
+| Guarded gather, neutral and publish | 180 | 182 | 178 | 177 |
+| Of which DMA issue through acknowledgement | 51 | 52 | 50 | 50 |
+
+Clean patched input/output 105/83 and 123/97. CPU acquisition 19/22
+outside service. On the 14/19 profiled patched jobs about 4108/5182 µs
+elapsed outside trigger and DMA intervals. The latter cover at most
+193/207 µs, including issuing instructions, barriers and polling.
+Stalls and useful instruction time cannot be separated from Count.
+Sampled compact outside those intervals was 4360/5389 µs.
+
+On separate jobs a local integer sphere test against six planes
+followed each trigger. Checked the rolling mask against an independent
+host implementation. Busy observed before and after 963/963 and
+1461/1461 compact tests (83/94 µs of measured work per job), 514/514
+and 984/984 staged full (53/64 µs), 748/748 and 903/904 patched
+(55/58 µs). Only sum doubly witnessed work. This proves bounded
+arithmetic in small fragments, not contiguous availability or renderer
+throughput. Keep such work local and disposable. Decoding immutable
+command metadata might also fit. Do not touch the live rings, mixer,
+DMA targets or a second descriptor. GE traffic, large working sets,
+instruction misses and publication can exhaust these intervals.
+
+The measured cost of each eliminated operation is an optimistic
+ceiling. Include staging, return, barriers and lost overlap in any bid.
+
+* 744/1119 sampled FIR calls cost about 26 µs each. The fixed schedules
+  address only a fraction. See the [FIR decision](VME.md#corrected-fir-decision).
+* 746/1241 decodes cost about 17/25 µs each. Separate per-eight predictor
+  timing measured 762 of 1015 and 1371 of 1764 µs, including inner
+  stamps. Even perfect feedback offload would leave unpacking and
+  state. The [split test](VME.md#streaming-review-and-two-pass-production-envelope)
+  precludes that arithmetic. Retain MADD.
+* The remaining envelope prep includes the rollback copy. A direct
+  producer would have to own transposed PCM, history and fallback
+  together to remove it. Only about 91/99 µs of program time remains.
+  Do not trade safety for speculative overlapped uploads.
+* Buffer operations move or reformat data already in DMEM. An extra
+  copy to and from scratch lacks a resident next consumer. Six mixer
+  pairs per job allow about 40 µs per pair including reverb state,
+  transfers and per-command saturation. Saves, channel ordering and
+  subsequent consumers break residency. Reopen with a producer and
+  consumer that can share a bank across that boundary.
+* Dispatch, setup and cache costs cannot migrate independently.
+  Shared range publication is still required. Revisit only with a
+  change to task ownership or the command builder.
+
+The quiet package in build/psp/audio-lifecycle has EBOOT SHA-256
+01002f4ebf68098f580dcdb09f9d6db95b678c7a864430d05a1e78f1808a5b8c
+and matching helper 3f35bdcea388a5d9a86b672282a35d5a66d8f4ef27fc36190bd07f2a126bab93.
+17 campaign packages, 3498804 PSAR bytes, PRX 4545fb01bc65738d.
+The HostFS launch showed both modules and advanced from the starfield
+to the ship and radio without overlays. This qualifies boot only.
+Keep the older compact and scalar pairs intact. Audio can leave the
+primary optimisation programme under these limits.

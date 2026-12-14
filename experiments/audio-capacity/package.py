@@ -9,10 +9,17 @@ import struct
 import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--compact', action='store_true', help='verify and stage the compact envelope campaign separately')
-compact = parser.parse_args().compact
-source = Path('build/experiments/vme-agu/quiet' if compact else 'build/experiments/native-bolse/manual')
-dest = Path('build/psp/audio-compact' if compact else 'build/psp/audio-optimisation')
+variant = parser.add_mutually_exclusive_group()
+variant.add_argument('--compact', action='store_true', help='stage the compact envelope campaign')
+variant.add_argument('--lifecycle', action='store_true', help='stage the worker lifecycle campaign separately')
+args = parser.parse_args()
+compact = args.compact or args.lifecycle
+if args.lifecycle:
+    source = Path('build/experiments/audio-lifecycle/quiet')
+    dest = Path('build/psp/audio-lifecycle')
+else:
+    source = Path('build/experiments/vme-agu/quiet' if compact else 'build/experiments/native-bolse/manual')
+    dest = Path('build/psp/audio-compact' if compact else 'build/psp/audio-optimisation')
 gen = Path('build/experiments/native-bolse/manual-gen')
 helper = Path('build/psp/unified/kcall.prx')
 archive = Path('build/experiments/native-bolse/manual-gen/native-world.pak').read_bytes()
@@ -46,7 +53,7 @@ for name in ('sWorldPackageSignature', 'sWorldPackages', 'sWorldPackageStore', '
 if compact:
     if 'PspAudioEnvelope_Mix' not in symbols:
         raise ValueError('missing compact envelope')
-    for name in ('live_execute', 'gAgu', 'probe_count', 'noteCount', 'checkedVoices'):
+    for name in ('live_execute', 'gAgu', 'probe_count', 'noteCount', 'checkedVoices', 'fir_begin', 'firExample'):
         if name in symbols:
             raise ValueError(name)
 if '#define NATIVE_WORLD_QUIET' not in (gen/'renderer_bridge.c').read_text():
