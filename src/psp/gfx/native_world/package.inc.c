@@ -38,11 +38,14 @@ static void NativePackage_Init(NativePackageStore* store, const char* executable
         PspSettingsPath_FromExecutable(store->executable, sizeof(store->executable), executable, "EBOOT.PBP");
     else
         __builtin_memcpy(store->executable, executable, length + 1);
+#ifndef NATIVE_WORLD_QUIET
     PspSettingsPath_FromExecutable(store->log, sizeof(store->log), executable, "native-residency.log");
+#endif
 }
 
 static void NativePackage_Log(const NativePackageStore* store, const NativePackageInfo* info,
                               const char* event, unsigned elapsed, unsigned usable) {
+#ifndef NATIVE_WORLD_QUIET
     char line[224];
     int length = snprintf(line, sizeof(line),
                           "%s %s payload=%u usable=%u resident=%u peak=%u staging=56 us=%u\n",
@@ -52,6 +55,7 @@ static void NativePackage_Log(const NativePackageStore* store, const NativePacka
         if (length > 0 && length < sizeof(line)) sceIoWrite(fd, line, length);
         sceIoClose(fd);
     }
+#endif
 }
 
 static void NativePackage_Load(NativePackageStore* store, NativePackageMemory* memory,

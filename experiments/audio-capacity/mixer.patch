@@ -1,0 +1,59 @@
+--- audio_mixer.c
++++ audio_mixer.c
+@@ -1031,29 +1031,20 @@
+-        for (int i = 0; i < n / 8; i++) {
+-            for (int k = 0; k < 8; k++) {
+-                int16_t samples[2] = { 0 };
+-                int16_t wet_samples[2];
+-
+-                samples[0] = *in;
+-                samples[1] = *in;
+-                in++;
+-
+-                // Apply volume
+-                for (int j = 0; j < 2; j++) {
+-                    samples[j] = samples[j] * vols[j] >> 16;
+-                }
+-                samples[0] ^= x2 ? -1 : 0;
+-                samples[1] ^= x3 ? -1 : 0;
+-                wet_samples[0] = samples[0] * vol_wet >> 16;
+-                wet_samples[1] = samples[1] * vol_wet >> 16;
+-                wet_samples[0] ^= x0 ? -4 : 0;
+-                wet_samples[1] ^= x1 ? -2 : 0;
+-
+-                // Mix dry and wet signals
+-                for (int j = 0; j < 2; j++) {
+-                    *dry[j] = clamp16(*dry[j] + samples[j]);
+-                    dry[j]++;
+-
+-                    // Apply reverb
+-                    *wet[j] = clamp16(*wet[j] + wet_samples[swapped[j]]);
+-                    wet[j]++;
+-                }
++        int16_t* dryLeft = dry[0];
++        int16_t* dryRight = dry[1];
++        int16_t* wetLeft = wet[0];
++        int16_t* wetRight = wet[1];
++        uint16_t left = vols[0], right = vols[1];
++        int dryMaskL = x2 ? -1 : 0, dryMaskR = x3 ? -1 : 0;
++        int wetMaskL = x0 ? -4 : 0, wetMaskR = x1 ? -2 : 0;
++
++        for (int i = 0; i < n; i += 8) {
++            for (int k = i; k < i + 8; k++) {
++                int sample = in[k];
++                int l = ((sample * left) >> 16) ^ dryMaskL;
++                int r = ((sample * right) >> 16) ^ dryMaskR;
++                int wl = ((l * vol_wet) >> 16) ^ wetMaskL;
++                int wr = ((r * vol_wet) >> 16) ^ wetMaskR;
++
++                dryLeft[k] = clamp16(dryLeft[k] + l);
++                wetLeft[k] = clamp16(wetLeft[k] + (swap_reverb ? wr : wl));
++                dryRight[k] = clamp16(dryRight[k] + r);
++                wetRight[k] = clamp16(wetRight[k] + (swap_reverb ? wl : wr));
+@@ -1061,4 +1052,2 @@
+-
+-            for (int j = 0; j < 2; j++) {
+-                vols[j] += rspa.rate[j];
+-            }
++            left += rspa.rate[0];
++            right += rspa.rate[1];

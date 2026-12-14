@@ -3559,3 +3559,232 @@ The paired PSP run saved 1.532 ms in producer draw generation and
 delivered 56.042 FPS from 54.599. Four captured framebuffers matched.
 One-unit packed-direction differences in the host probe limit the
 change to GU Fast.
+
+## Dynamic surface preparation
+
+The [Titania dynamic surface experiment](native-world-dynamic-surfaces.md)
+pairs immutable indexed topology with the live row geometry. Resolve each
+row's tagged matrix at presentation time, then classify bounds before
+preparing its vertices. Stage admitted vertices in GU-list storage so the
+GE can consume them after the renderer releases its task input lock.
+Carry forward the original texture phase, software lighting and fog, and
+keep the original clipping path for boundary rows. On Titania, row-wide
+bounds rejected almost every row for native drawing. Splitting at triangle
+boundaries admitted 8,674 of 9,360 rows but increased total frontend time
+by 0.379 ms in the paired run. Admission alone gives little information
+about packing and submission costs. Measure fresh and replay frontend
+time before promoting a new path.
+
+In the [Zoness follow-up](native-world-dynamic-surfaces.md#phase-2--zoness-geometry-reuse),
+GE projection bypassed compatibility vertex transforms for admitted
+groups. GE lighting removed the camera-dependent colour key and enabled
+46.9% reuse from earlier presentations. The remaining compatibility work
+and added preparation and submission still raised total frontend time
+by 0.230 ms. Measure how much of a surface's workload leaves the CPU
+before treating reuse or GE admission as a performance win.
+
+## Media Engine audio and graphics scheduling
+
+See [ME measurements and ownership](ME.md) and [VME datapath and previous
+experiments](VME.md). The native GU campaign delivers 528 stereo frames at
+32 kHz per block in the measured windows. The worker starts mixing almost
+immediately before the producer asks for completion. Awaiting that result
+can overlap rendering. Time the service on the worker, then price the
+whole producer cycle with the output-space wait separated.
+
+Baseline Aquas and Bolse used 36.2% and 49.7% of the ME for audio. Bolse
+had 8.30 ms free on average per block but as little as 1.66 ms of estimated
+margin after the producer and handoff costs. This argues for short
+interruptible graphics chunks and priority audio service. Pin the memory
+ownership of diagnostic state as carefully as production state. A trial
+that passed mixer comparisons lost all PCM output when ME counters shared
+a cache line with the CPU reservation fields. Verify consumption as well as
+arithmetic before interpreting throughput.
+
+Keep the low 32 bits of the ADPCM predictor in the integer accumulator
+through the multiply-add chain. Preserve saturation and decoder history.
+In rotating trials the predictor reduced average service by 12.8% in
+Aquas and 13.8% in Bolse. The original stereo envelope loop remains.
+The CPU now inspects each stereo sample for diagnostics only with logging
+enabled. This removed about 50–54 µs per block in the measured scan.
+These changes apply to both graphics qualities. See the [reproduction
+guide](../experiments/audio-capacity/README.md) for what each build
+measures and how to verify the quiet native campaign archive.
+
+Repeated state pointers also cost Allegrex time during command publication.
+A per-task exact address check saved 29 µs in Aquas and 42 µs in Bolse,
+including table clearing and publication. Keep the range overflow fallback.
+Synthesis still dominates CPU preparation. The larger ME saving is useful
+for bounded concurrent work even where presentation throughput is unchanged.
+
+### Combined audio acceptance
+
+The [combined assessment](ME.md#combined-capacity-and-acceptance) records
+11.6% lower Aquas and 14.3% lower Bolse mean ME service. The Allegrex
+phase sum fell by 100 and 112 µs. The intermediate Aquas slowdown did
+not recur at its original magnitude. Final swaps/s were 59.042 versus
+59.363, with seven versus five presentation misses. Keep measuring
+presentation separately from audio service.
+
+1. The [compact envelope implementation](VME.md#production-implementation-and-limits)
+   resolves the gain sequence through cyclic reads and transposed samples.
+2. The [full-mix FIR comparison](VME.md#corrected-fir-decision) closes
+   fixed schedules. Preserve decoder and filter history.
+3. For n64psp, extract the scalar predictor with its feedback vectors once
+   a second consumer can validate it. Generalise cache coverage tests
+   independently of SF64 command and worker ownership.
+4. For the PSP Survival Guide, propose a worked example on keeping low-word
+   sums in LO, protecting entire shared cache lines, validating audio at
+   consumption and budgeting from the worst producer cycle. Include the
+   negative control where matching mixer results hid a silent output queue.
+   Keep the measured timings specific to this workload.
+
+## Compact VME envelope investigation
+
+The [corrected physical controls](ME.md#corrected-forced-entry-and-compact-envelope-validation)
+show an inclusive reduction of about 1.26 ms per job on both levels.
+Treat the earlier scalar fixtures as timing history. Forced scene entry
+can leave a sequence player muted even with full channel volumes.
+Validate music, effects and speech separately and check actual playback.
+
+The [address proof](VME.md#compact-address-proof) shows a useful PSP
+Survival Guide example. Permute PCM once per voice, cycle a short table
+and keep accumulators in that order through compatible work. Gather once
+per channel at the dependency boundary. This may also fit tiled texture
+or component transforms. Concurrent ME arithmetic can overlap VME work.
+Apparently idle rings were unsafe to modify. Keep bounded issue, guarded
+local transfers and the descriptor comparison harness as candidates for
+n64psp once another consumer confirms the contracts. Keep the SF64
+classifier and scene-specific checks local. See the [toolkit audit](VME.md#vme2-tooling-audit)
+before choosing a generated execution wrapper.
+
+**Accepted for the tested physical profile.** The
+[alternating integrated check](ME.md#integrated-acceptance) gives the
+production decision. Aquas mean service fell 17.9% and Bolse 16.9%
+with similar mean command counts. Both tails improved. Use the compact
+path on the qualified T2 ME at 333/166 with firmware 06060110, retain
+scalar everywhere else. The original compact worker prebuilt three register
+images and defers publication until all four outputs are validated.
+No graphics concurrency or resampling change. Prioritise longer
+campaign transitions and suspend checks before broadening that gate.
+The diagnostic-free compact reference is staged in
+`build/psp/audio-compact`. Keep `build/psp/audio-optimisation` as the
+scalar reference.
+
+## From audio service to GE-first rendering
+
+The [revised worker](ME.md#worker-retirement-and-ownership) uses one
+boot and a worker-owned exit report. The [streaming result](VME.md#accepted-envelope-changes)
+replaces wet scratch writes with direct PE routing and changes only
+35 register words between acknowledged programs. The full-mix
+[service comparison](ME.md#final-service-and-capacity) saved another
+266/402 µs per Aquas/Bolse job including cache work. The separate
+quiet pair is in build/psp/audio-lifecycle. Retain the scalar resampler,
+MADD predictor and the current profile gate. The evidence supports
+moving primary research to geometry. Uninterrupted audio service still
+reached 7.337 ms and no renderer budget has been qualified.
+
+For n64psp, separate image-difference tests, ring address descriptors
+and guarded transfer helpers from SF64 voice admission. For PSPDEV,
+propose explicit capability definitions independent of the shared
+header version, bounded waits with distinct transfer and execution
+status, and a descriptor conformance test with mcidclan's samples.
+The Survival Guide could demonstrate staggered operand arrival,
+the need to disable stale writers, the signed high-half counterexample
+and timing work while busy. Include hardware profile and complete costs.
+These are contribution proposals only.
+
+### First investigation on the native campaign
+
+Use the existing GU campaign, with corrected audio. The regions,
+schedule and clip code is under experiments/native-bolse. Keep the
+shared Fast3D semantics in src/psp/gfx/gfx_psp_dl.c and the public
+boundary in renderer_bridge.c. Keep PSPGL and the compatibility path.
+
+| Domain | Work today | Stage to remove or retain |
+| --- | --- | --- |
+| Ordered static meshes and instances | World_Build and the schedule preserve draw order. World_DrawMesh binds indexed spans, projection, modelview, tint, supported lights and fog. Bolse instances and ground have specialised paths. | Preserve persistent GE vertices. Amortise state for whole compatible runs. Avoid a second compatibility load where slot liveness proves it unnecessary. |
+| Boundary geometry | World_ClassifyBounds can cull, admit, build a CPU clip plan or fall back. World_ClipSpan projects and emits new vertices. Corneria ground classifies rows. | Test conservative run bounds against the GE's validated projection and clip range. Keep near, w, fog and edge exceptions until measured coverage agrees. |
+| Dynamic surfaces, particles and generated UVs | Task-local positions, lighting or texgen and ordered queues can still require packing and copying. | Give the producer the GE layout once per changed simulation sample. Index immutable topology and vary matrices, lights and texture phase per presentation. Preserve transparency ordering. |
+| Compatibility leaves and live slots | psp_gfx_dl_load_vertices still calls n64psp packed transform/project/light or transform/project, resolves texgen, fog and clip codes. Per-triangle clipping, attribute interpolation and backend packing follow where needed. | Admit only when an entire load-to-last-consumer chain can go. Track ModifyVtx, mixed projection, screen-space, unsupported lighting, combiner, palette and texture inheritance. Restore live slots and logical state at exits. |
+| UI, radio and ordered overlays | Screen-space order and coverage are observable. | Leave these out of the first 3D test. |
+
+Start with Titania terrain as one producer-owned surface and use Zoness
+water as the second test. Historical paired reports under
+build/experiments/native-bolse/dynamic-surface-validation and
+zoness-ge-validation show the following.
+
+* Titania admitted 8674 of 9360 visits with 475 clip and 211 cull.
+  Frontend went 17.904 → 18.283 ms. Fresh and replay both regressed.
+  Avoid reinstating per-triangle classification plus software shading.
+  Build contiguous row strips or indexed tiles with positions and
+  normals once, preserve seams and winding, bind the interpolated row
+  matrix and let the GE project and light whole interior tiles.
+* Zoness removed camera dependence from the vertex colour key and
+  reused 46.9%. Frontend went 14.185 → 14.415 ms. Even matching
+  simulation signatures did not guarantee visual parity. Check water
+  phase, specular response, fog and alpha at matched views. Reuse
+  topology and simulation-owned streams throughout replay. Avoid
+  repacking the visible subset every presentation.
+
+**Proposed gate.** First measure exclusive per-domain cost and surviving
+compatibility work. Extend World_ProfileBegin/End by sampled run, with
+child time removed, fresh/replay split, counts for transform, projection,
+light, clip, packed bytes, late slot reloads, state changes and GE
+submissions. Record producer cost too. Rank by eliminable time. Compare
+compatibility and the whole-surface producer in one build. Reject an
+unsupported run before emission. Preflight list capacity, inherited
+textures, projection, material and every later read. Use a generation
+per surface and retain both vertices and indices to a GE fence.
+No silent draw duplication. Record hardware images at ticks 540, 925
+and 1070 plus camera crossings, resets and wrap. Validate silhouettes,
+depth, fog, light direction and motion. Check fresh/replay frontend,
+GE wait, frame tails, audio margin and traffic. Promote visually sound
+wins to Accurate and Fast. Reduce clocks only after the 333/166 control
+and a separate audio qualification at each clock. No live clock switch.
+
+### Eventual concurrent renderer proposal
+
+The pinned [OOT renderer design](https://github.com/z2442/oot-PSP/blob/afc762c4d1a30a4f71411720be486c035af3de35/docs/psp-me-render.md)
+and [implementation](https://github.com/z2442/oot-PSP/commit/afc762c4d1a30a4f71411720be486c035af3de35)
+overlap frame N interpretation with N+1 game work. The driver owns GU
+start, GE stall publication and completion. A one-line mailbox handles
+service requests. The linker isolates writable renderer and GU sections
+at both ends. The scheduler binds captured segments and interpolation
+indices from three histories. Audio bypasses the graphics queue and
+is serviced at interpreter yields and during driver waits. The
+[code review](ME.md#rendering-literature-and-requirements) covers the
+poll interval, FCSR and cache transitions. Those are design precedents.
+SF64 has no measured equivalent speedup.
+
+1. Prove the GE path first. Then try a disposable visibility or material
+   classification buffer outside the audio job. Feed immutable bounds
+   and transforms with a sequence, epoch and deadline. Return only
+   masks or ordered packet indices. Compare to the CPU before use.
+   Late results are discarded. Keep VFPU-heavy work on Allegrex.
+2. Start with one outstanding frame. Capture task pools, segment bases,
+   native package generation, textures, animation sources, current and
+   previous identity maps, starfield, wrap and presentation fraction.
+   SF64 has two ordinary pools and global sPresentation and
+   sPreviousMatrix. A third history or private copy must be pinned
+   before allowing another simulation write. Reset invalidates future
+   binding. It must not recycle a referenced generation.
+3. Put driver and worker command, result and audio ownership on isolated
+   64-byte lines. Verify linked addresses. Publish immutable ranges
+   before RUN, acquire results by sequence. Save FCSR around service.
+   Use bounded chunks with time checks inside long runs and cache
+   misses. Service audio first, including during any main-core request.
+   Measure worst request-to-service time against a no-graphics control.
+   The observed six-plane tests establish only small local work.
+4. Allegrex alone owns GU list allocation, textures, rollover, kernel
+   calls, GE stall/fence updates and present. Resolve renderer services
+   in order without waiting on oneself. Separate frontend input release
+   from GE completion. GU currently unlocks task inputs before submit.
+   Never let GE consume private ME stack data. Drain on scene teardown,
+   mutable asset replacement, mode changes and suspend.
+5. Reject the design if worker publication, lost VFPU throughput,
+   cache traffic or bus contention consumes the overlap. Track actual
+   audio queue health and graphics completion deadlines together.
+   A timeout quarantines worker storage until acknowledged. Fall back
+   on independent inputs only, before ordered effects are submitted.
+   No production renderer migration in this experiment.

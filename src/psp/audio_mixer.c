@@ -356,6 +356,16 @@ void aSetLoopImpl(ADPCM_STATE* adpcm_loop_state) {
 
 #ifndef SSE2_AVAILABLE
 
+// Keep the low word in LO across the predictor sum
+static inline int32_t adpcm_madd(int32_t sum, int16_t coefficient, int16_t sample) {
+#if defined(TARGET_PSP) && defined(__mips__)
+    __asm__("madd %1, %2" : "+l"(sum) : "r"((int32_t) coefficient), "r"((int32_t) sample) : "hi");
+    return sum;
+#else
+    return (int32_t) ((uint32_t) sum + (uint32_t) (coefficient * sample));
+#endif
+}
+
 void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state) {
 #if PSP_LOG_ENABLED
     static s32 sLoggedAdpcmDecode;
@@ -404,10 +414,18 @@ void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state) {
                     ins[j * 2 + 1] = (((*in++ & 0xf) << 28) >> 28) << shift;
                 }
             }
+#if defined(TARGET_PSP)
+#pragma GCC unroll 8
+#endif
             for (j = 0; j < 8; j++) {
-                int32_t acc = tbl[0][j] * prev2 + tbl[1][j] * prev1 + (ins[j] << 11);
+                int32_t acc = ins[j] * 2048;
+                acc = adpcm_madd(acc, tbl[0][j], prev2);
+                acc = adpcm_madd(acc, tbl[1][j], prev1);
+#if defined(TARGET_PSP)
+#pragma GCC unroll 8
+#endif
                 for (k = 0; k < j; k++) {
-                    acc += tbl[1][((j - k) - 1)] * ins[k];
+                    acc = adpcm_madd(acc, tbl[1][j - k - 1], ins[k]);
                 }
                 acc >>= 11;
                 *out++ = clamp16(acc);
@@ -610,7 +628,7 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state) {
     int16_t expectedState[16];
     u32 vmeCount = nbytes / sizeof(int16_t);
     s32 sampleVme =
-        (sVmeResampleSequence++ & PSP_AUDIO_VME_RESAMPLE_SAMPLE_MASK) == 0;
+        !sRspaIsolated && (sVmeResampleSequence++ & PSP_AUDIO_VME_RESAMPLE_SAMPLE_MASK) == 0;
     s32 validateVme = sampleVme &&
                       (vmeCount <= PSP_AUDIO_VME_RESAMPLE_MAX_SAMPLES);
     u32 prepareTicks = 0;
@@ -1080,7 +1098,7 @@ void aMixImpl(uint16_t count, int16_t gain, uint16_t in_addr, uint16_t out_addr)
     }
 #endif
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_BENCH
-    scalarStart = PspAudioMe_BenchReadCount();
+    scalarStart = sRspaIsolated ? 0 : PspAudioMe_BenchReadCount();
 #endif
 
     if (gain == -0x8000) {
@@ -1492,7 +1510,7 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                                                 s32 commandCount, s32 profile) {
 #else
 static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
-                                                s32 commandCount) {
+                                                s32 commandCount, PspAudioEnvelope* env) {
 #endif
     s32 i;
     s32 segmentStart;
@@ -1517,8 +1535,8 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                  ((commands[segmentEnd - 1].words.w0 >> 24) != A_SAVEBUFF));
 
 #if defined(TARGET_PSP) && PSP_AUDIO_VME
-        captureSegment = PspAudioMe_BeginEnvCapture(
-            commands + segmentStart, segmentEnd - segmentStart);
+        captureSegment = !sRspaIsolated ? PspAudioMe_BeginEnvCapture(
+            commands + segmentStart, segmentEnd - segmentStart) : 0;
 #endif
         for (i = segmentStart; i < segmentEnd; i++) {
             u32 w0 = commands[i].words.w0;
@@ -1543,6 +1561,10 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                                   sizeof(s16) + 16;
                     u32 start;
 
+                    if (sRspaIsolated) {
+                        aADPCMdecImpl((w0 >> 16) & 0xFF, (s16*) w1);
+                        break;
+                    }
                     start = PspAudioMe_BenchReadCount();
                     aADPCMdecImpl((w0 >> 16) & 0xFF, (s16*) w1);
                     PspAudioMe_BenchmarkAdpcmHandoff(
@@ -1599,6 +1621,10 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                 aEnvSetup1Impl((w0 >> 16) & 0xFF, w0 & 0xFFFF, w1 >> 16, w1 & 0xFFFF, 0, 0, 0, 0);
                 break;
             case A_ENVMIXER:
+#if defined(TARGET_PSP) && PSP_AUDIO && !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
+                if (env && PspAudioEnvelope_Mix(env, commands, i, segmentEnd, BUF_S16(0x450), BUF_S16(0x990),
+                                                rspa.vol, rspa.rate, rspa.vol_wet, rspa.rate_wet)) break;
+#endif
 #if defined(TARGET_PSP) && PSP_AUDIO_VME
                 if (captureSegment) {
                     PspAudioMe_CaptureEnvVoice(
@@ -1683,18 +1709,21 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
 }
 
 s32 PspAudioMixer_ExecuteCommandList(const Acmd* commands, s32 commandCount) {
-#if PSP_AUDIO_PROFILE
+#if defined(TARGET_PSP) && PSP_AUDIO_VME
+    // Keep diagnostic VME calls off Allegrex during Sync and fallback
+    return PspAudioMixer_ExecuteCommandListState(&sRspaStorage, commands, commandCount);
+#elif PSP_AUDIO_PROFILE
     return psp_audio_mixer_execute_command_list(commands, commandCount, false);
 #else
-    return psp_audio_mixer_execute_command_list(commands, commandCount);
+    return psp_audio_mixer_execute_command_list(commands, commandCount, NULL);
 #endif
 }
 
-s32 PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount) {
+s32 PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount, PspAudioEnvelope* env) {
 #if PSP_AUDIO_PROFILE
     return psp_audio_mixer_execute_command_list(commands, commandCount, true);
 #else
-    return psp_audio_mixer_execute_command_list(commands, commandCount);
+    return psp_audio_mixer_execute_command_list(commands, commandCount, env);
 #endif
 }
 
@@ -1713,7 +1742,7 @@ s32 PspAudioMixer_ExecuteCommandListState(
     result = psp_audio_mixer_execute_command_list(
         commands, commandCount, false);
 #else
-    result = psp_audio_mixer_execute_command_list(commands, commandCount);
+    result = psp_audio_mixer_execute_command_list(commands, commandCount, NULL);
 #endif
     sRspa = previous;
     sRspaIsolated = previousIsolated;

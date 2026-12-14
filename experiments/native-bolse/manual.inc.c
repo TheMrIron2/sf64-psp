@@ -16,6 +16,7 @@ int gWorldPreparedState = 1;
 #include "experiments/native-bolse/corneria-capture.inc.c"
 #endif
 
+#ifndef NATIVE_WORLD_QUIET
 typedef struct {
     const char* reason;
     const char* name;
@@ -76,6 +77,13 @@ static void World_ResetLogs(void) {
     if (file) fclose(file);
 }
 
+#else
+void World_Fallback(int level, const char* reason, const char* name, const Gfx* target,
+                    u32 w0, u32 w1, int setup) {}
+void World_Status(int level, int active, u32 w0, u32 w1, int setup, u32 base) {}
+static void World_ResetLogs(void) {}
+#endif
+
 static void World_BeginPresentation(void) {
     gWorldStats = (WorldStats) {0};
     gWorldStats.corneriaTrial = gCorneriaTrial;
@@ -102,6 +110,7 @@ static int World_Overlay(char* text, size_t size) {
 }
 
 static void World_FlushFallbacks(void) {
+#ifndef NATIVE_WORLD_QUIET
     FILE* file;
 
     if (sFallbackWritten == sFallbackCount) return;
@@ -115,4 +124,5 @@ static void World_FlushFallbacks(void) {
                 (const void*) entry->target, entry->name ? entry->name : "");
     }
     fclose(file);
+#endif
 }

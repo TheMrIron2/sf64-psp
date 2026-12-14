@@ -18,7 +18,8 @@ VIEW_REJECTIONS = ('viewport', 'viewport-region', 'viewport-projection', 'viewpo
                    'viewport-hud-canvas', 'viewport-policy')
 OUTCOMES = ('native', 'culled', 'material', 'viewport', 'clip', 'lighting', 'list-space',
             'unbaked', 'outside-packet', 'setup', 'folded-setup', 'unresolved', 'inline', 'native-ground',
-            'texture-binding', 'residency', 'native-2d') + VIEW_REJECTIONS[1:] + ('native-particles',)
+            'texture-binding', 'residency', 'native-2d') + VIEW_REJECTIONS[1:] + ('native-particles', 'dynamic-surface-timing',
+    'water-prepare', 'water-submit', 'water-reuse', 'water-history')
 CATEGORIES = {
     1: 'Automatically convertible',
     2: 'Reusable renderer or material support',
@@ -74,6 +75,9 @@ def symbol_map(path, runtime_anchor):
             anchor = address
         if kind in 'DRBGSdrbgs':
             symbols[address] = name
+            if name == 'D_i5_801C2528' and len(fields) == 4 and int(fields[1], 16) == 27 * 280:
+                for row in range(1, 27):
+                    symbols[address + row * 280] = name
             if name == 'sZonessWaterRebatch' and len(fields) == 4:
                 symbols[address + int(fields[1], 16) // 2] = name
     if anchor is None:
@@ -93,7 +97,8 @@ def resolve(target, outcome, anchor, symbols):
 
 
 def classify(asset, outcome, material, inventory, source):
-    if outcome in ('native', 'culled', 'native-ground', 'folded-setup', 'native-2d', 'native-particles'):
+    if outcome.startswith('water-') or outcome in ('native', 'culled', 'native-ground', 'folded-setup',
+                                                 'native-2d', 'native-particles', 'dynamic-surface-timing'):
         return None
     if outcome == 'setup':
         return 2, 'compatibility state dispatch'
