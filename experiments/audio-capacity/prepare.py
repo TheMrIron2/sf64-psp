@@ -142,7 +142,8 @@ me = change(me, '    psp_audio_me_collect_ranges(commands, commandCount);\n    p
         PACE_EVENT(30, collected - begin, published - collected, sInputRangeCount,
                    sWriteRangeCount, sInputRangeOverflow | (sWriteRangeOverflow << 1));
     }''')
-me = change(me, '        psp_audio_me_invalidate_writes();', '''
+me = change(me, '    psp_audio_me_invalidate_writes();', '''
+    {
         unsigned begin = sceKernelGetSystemTimeLow(), elapsed, i;
         psp_audio_me_invalidate_writes();
         elapsed = sceKernelGetSystemTimeLow() - begin;
@@ -152,7 +153,8 @@ me = change(me, '        psp_audio_me_invalidate_writes();', '''
             for (i = 0; i < 32; i++) {
                 if (OPS[i].calls) PACE_EVENT(33, i, OPS[i].calls, OPS[i].work, OPS[i].ticks, serial);
             }
-        }''')
+        }
+    }''')
 if mode == 'compare':
     me = change(me, 'static unsigned serial;', """
 static unsigned serial;

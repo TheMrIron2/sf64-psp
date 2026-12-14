@@ -1,5 +1,5 @@
 /*
-    This code is heavily based on work by mcidclain researching
+    This code is heavily based on work by mcidclan researching
     and implementing VME on the PSP, as well as his work and
     Daedalus's for Media Engine audio control.
 
@@ -49,7 +49,6 @@ void PspPlatform_ReportAudioVmeEnvRuns(void);
 #define PSP_AUDIO_ME_TIMEOUT_US 250000
 #define PSP_AUDIO_ME_INTERRUPT_TIMEOUT_US 10000
 #define PSP_AUDIO_ME_POLL_US 100
-#define PSP_AUDIO_ME_READY 0x100
 #define PSP_AUDIO_ME_UNCACHED 0x40000000
 #define PSP_AUDIO_ME_CACHE_LINE_SIZE 64
 #define PSP_AUDIO_ME_MAX_INPUT_RANGES 16
@@ -95,6 +94,7 @@ void PspPlatform_ReportAudioVmeEnvRuns(void);
 
 typedef enum {
     PSP_AUDIO_ME_BOOTING,
+    PSP_AUDIO_ME_RELEASE,
     PSP_AUDIO_ME_IDLE,
     PSP_AUDIO_ME_RUN,
     PSP_AUDIO_ME_VME_SMOKE,
@@ -108,7 +108,7 @@ enum {
     PSP_AUDIO_ME_SHARED_COMMANDS,
     PSP_AUDIO_ME_SHARED_COMMAND_COUNT,
     PSP_AUDIO_ME_SHARED_RESULT,
-    PSP_AUDIO_ME_SHARED_PROGRESS,
+    PSP_AUDIO_ME_SHARED_EXIT,
     PSP_AUDIO_ME_SHARED_COMPLETION_ENABLED,
     PSP_AUDIO_ME_SHARED_INVALIDATE_MIXER,
     PSP_AUDIO_ME_SHARED_ENVELOPE,
@@ -171,7 +171,7 @@ enum {
     PSP_AUDIO_ME_SHARED_COUNT,
 };
 
-static volatile u32 sSharedStorage[PSP_AUDIO_ME_SHARED_COUNT]
+static volatile u32 sSharedStorage[(PSP_AUDIO_ME_SHARED_COUNT + 15) & ~15]
     __attribute__((aligned(64), section(".uncached")));
 
 #define PSP_AUDIO_ME_SHARED \
@@ -182,7 +182,7 @@ static int sMixerOnMe;
 #define sMeCommands PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_COMMANDS]
 #define sMeCommandCount PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_COMMAND_COUNT]
 #define sMeResult PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_RESULT]
-#define sMeProgress PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_PROGRESS]
+#define sMeExit PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_EXIT]
 #define sMeCompletionEnabled PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_COMPLETION_ENABLED]
 #if PSP_AUDIO_VME
 #define sVmeState PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_VME_STATE]
@@ -816,8 +816,13 @@ typedef struct {
 static s32 sPendingCommandCount;
 static u32 sPendingStart;
 static s32 sBootResult;
-static s32 sBootStarted;
-static s32 sInitialized;
+static enum {
+    ME_COLD,
+    ME_STARTING,
+    ME_AVAILABLE,
+    ME_RETIRED,
+} sWorker;
+static s32 sWorkerError;
 static s32 sPending;
 static s32 sLastError;
 #if PSP_AUDIO_VME
@@ -4804,22 +4809,23 @@ int PspAudioMe_ValidateVmeResample(u32 count, const s16* inputs,
 
 #endif
 
-__attribute__((noinline, aligned(4))) void meLibOnException(void) {
-    sMeState = PSP_AUDIO_ME_FAULT;
+// Only the worker publishes exit and it never returns to the interpreter
+static __attribute__((noreturn)) void psp_audio_me_exit(PspAudioMeState reason) {
+    meLibSync();
+    sMeExit = reason;
     meLibSync();
     if (sMeCompletionEnabled) {
         meLibSendExternalSoftInterrupt();
     }
-    meLibHalt();
+    for (;;) meLibHalt();
+}
+
+__attribute__((noinline, aligned(4))) void meLibOnException(void) {
+    psp_audio_me_exit(PSP_AUDIO_ME_FAULT);
 }
 
 __attribute__((noinline, aligned(4))) void meLibOnExternalInterrupt(void) {
-    sMeState = PSP_AUDIO_ME_FAULT;
-    meLibSync();
-    if (sMeCompletionEnabled) {
-        meLibSendExternalSoftInterrupt();
-    }
-    meLibHalt();
+    psp_audio_me_exit(PSP_AUDIO_ME_FAULT);
 }
 
 #if PSP_AUDIO_VME_BENCH
@@ -5936,15 +5942,13 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
     storage.failure = 0;
     storage.count = 0;
 #endif
-    sMeProgress = 1;
-    meLibSync();
-
     while (sMeState == PSP_AUDIO_ME_BOOTING) {
         meLibDelayPipeline();
     }
+    if (sMeState != PSP_AUDIO_ME_RELEASE) psp_audio_me_exit(PSP_AUDIO_ME_HALTED);
 
-    psp_audio_me_invalidate_range_me(PspAudioMixer_GetStateAddress(), PspAudioMixer_GetStateSize());
-    sMeProgress = PSP_AUDIO_ME_READY;
+    // Only a submitted job may touch the mixer
+    sMeState = PSP_AUDIO_ME_IDLE;
     meLibSync();
 
     while (sMeState != PSP_AUDIO_ME_STOP) {
@@ -6006,20 +6010,28 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
         }
     }
 
-    sMeState = PSP_AUDIO_ME_HALTED;
-    meLibSync();
-    meLibHalt();
+    psp_audio_me_exit(PSP_AUDIO_ME_HALTED);
+}
+
+static int psp_audio_me_retire(int error) {
+    if (sWorker != ME_RETIRED) {
+        sWorker = ME_RETIRED;
+        sWorkerError = error;
+    }
+    return sWorkerError;
 }
 
 int PspAudioMe_Boot(void) {
-    if (sBootStarted) {
+    if (sWorker == ME_RETIRED) return sWorkerError;
+    if (sWorker != ME_COLD) {
+        if (sMeExit || sMeState == PSP_AUDIO_ME_STOP) return psp_audio_me_retire(-2);
         return sBootResult;
     }
 
     sMeCommands = 0;
     sMeCommandCount = 0;
     sMeResult = 0;
-    sMeProgress = 0;
+    sMeExit = 0;
     sMeCompletionEnabled = 0;
     sMeInvalidateMixer = 0;
     sMixerOnMe = 0;
@@ -6075,76 +6087,67 @@ int PspAudioMe_Boot(void) {
     sMeState = PSP_AUDIO_ME_BOOTING;
     meLibSync();
 
-    sBootStarted = 1;
+    sWorker = ME_STARTING;
     sBootResult = meLibDefaultInit();
-    if (sBootResult < 0) {
-        sLastError = sBootResult;
+    if (sBootResult != ME_CORE_T2_IMG_TABLE && sBootResult != ME_CORE_IMG_TABLE) {
+        return psp_audio_me_retire(sBootResult < 0 ? sBootResult : -1);
     }
     return sBootResult;
 }
 
 int PspAudioMe_Init(void) {
     u32 start;
-    int result;
+    int result = PspAudioMe_Boot();
 
-    if (sInitialized) {
-        return 0;
-    }
-
-    result = PspAudioMe_Boot();
-    if (result < 0) {
-        return result;
-    }
+    if (result < 0) return result;
+    if (sWorker == ME_AVAILABLE) return 0;
+    if (sMeState != PSP_AUDIO_ME_BOOTING) return psp_audio_me_retire(-1);
 
     psp_audio_me_enable_completion();
-    psp_audio_me_writeback_range_cpu(PspAudioMixer_GetStateAddress(), PspAudioMixer_GetStateSize());
-    sMeState = PSP_AUDIO_ME_IDLE;
+    sMeState = PSP_AUDIO_ME_RELEASE;
     meLibSync();
     start = sceKernelGetSystemTimeLow();
-    while (sMeProgress != PSP_AUDIO_ME_READY) {
+    while (sMeState == PSP_AUDIO_ME_RELEASE && !sMeExit) {
         if ((sceKernelGetSystemTimeLow() - start) >= PSP_AUDIO_ME_TIMEOUT_US) {
             sMeState = PSP_AUDIO_ME_STOP;
             meLibSync();
-            sLastError = -1;
-            return sLastError;
+            return psp_audio_me_retire(-1);
         }
         sceKernelDelayThread(PSP_AUDIO_ME_POLL_US);
     }
+    if (sMeExit || sMeState != PSP_AUDIO_ME_IDLE) return psp_audio_me_retire(-2);
 
-    sInitialized = 1;
 #if PSP_AUDIO_VME
     psp_audio_me_drain_completion();
     sMeResult = 0;
     sMeState = PSP_AUDIO_ME_VME_SMOKE;
     meLibSync();
     start = sceKernelGetSystemTimeLow();
-    while (sMeState == PSP_AUDIO_ME_VME_SMOKE) {
+    while (!sMeExit && sMeState == PSP_AUDIO_ME_VME_SMOKE) {
         if ((sceKernelGetSystemTimeLow() - start) >= PSP_AUDIO_ME_TIMEOUT_US) {
             meLibEmitSoftwareInterrupt();
             sVmeTimedOut = 1;
-            sInitialized = 0;
-            sLastError = -4;
-            return sLastError;
+            return psp_audio_me_retire(-4);
         }
         sceKernelDelayThread(PSP_AUDIO_ME_POLL_US);
     }
-    if (sMeState != PSP_AUDIO_ME_IDLE) {
+    if (sMeExit || sMeState != PSP_AUDIO_ME_IDLE) {
         sVmeTimedOut = 1;
-        sInitialized = 0;
-        sLastError = -4;
-        return sLastError;
+        return psp_audio_me_retire(-4);
     }
 #endif
+    sWorker = ME_AVAILABLE;
     return 0;
 }
 
-static s32 psp_audio_me_is_running(void) {
-    return sMeState == PSP_AUDIO_ME_RUN;
+int PspAudioMe_IsActive(void) {
+    u32 state = sMeState;
+    return sWorker == ME_AVAILABLE && !sMeExit &&
+           (state == PSP_AUDIO_ME_IDLE || state == PSP_AUDIO_ME_RUN);
 }
 
-static s32 psp_audio_me_fallback_safe(void) {
-    return (sMeState != PSP_AUDIO_ME_RUN) &&
-           (sMeState != PSP_AUDIO_ME_VME_SMOKE);
+static s32 psp_audio_me_is_running(void) {
+    return !sMeExit && sMeState == PSP_AUDIO_ME_RUN;
 }
 
 static void psp_audio_me_wait(PspAudioProfileWaitReason reason) {
@@ -6157,7 +6160,7 @@ static void psp_audio_me_wait(PspAudioProfileWaitReason reason) {
     (void) reason;
 #endif
 
-    if (!sPending) {
+    if (!sPending || (sWorker == ME_RETIRED && psp_audio_me_is_running())) {
         return;
     }
 
@@ -6190,6 +6193,7 @@ static void psp_audio_me_wait(PspAudioProfileWaitReason reason) {
 #if PSP_AUDIO_VME_BENCH
         PspPlatform_ReportAudioVmeEnvRuns();
 #endif
+        psp_audio_me_retire(-2);
         meLibEmitSoftwareInterrupt();
         interruptStart = sceKernelGetSystemTimeLow();
         while (psp_audio_me_is_running() &&
@@ -6204,29 +6208,23 @@ static void psp_audio_me_wait(PspAudioProfileWaitReason reason) {
         }
     }
 
+    // A fault can leave dirty mixer state even when the worker has stopped
+    if (sMeState != PSP_AUDIO_ME_IDLE && sMeExit != PSP_AUDIO_ME_HALTED) {
+        sLastError = psp_audio_me_retire(-2);
+        return;
+    }
+    meLibSync();
     PspAudioProfile_RecordCompletion(sceKernelGetSystemTimeLow() - sPendingStart);
-    if (sMeState == PSP_AUDIO_ME_IDLE) {
-        psp_audio_me_invalidate_writes();
+    psp_audio_me_invalidate_writes();
+    if (!sMeExit && sWorker == ME_AVAILABLE) {
         sLastError = (s32) sMeResult;
-        if (sLastError < 0) {
-            psp_audio_me_invalidate_range_cpu(PspAudioMixer_GetStateAddress(), PspAudioMixer_GetStateSize());
-        }
-    } else if (sMeState == PSP_AUDIO_ME_FAULT) {
-        sceKernelDcacheWritebackInvalidateAll();
-        // A halted interpreter may already have published part of the list
-        psp_audio_me_invalidate_range_cpu(PspAudioMixer_GetStateAddress(), PspAudioMixer_GetStateSize());
-        sMixerOnMe = 0;
-        sLastError = -2;
-        psp_audio_me_reset_ranges();
-        sInitialized = 0;
     } else {
         sLastError = -2;
-        psp_audio_me_reset_ranges();
-        sInitialized = 0;
     }
-
     if (sLastError < 0) {
-        sInitialized = 0;
+        psp_audio_me_retire(sLastError);
+        psp_audio_me_invalidate_range_cpu(PspAudioMixer_GetStateAddress(), PspAudioMixer_GetStateSize());
+        sMixerOnMe = 0;
     }
     sPending = 0;
 #if PSP_AUDIO_PROFILE
@@ -6236,15 +6234,16 @@ static void psp_audio_me_wait(PspAudioProfileWaitReason reason) {
 #endif
 }
 
-void PspAudioMe_Wait(void) {
-    psp_audio_me_wait(PSP_AUDIO_PROFILE_WAIT_PUBLIC);
-}
-
 // The audio scheduler transfers mixer ownership after pending ME work completes
-int PspAudioMe_SetAsync(int enabled) {
-    PspAudioMe_Wait();
-    if (!psp_audio_me_fallback_safe()) return 0;
-    if (enabled && sInitialized && !sMixerOnMe) {
+static int psp_audio_me_handover(int enabled, PspAudioProfileWaitReason reason) {
+    psp_audio_me_wait(reason);
+    if (sPending || psp_audio_me_is_running()) return 0;
+#if PSP_AUDIO_VME
+    if (!sMeExit && sMeState == PSP_AUDIO_ME_VME_SMOKE) return 0;
+#endif
+    if (sWorker == ME_AVAILABLE && !PspAudioMe_IsActive()) psp_audio_me_retire(-2);
+    if (sWorker != ME_AVAILABLE) enabled = 0;
+    if (enabled && !sMixerOnMe) {
         psp_audio_me_writeback_range_cpu(PspAudioMixer_GetStateAddress(), PspAudioMixer_GetStateSize());
         sMeInvalidateMixer = 1;
         meLibSync();
@@ -6256,18 +6255,17 @@ int PspAudioMe_SetAsync(int enabled) {
     return 1;
 }
 
+int PspAudioMe_SetAsync(int enabled) {
+    return psp_audio_me_handover(enabled, PSP_AUDIO_PROFILE_WAIT_PUBLIC);
+}
+
 void PspAudioMe_Submit(const Acmd* commands, s32 commandCount) {
     if ((commands == NULL) || (commandCount <= 0)) {
         return;
     }
 
-    psp_audio_me_wait(PSP_AUDIO_PROFILE_WAIT_SUBMIT);
-    if (!sInitialized || (sMeState != PSP_AUDIO_ME_IDLE)) {
-        if (!psp_audio_me_fallback_safe()) {
-            sLastError = -2;
-            return;
-        }
-        if (!PspAudioMe_SetAsync(0)) return;
+    if (!psp_audio_me_handover(1, PSP_AUDIO_PROFILE_WAIT_SUBMIT)) return;
+    if (!sMixerOnMe) {
         PspAudioProfile_RecordFallback();
         sLastError = PspAudioMixer_ExecuteCommandList(commands, commandCount);
         if ((sLastError == 0) && !PspAudioMixer_ValidateState()) {
@@ -6291,10 +6289,6 @@ void PspAudioMe_Submit(const Acmd* commands, s32 commandCount) {
     meLibSync();
     sMeState = PSP_AUDIO_ME_RUN;
     meLibSync();
-}
-
-int PspAudioMe_IsActive(void) {
-    return sInitialized;
 }
 
 int PspAudioMe_GetLastError(void) {
@@ -6833,9 +6827,6 @@ int PspAudioMe_Init(void) {
 int PspAudioMe_SetAsync(int enabled) {
     (void) enabled;
     return 1;
-}
-
-void PspAudioMe_Wait(void) {
 }
 
 void PspAudioMe_Submit(const Acmd* commands, s32 commandCount) {

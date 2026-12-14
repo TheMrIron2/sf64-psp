@@ -110,7 +110,7 @@ typedef struct { struct { u32 w0, w1; } words; } Acmd;
 abi = Path('include/PR/abi.h').read_text()
 ranges += abi[abi.index('#define A_SPNOOP'):abi.index('#define A_CONTINUE')]
 ranges += me[me.index('#define PSP_AUDIO_ME_CACHE_LINE_SIZE'):me.index('#define PSP_AUDIO_VME_SMOKE_SAMPLES')]
-ranges += me[me.index('typedef struct {\n    void* address;'):me.index('static const Acmd* sPendingCommands')]
+ranges += me[me.index('typedef struct {\n    void* address;'):me.index('static s32 sPendingCommandCount')]
 ranges += me[me.index('static PspAudioMeCacheRange sInputRanges'):me.index('static void psp_audio_me_completion_interrupt')]
 ranges += me[me.index('static u32 psp_audio_me_command_dma_size'):me.index('static void psp_audio_me_writeback_inputs')]
 ranges += function(original('audio_me.c'), 'static void psp_audio_me_collect_ranges').replace(

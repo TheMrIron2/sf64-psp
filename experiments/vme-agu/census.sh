@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 export PSP_FPS_OVERLAY=0 NATIVE_FRAME_PACING=1 NATIVE_BOLSE_MANUAL=1
 gen=build/experiments/native-bolse/manual-gen
 out=build/experiments/vme-agu/census
-if [[ ${1:-} == qualify || ${1:-} == stress || ${1:-} == integrated ]]; then out=build/experiments/vme-agu/$1; fi
+if [[ ${1:-} == qualify || ${1:-} == stress || ${1:-} == integrated || ${1:-} == lifecycle || ${1:-} == fir || ${1:-} == wet || ${1:-} == residual ]]; then out=build/experiments/vme-agu/$1; fi
 python3 experiments/native-bolse/prepare.py
 AUDIO_TRIAL=production python3 experiments/audio-capacity/prepare.py
 python3 "experiments/vme-agu/${1:-census}.py"

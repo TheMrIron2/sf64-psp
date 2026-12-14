@@ -123,7 +123,7 @@ src = edit(src, "        JOB[0] = ++serial % 17 == 0;", """        ++serial;
         }
         JOB[0] = JOB[7] == 2;""")
 a = src.index("        if (JOB[0] && gPaceActive) {")
-b = src.index("        sLastError = (s32) sMeResult;", a)
+b = src.index("\n    }", a)
 src = src[:a] + """        PACE_EVENT(39, JOB[7], JOB[8], JOB[9], JOB[10], JOB[12]);
         PACE_EVENT(40, JOB[13], serial, JOB[14], 0, 0);
 """ + src[b:]

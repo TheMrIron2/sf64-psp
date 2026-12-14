@@ -1,5 +1,7 @@
 """Measure the production worker and verify its replay on periodic jobs."""
 from pathlib import Path
+import subprocess
+import sys
 from live import edit, gen
 
 mixer = gen/'audio_mixer.c'
@@ -7,7 +9,7 @@ mixer.write_text(mixer.read_text().split('#include "experiments/vme-agu/live.h"'
 path = gen/'audio_me.c'
 src = path.read_text()
 a = src.index('    u32 scratch[4096]')
-b = src.index('    PspAudioEnvelope* envelope = NULL;',a)
+b = src.index('    __asm__ volatile("mtc0', a)
 src = src[:a] + src[b:]
 src = edit(src, 'if (0 && !storage.failure)', 'if (PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_ENVELOPE] && !storage.failure)')
 a = src.index('            JOB[9] = JOB[10]')
@@ -21,7 +23,10 @@ src = src[:a]+'''            storage.groups = storage.voices = storage.active = 
             JOB[12] = JOB[14] = 0;
             JOB[13] = storage.active;
 ''' + src[b:]
-header = Path('src/psp/audio_envelope.h').read_text()
+if Path(sys.argv[0]).stem in ('fir', 'wet', 'residual'):
+    header = subprocess.check_output(['git', 'show', '9f7b2228cee6f3dcc7c4a84fdca4b2be8ffa395e:src/psp/audio_envelope.h'], text=True)
+else:
+    header = Path('src/psp/audio_envelope.h').read_text()
 header = edit(header, 'end, count, failure;', 'end, count, failure, groups, voices, active, check;')
 header = edit(header, '    u16* v = env->setup[env->count];', '''    if (a || b || rate[0] || rate[1]) ++env->active;
     u16* v = env->setup[env->count];''')

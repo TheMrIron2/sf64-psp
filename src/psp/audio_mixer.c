@@ -628,7 +628,7 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state) {
     int16_t expectedState[16];
     u32 vmeCount = nbytes / sizeof(int16_t);
     s32 sampleVme =
-        (sVmeResampleSequence++ & PSP_AUDIO_VME_RESAMPLE_SAMPLE_MASK) == 0;
+        !sRspaIsolated && (sVmeResampleSequence++ & PSP_AUDIO_VME_RESAMPLE_SAMPLE_MASK) == 0;
     s32 validateVme = sampleVme &&
                       (vmeCount <= PSP_AUDIO_VME_RESAMPLE_MAX_SAMPLES);
     u32 prepareTicks = 0;
@@ -1098,7 +1098,7 @@ void aMixImpl(uint16_t count, int16_t gain, uint16_t in_addr, uint16_t out_addr)
     }
 #endif
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_BENCH
-    scalarStart = PspAudioMe_BenchReadCount();
+    scalarStart = sRspaIsolated ? 0 : PspAudioMe_BenchReadCount();
 #endif
 
     if (gain == -0x8000) {
@@ -1535,8 +1535,8 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                  ((commands[segmentEnd - 1].words.w0 >> 24) != A_SAVEBUFF));
 
 #if defined(TARGET_PSP) && PSP_AUDIO_VME
-        captureSegment = PspAudioMe_BeginEnvCapture(
-            commands + segmentStart, segmentEnd - segmentStart);
+        captureSegment = !sRspaIsolated ? PspAudioMe_BeginEnvCapture(
+            commands + segmentStart, segmentEnd - segmentStart) : 0;
 #endif
         for (i = segmentStart; i < segmentEnd; i++) {
             u32 w0 = commands[i].words.w0;
@@ -1561,6 +1561,10 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                                   sizeof(s16) + 16;
                     u32 start;
 
+                    if (sRspaIsolated) {
+                        aADPCMdecImpl((w0 >> 16) & 0xFF, (s16*) w1);
+                        break;
+                    }
                     start = PspAudioMe_BenchReadCount();
                     aADPCMdecImpl((w0 >> 16) & 0xFF, (s16*) w1);
                     PspAudioMe_BenchmarkAdpcmHandoff(
@@ -1705,7 +1709,10 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
 }
 
 s32 PspAudioMixer_ExecuteCommandList(const Acmd* commands, s32 commandCount) {
-#if PSP_AUDIO_PROFILE
+#if defined(TARGET_PSP) && PSP_AUDIO_VME
+    // Keep diagnostic VME calls off Allegrex during Sync and fallback
+    return PspAudioMixer_ExecuteCommandListState(&sRspaStorage, commands, commandCount);
+#elif PSP_AUDIO_PROFILE
     return psp_audio_mixer_execute_command_list(commands, commandCount, false);
 #else
     return psp_audio_mixer_execute_command_list(commands, commandCount, NULL);
