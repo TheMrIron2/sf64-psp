@@ -3812,8 +3812,19 @@ proxy interval grew from 21.402 to 22.787 ms. The earlier series moved
 the other way. Keep software swaps, presentation and audio measurements
 separate. Manual Aquas acceptance covers gameplay and sound only.
 
-[Resampling](audio-resampling.md) now leads the sampled costs at 1,351
-and 1,602 µs. The previous exact FIR schedule lost time to staging and
-multiple passes. Future work should separate phase generation from
-independent filter outputs and charge all transfers and envelope
-interactions against complete service. See the [VME2 assessment](VME.md#vme2-next-level-and-the-dependency-graph).
+### Charge the whole FIR operation
+
+[Exact resampling](audio-resampling.md) uses the same scheduled scalar
+loop on the ME and Allegrex. Four independently rounded products limit
+accumulation options. Keep the next source read after the current store
+for overlap. Filling multiply latency and simplifying history and address
+updates cut per-call cost by about 11% and matched complete ME service by
+about 5% in both active missions. Paired C reduced sampled FIR time but
+lost complete service. Compare clean jobs and keep sampled costs separate.
+
+The [single-execution VME2 graph](VME.md#single-execution-fir-with-vme2)
+kept both pair sums in staging. Generic operand preparation and upload
+alone cost over three scalar FIR operations. Reusing the envelope owner
+cannot supply missing indirect addressing or turn linear BASE output into
+the required transposed TOP input. Verify the memory path before
+optimising issue count.

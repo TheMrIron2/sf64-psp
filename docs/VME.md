@@ -666,8 +666,8 @@ not apply to these three unrelated images. A half-rate schedule needs
 two interleaved outputs per input or duplication. Period 16 can cycle
 coefficients but input advances by floor(11*j/16), beyond a simple
 cyclic stride. These measurements reject this three-image schedule and do not price
-other decompositions. See the [resampling handoff](audio-resampling.md)
-for the requirements on a new experiment.
+other decompositions. See the [resampling decision](audio-resampling.md)
+for the subsequent single-execution experiment.
 
 Linear BASE output cannot directly feed the k*22+g TOP input. BASE2/3
 already carry live sums during intervening resamples. Free offsets
@@ -759,3 +759,85 @@ before timing complete operations on hardware. Reuse this method in
 later geometry research. VADPCM could help misses on small caches,
 but the large PCM runs leave little predictor work. No VME2 dependency
 or new kernel is part of this branch.
+
+## Single execution FIR with VME2
+
+The [reproducible graph experiment](../experiments/audio-resampling/README.md#graph-and-transport)
+used the pinned VME2 compiler on a different dependency graph. Each output
+depends on four input samples and a predetermined phase. Four primary
+units independently round signed products shifted by 15. PE0 and PE2
+secondary units add staging pairs 0/1 and 2/3 without clipping. PE1
+secondary adds staging 4/6, saturates to 16 bits and writes BASE1 from
+cycle 12. Seven units, one issue, no externally stored pair sums.
+The immediate version replaces the four BASE operands with constants.
+This keeps the independent roundings that an ordinary accumulated dot
+product would lose. It removes the previous arithmetic decomposition.
+
+The direct configuration uses a 106-word image. We extracted the actual
+execution from the compiler trace after the load prologue. A memory
+context can move register writes into a transfer. Extended configuration
+and pipelining also leave the operand addresses to the AGUs. None of the
+tested bindings provides an indirect gather driven by the high bits of
+a changing fraction. The 512-byte coefficient table fits easily, even
+as four 64-word rings. Capacity is incidental. At arbitrary rates both
+the row jumps and the source carry change. Stride and repeat solve only
+special subsets. Four primaries already issue four products per output.
+Striping outputs across PEs would still need eight products per pair
+and a way to deliver both sets of operands.
+
+Both generated contexts matched 176 outputs in VMEE. Grouped halfword
+transport matched another 108 cases. On the Go, all 55 independent
+after-group probes passed sample, guard and defined state checks.
+The generic transfer transposes four source and coefficient lanes.
+Unit pitch uses a single contiguous source and four shifted reads.
+The following are measured mean Count ticks at 176 outputs.
+
+| Component | Generic (20) | Unit (5) |
+|---|---:|---:|
+| Build and patch context | 1819 | 1883 |
+| Stage and maintain cache | 17154 | 2309 |
+| Upload | 9305 | 4736 |
+| Program | 845 | 828 |
+| Execute | 509 | 453 |
+| Extract with cache maintenance | 802 | 827 |
+| Restore neutral | 657 | 664 |
+| Reconstruct state | 155 | 178 |
+| Total from timestamps | 31246 | 11880 |
+| Paired C control on same input | 8146 | 8043 |
+
+Counts round separately. The longest timed span across all lengths
+was 34116 ticks, about 103 µs. It excludes synthetic fixture construction,
+guard setup and validation, real history insertion, eligibility and live
+publication. A live implementation would also pay for any displaced
+envelope work. The accepted scalar loop subsequently measured about
+7624 ticks per 176-sample call in active mixes.
+
+### Can FIR feed the envelope directly?
+
+In the active PCM census every FIR wrote 0x450, followed by both setup
+commands and the consuming envelope. No second FIR can reuse that
+destination ahead of the consumer without retaining a separate result.
+A generic upload uses TOP0–3 and BASE0–3 from offset 128 through 303.
+That collides with resident envelope data at 256 even when execution
+is idle. The FIR produces a linear BASE1 stream. Dry mixing consumes
+transposed TOP input and the envelope failure path needs the voice
+snapshot. Keeping the engine configured for FIR across voices would
+displace the dry and wet contexts between every pair of FIR commands.
+
+Even granting free setup, program, extraction and neutral restore,
+generic staging and upload alone cost 26459 ticks. Unit pitch would
+still spend about 7676 ticks including execution and state. Any savings
+in the following envelope input copy would need to exceed the remaining
+conversion, DMEM visibility and recovery costs. The unit case barely
+occurs in Aquas. Prior fused preparation already exceeded the budget.
+A future design would need evidence for direct delivery of the compact
+source and phase sequence **and** a compatible handoff into the dry pass
+with a recoverable PCM snapshot. No measured path does this today.
+
+Keep the production owner unchanged. The probe ran only on the existing
+ME after a completed list with zero pending voices. It checked idle,
+bounded every wait, used private DMA storage, restored the neutral
+context on success and recorded failures through the existing worker.
+It published no samples or state and never retried a live mix.
+The [scalar decision](audio-resampling.md) requires no additional VME
+state, owner or fallback.
