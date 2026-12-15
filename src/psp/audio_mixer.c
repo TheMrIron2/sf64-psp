@@ -647,19 +647,17 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state) {
 #if PSP_LOG_ENABLED
     static PspAudioSignalProbe sResampleProbe;
 #endif
-    int16_t tmp[16];
-    int16_t* in_initial = BUF_S16(rspa.in);
-    int16_t* in = in_initial;
+    int16_t* initial = BUF_S16(rspa.in);
+    int16_t* base = initial - 4;
     int16_t* out = BUF_S16(rspa.out);
-    int nbytes = ROUND_UP_16(rspa.nbytes);
-    uint32_t pitch_accumulator;
+    int count = ROUND_UP_16(rspa.nbytes) / 2;
+    uint32_t position = 0;
+    const uint32_t step = (uint32_t) pitch << 1;
     int i;
-    int16_t* tbl;
-    int32_t sample;
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_VALIDATE
     int16_t* out_initial = out;
     int16_t expectedState[16];
-    u32 vmeCount = nbytes / sizeof(int16_t);
+    u32 vmeCount = count;
     s32 sampleVme =
         !sRspaIsolated && (sVmeResampleSequence++ & PSP_AUDIO_VME_RESAMPLE_SAMPLE_MASK) == 0;
     s32 validateVme = sampleVme &&
@@ -674,24 +672,29 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state) {
 #endif
 
     if (flags & A_INIT) {
-        memset(tmp, 0, 5 * sizeof(int16_t));
+        for (i = 0; i < 4; ++i) {
+            base[i] = 0;
+        }
     } else {
-        memcpy(tmp, state, 16 * sizeof(int16_t));
+        if (flags & 2) {
+            for (i = 0; i < 8; ++i) {
+                initial[i - 8] = state[i + 8];
+            }
+            // The saved byte displacement rounds down to a halfword
+            base -= state[5] >> 1;
+        }
+        for (i = 0; i < 4; ++i) {
+            base[i] = state[i];
+        }
+        position = (uint16_t) state[4];
     }
-    if (flags & 2) {
-        memcpy(in - 8, tmp + 8, 8 * sizeof(int16_t));
-        in -= tmp[5] / sizeof(int16_t);
-    }
-    in -= 4;
-    pitch_accumulator = (uint16_t) tmp[4];
-    memcpy(in, tmp, 4 * sizeof(int16_t));
 
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_VALIDATE
     if (validateVme && !sRspaIsolated) {
 #if PSP_AUDIO_VME_BENCH
         timingStart = PspAudioMe_BenchReadCount();
 #endif
-        psp_audio_prepare_vme_resample(in_initial, in, pitch_accumulator,
+        psp_audio_prepare_vme_resample(initial, base, position,
                                        pitch, vmeCount, expectedState);
 #if PSP_AUDIO_VME_BENCH
         prepareTicks = PspAudioMe_BenchReadCount() - timingStart;
@@ -704,29 +707,89 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state) {
 #endif
 #endif
 
-    do {
-        for (i = 0; i < 8; i++) {
-            tbl = resample_table[pitch_accumulator * 64 >> 16];
-            sample = ((in[0] * tbl[0] + 0x4000) >> 15) + ((in[1] * tbl[1] + 0x4000) >> 15) +
-                     ((in[2] * tbl[2] + 0x4000) >> 15) + ((in[3] * tbl[3] + 0x4000) >> 15);
-            *out++ = clamp16(sample);
-
-            pitch_accumulator += (pitch << 1);
-            in += pitch_accumulator >> 16;
-            pitch_accumulator %= 0x10000;
-        }
-        nbytes -= 8 * sizeof(int16_t);
-    } while (nbytes > 0);
-
-    state[4] = (int16_t) pitch_accumulator;
-    memcpy(state, in, 4 * sizeof(int16_t));
-    i = (in - in_initial + 4) & 7;
-    in -= i;
-    if (i != 0) {
-        i = -8 - i;
+    // A zero length command still emits the first block
+    if (!count) {
+        count = 8;
     }
-    state[5] = i;
-    memcpy(state + 8, in, 8 * sizeof(int16_t));
+#if defined(TARGET_PSP) && defined(__mips__)
+    const int16_t* src = base;
+    const int16_t* row = resample_table[position >> 10];
+    int16_t* end = out + count;
+    int32_t x, y, z, t, u, v, w, a;
+    // Byte offsets select bits 10 through 15 for the row and 16 through 30 for the source
+    // Keep four independent instructions between mult and mflo
+    __asm__ volatile(
+        ".set push\n"
+        ".set noreorder\n"
+        "1:\n"
+        "lh %[x],0(%[src])\n"
+        "lh %[y],0(%[row])\n"
+        "lh %[z],2(%[src])\n"
+        "mult %[x],%[y]\n"
+        "lh %[t],2(%[row])\n"
+        "lh %[u],4(%[src])\n"
+        "lh %[v],4(%[row])\n"
+        "lh %[w],6(%[src])\n"
+        "mflo %[a]\n"
+        "mult %[z],%[t]\n"
+        "lh %[x],6(%[row])\n"
+        "addiu %[a],%[a],16384\n"
+        "sra %[a],%[a],15\n"
+        "addu %[pos],%[pos],%[step]\n"
+        "mflo %[y]\n"
+        "mult %[u],%[v]\n"
+        "addiu %[y],%[y],16384\n"
+        "sra %[y],%[y],15\n"
+        "addu %[a],%[a],%[y]\n"
+        "srl %[row],%[pos],7\n"
+        "mflo %[y]\n"
+        "mult %[w],%[x]\n"
+        "andi %[row],%[row],504\n"
+        "addiu %[y],%[y],16384\n"
+        "sra %[y],%[y],15\n"
+        "addu %[a],%[a],%[y]\n"
+        "mflo %[y]\n"
+        "srl %[src],%[pos],15\n"
+        "andi %[src],%[src],65534\n"
+        "addiu %[y],%[y],16384\n"
+        "sra %[y],%[y],15\n"
+        "addu %[a],%[a],%[y]\n"
+        "max %[a],%[a],%[low]\n"
+        "min %[a],%[a],%[high]\n"
+        "addu %[row],%[row],%[lut]\n"
+        "addu %[src],%[src],%[base]\n"
+        "addiu %[out],%[out],2\n"
+        "bne %[out],%[end],1b\n"
+        "sh %[a],-2(%[out])\n"
+        ".set pop\n"
+        : [src] "+&r"(src), [row] "+&r"(row), [out] "+&r"(out), [pos] "+&r"(position),
+          [x] "=&r"(x), [y] "=&r"(y), [z] "=&r"(z), [t] "=&r"(t),
+          [u] "=&r"(u), [v] "=&r"(v), [w] "=&r"(w), [a] "=&r"(a)
+        : [base] "r"(base), [lut] "r"(resample_table), [end] "r"(end),
+          [step] "r"(step), [low] "r"(-32768), [high] "r"(32767)
+        : "hi", "lo", "memory");
+#else
+    // Each store can feed the next source window
+    do {
+        const int16_t* in = base + (position >> 16);
+        const int16_t* tbl = resample_table[(position >> 10) & 63];
+        int32_t sample = ((in[0] * tbl[0] + 0x4000) >> 15) + ((in[1] * tbl[1] + 0x4000) >> 15) +
+                         ((in[2] * tbl[2] + 0x4000) >> 15) + ((in[3] * tbl[3] + 0x4000) >> 15);
+        *out++ = clamp16(sample);
+        position += step;
+    } while (--count > 0);
+#endif
+
+    base += position >> 16;
+    state[4] = (int16_t) position;
+    for (i = 0; i < 4; ++i) {
+        state[i] = base[i];
+    }
+    int offset = (base - initial + 4) & 7;
+    state[5] = offset ? -8 - offset : 0;
+    for (i = 0; i < 8; ++i) {
+        state[i + 8] = base[i - offset];
+    }
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_VALIDATE
 #if PSP_AUDIO_VME_BENCH
     if (sampleVme && !sRspaIsolated) {

@@ -13,11 +13,14 @@ variant = parser.add_mutually_exclusive_group()
 variant.add_argument('--compact', action='store_true', help='stage the compact envelope campaign')
 variant.add_argument('--lifecycle', action='store_true', help='stage the worker lifecycle campaign separately')
 variant.add_argument('--assets', action='store_true', help='stage the unified startup PCM campaign separately')
+variant.add_argument('--resampling', action='store_true', help='stage the scheduled FIR campaign separately')
 args = parser.parse_args()
-compact = args.compact or args.lifecycle or args.assets
-if args.assets:
-    source = Path('build/experiments/audio-assets/quiet')
-    dest = Path('build/psp/audio-assets')
+pcm = args.assets or args.resampling
+compact = args.compact or args.lifecycle or pcm
+if pcm:
+    campaign = 'audio-resampling' if args.resampling else 'audio-assets'
+    source = Path('build/experiments')/campaign/'quiet'
+    dest = Path('build/psp')/campaign
 elif args.lifecycle:
     source = Path('build/experiments/audio-lifecycle/quiet')
     dest = Path('build/psp/audio-lifecycle')
@@ -54,7 +57,7 @@ for name in ('Pace_', 'gPaceActive', 'Probe_Select', 'probe_execute', 'NativeCen
 for name in ('sWorldPackageSignature', 'sWorldPackages', 'sWorldPackageStore', 'PspAudioMe_Submit'):
     if name not in symbols:
         raise ValueError(name)
-if args.assets:
+if pcm:
     if '-DPSP_GFX_BACKEND_PSPGL=1' not in flags or not (source/'audio_pcm.inc').stat().st_size:
         raise ValueError('unified build and PCM manifest required')
     for name in ('PspAudioMixer_Predecode', 'PspAudioPcm_Find', 'PspAudioPcm_Init'):

@@ -860,3 +860,22 @@ either measured window on both paths. Output completion with no successor
 also counts during a drain. Individual lead-in events were not traced.
 The corrected Meteo to Bolse fixture has a 33 ms deadline for 1,056 frames.
 No worker retirement, fault or ownership changes were required.
+
+## Scheduled scalar FIR
+
+The shared [mixer](../src/psp/audio_mixer.c) now uses one scalar MIPS
+loop on the ME and Allegrex. It needs no VFPU, DMA, new persistent state,
+worker, clock change or VME access. Advance the unsigned Q16 position
+relative to the restored source, hide multiply latency with independent
+loads and integer operations, then store one saturated sample before
+reading the next window. Per-product rounding is observable in subsequent
+DMEM consumers. Restore and publish history using signed halfwords.
+
+In [alternating PSP Go captures](audio-resampling.md#hardware-baseline)
+matched service fell from 2.887 to 2.744 ms in Aquas and 3.460 to
+3.293 ms in Bolse. Clean scheduled means were 2.818 and 3.383 ms.
+Maximum clean envelope holds fell to 746 and 967 µs. The same worker
+still owns live envelope accumulators across intervening FIR calls.
+The 16.5 ms period minus mean service is not a reservation for other
+tasks. See the [experiment guide](../experiments/audio-resampling/README.md)
+for the private ME and pre-boot Allegrex comparisons.
