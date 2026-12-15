@@ -28,6 +28,12 @@ You may change the pinned layout if it makes sense to do so.
 
 Refer to `docs/optimisation.md` and https://themriron2.github.io/psp-survival-guide/optimisation.html for optimising the code. It contains useful lessons and should be updated if new learnings are discovered. Every optimisation that preserves the intended visual result belongs in Accurate. Fast inherits those optimisations and additionally permits selective visual simplification.
 
+## Research retention
+
+- Keep active experiments and any tooling required by current builds or regression checks in the tree. Before retiring a study, audit its callers and move any shared tooling still in use to the appropriate maintained location.
+- Preserve completed research in a Git commit available on GitHub, including the experiment sources, reproduction steps and conclusions. Remove retired experiment directories from the active tree and link to their pinned commit from the maintained docs.
+- Keep generated data, captures, measurements and accepted builds in their local artifact directories. Preserve those files when archiving research. Keep ROM-derived data and binaries out of Git.
+
 ## Optimisation philosophy
 
 Optimise for the requirements of the game, not fidelity to the original implementation. The N64 and PSP are different architectures and should not be expected to perform equivalent work in the same way.

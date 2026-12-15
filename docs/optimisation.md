@@ -3608,7 +3608,7 @@ Aquas and 13.8% in Bolse. The original stereo envelope loop remains.
 The CPU now inspects each stereo sample for diagnostics only with logging
 enabled. This removed about 50–54 µs per block in the measured scan.
 These changes apply to both graphics qualities. See the [reproduction
-guide](../experiments/audio-capacity/README.md) for what each build
+guide](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-capacity/README.md) for what each build
 measures and how to verify the quiet native campaign archive.
 
 Repeated state pointers also cost Allegrex time during command publication.
@@ -3804,7 +3804,7 @@ was 88.985%. The eleven-scene shared estimate was 75.753% with just 25.993%
 in Aquas. At 2 MiB the shared estimate reached 99.354%. Count actual
 requests separately from the ticks they would have cost. Keep a plain
 ADPCM control, isolate aligned loads and compare uninterrupted populations.
-See [commands and measurement definitions](../experiments/audio-assets/README.md).
+See [commands and measurement definitions](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-assets/README.md).
 
 The hardened Go runs reduced matched ME service by 22.8% in Aquas
 and 32.6% in Bolse. In Aquas the frontend got faster while the VBlank

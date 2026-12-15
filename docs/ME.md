@@ -1,6 +1,6 @@
 # Media Engine research
 
-[Build and replay instructions](../experiments/audio-capacity/README.md)
+[Build and replay instructions](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-capacity/README.md)
 include the exact host tests, fixture modes, report commands and quiet
 campaign packaging. Use the script in the branch for reproductions.
 
@@ -93,7 +93,7 @@ The original probe and its build scripts are preserved under
 `8224495fb0acf22f673ff6437782b8d506f6d977ef3c855df75b89bac0a76e83`.
 Production has no probes. The diagnostic uses the same native-world.pak
 (SHA-256 `3d2f8f4ca4679b2ba4b8f743b86e2c404f31d8192f4d6c4decc6bb116858ed93`).
-Initial commands from the repository root, one fixture per reset.
+These historical commands use the [archived research checkout](https://github.com/TheMrIron2/sf64-psp/tree/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f). Run them from that repository root with one fixture per reset.
 
 ```sh
 usbipd.exe attach --wsl --busid 8-2
@@ -350,8 +350,7 @@ output failure. It does not identify a particular evicting instruction.
 Keep the predictor and gate PCM statistics on existing logging. The
 stereo rewrite alone varied by less than 1.2% of full service in both
 scenes. Its small change relative to workload variation and mixed tails
-does not justify promotion. The patch in `experiments/audio-capacity`
-retains it for reproduction. Individual book and resample paths stay
+does not justify promotion. The [archived capacity trial](https://github.com/TheMrIron2/sf64-psp/tree/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-capacity) retains the patch for reproduction. Individual book and resample paths stay
 unchanged. Integer MADD attribution and the published OOT revision are
 in the literature section above.
 
@@ -556,7 +555,7 @@ campaign payload, helper, compile flags and linked symbols. PSPLink
 loaded the same PRX beside the quiet EBOOT and kcall. Both modules
 appeared in modlist and the 12-second screenshot showed the intro
 without overlays. This did not test a Memory Stick launch, suspend or
-audible output. The [guide](../experiments/audio-capacity/README.md)
+audible output. The [guide](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-capacity/README.md)
 lists commands and remaining checks. Reports and a local trace archive
 are in `build/experiments/audio-optimisation` as combined.txt, paired.txt,
 presentation.txt and evidence.tar.gz.
@@ -568,7 +567,7 @@ volume restored. Original ABI census gains were zero and the old output
 peaks were tiny. Keep the combined measurements above as historical
 performance references. They cannot establish full-mix correctness or
 serve as matched controls here. See [VME](VME.md#live-envelope-decision)
-and the [runner](../experiments/vme-agu/README.md). Both corrected runs
+and the [runner](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/README.md). Both corrected runs
 used the same PRX 5193d112e2f15466, GU Fast Async 333 MHz. All three
 sources reached synthesis with nonzero pitch and pan volume. Listening
 confirmed effects and speech on Bolse.
@@ -605,7 +604,7 @@ individual program or transfer 1700/1724 ticks (5.13/5.20 µs).
 The worker does not yield in a group or anywhere in the audio job.
 These durations and average outside time do not certify a graphics slot.
 
-As a sensitivity check, [matched.py](../experiments/vme-agu/matched.py)
+As a sensitivity check, [matched.py](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/matched.py)
 assigns each timed job the mean scalar cost at its exact command count.
 380 Aquas jobs had matches, 5.167 → 4.170 ms (19.3%). 484 Bolse jobs
 had matches, 7.004 → 5.686 ms (18.8%). Equal count still permits
@@ -651,7 +650,7 @@ boot. Memory Stick launch and suspend/resume remain unverified.
 The previous quiet pair and the separate scalar reference still pass
 their original manifests. Raw capture archives, commands, disassembly
 and summaries are under build/experiments/vme-agu and the
-[reproduction guide](../experiments/vme-agu/README.md).
+[reproduction guide](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/README.md).
 
 ## Worker retirement and ownership
 
@@ -703,7 +702,7 @@ of ME state. No new reset or wake protocol is assumed.
 
 ## Final service and capacity
 
-[Reproduce](../experiments/vme-agu/README.md#corrected-fir-staged-wet-sums-and-residual-capture)
+[Reproduce](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/README.md#corrected-fir-staged-wet-sums-and-residual-capture)
 with residual PRX 31f3236ec845dd84. Same executable, corrected music,
 SFX and radio, GU Fast, Async T2 06060110, 333/166, one presentation
 VI, simulation every three/two VIs. Windows A 3740–3891, B 600–900.
@@ -845,7 +844,7 @@ margin was 10.177 ms. The raw control had more active effects, so use the
 [fixed results and population checks](audio-assets.md#fixed-mode-hardware)
 before attributing the difference. Saved worker time is an opportunity
 for future scheduling. It does not grant another owner access to a busy
-VME group. See the [reproduction guide](../experiments/audio-assets/README.md)
+VME group. See the [reproduction guide](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-assets/README.md)
 for the isolated builds and manual checks.
 
 The [hardened comparison](audio-assets.md#review-build-with-the-lookup-guard)
@@ -877,5 +876,5 @@ matched service fell from 2.887 to 2.744 ms in Aquas and 3.460 to
 Maximum clean envelope holds fell to 746 and 967 µs. The same worker
 still owns live envelope accumulators across intervening FIR calls.
 The 16.5 ms period minus mean service is not a reservation for other
-tasks. See the [experiment guide](../experiments/audio-resampling/README.md)
+tasks. See the [experiment guide](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-resampling/README.md)
 for the private ME and pre-boot Allegrex comparisons.

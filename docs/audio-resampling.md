@@ -2,7 +2,7 @@
 
 Keep the generic scheduled integer loop on Allegrex and ME. The two principal workloads gained about 5% in matched complete audio service. The filter, state format, PCM cache and two-pass VME envelope are unchanged. The portable scalar loop covers non-MIPS builds. There is no new runtime selector or VME owner.
 
-See the [experiment log and commands](../experiments/audio-resampling/README.md), [PCM producer](audio-assets.md) and [one-pass VME graph](VME.md#single-execution-fir-with-vme2). The PCM release below is the historical comparison point. Use same-binary controls for deltas.
+See the [experiment log and commands](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-resampling/README.md), [PCM producer](audio-assets.md) and [one-pass VME graph](VME.md#single-execution-fir-with-vme2). The PCM release below is the historical comparison point. Use same-binary controls for deltas.
 
 ## Starting evidence
 
@@ -27,7 +27,7 @@ The [initial schedule census](VME.md#deferred-fir-opportunities) used muted forc
 
 The [corrected trial](VME.md#corrected-fir-decision) counted zero-phase unit, half and 0x5800 rates at 6/0/165 of 1,472 Aquas calls and 401/164/0 of 2,293 Bolse calls. Specialised scalar dispatch moved clean means from 4,307 to 4,340 and 5,794 to 5,784 µs with worse p99. Its unit-rate VME shadow broadcast 179 input words, rounded four independent products, added pairs, then summed and clipped. It matched two Aquas and 37 Bolse real cases plus synthetic ties and clipping. Including staging, three programs and executions, extraction, neutral restoration and state cost 10,944 versus 8,517 and 10,753 versus 8,508 Count ticks, about 29% and 26% slower. Cold construction and test copies were already excluded. This rejects that schedule. The [new graph approach](VME.md#vme2-next-level-and-the-dependency-graph) changes which intermediates might stay resident.
 
-Use build/experiments/frame-pacing/captures/fir-stream/{A,B} events 46–49 and [the FIR fixtures](../experiments/vme-agu/README.md#corrected-fir-staged-wet-sums-and-residual-capture). Exclude fir-compact and the early overlap-skipping check. See [test_fir.py](../experiments/vme-agu/test_fir.py) for 65,536 differential calls. For identical input use assets-census/{A,B} and the nine pcm-* census directories under the same captures root. Their commands.bin and samples.bin feed [replay.py](../experiments/audio-assets/replay.py) with local all.pcm and offsets.txt. The 94 jobs include 4,701 resampler comparisons. [producer.py](../experiments/audio-assets/producer.py) exercises the actual note producer, state and final stereo. The review-* traces contain timing and population data, not full command inputs. Historical FIR results used a different command mix and envelope context. The following census measures the active PCM path.
+Use build/experiments/frame-pacing/captures/fir-stream/{A,B} events 46–49 and [the FIR fixtures](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/README.md#corrected-fir-staged-wet-sums-and-residual-capture). Exclude fir-compact and the early overlap-skipping check. See [test_fir.py](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/test_fir.py) for 65,536 differential calls. For identical input use assets-census/{A,B} and the nine pcm-* census directories under the same captures root. Their commands.bin and samples.bin feed [replay.py](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-assets/replay.py) with local all.pcm and offsets.txt. The 94 jobs include 4,701 resampler comparisons. [producer.py](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-assets/producer.py) exercises the actual note producer, state and final stereo. The review-* traces contain timing and population data, not full command inputs. Historical FIR results used a different command mix and envelope context. The following census measures the active PCM path.
 
 ## What the mixer receives
 
@@ -136,7 +136,7 @@ and guards and all 16 history words. On the **ME**, two 275-call private
 runs and an expanded 802-call run matched, including 170 overlapping
 spans, 66 initialisations and four cases following ADPCM. These are sampled
 real commands. The exhaustive pitch sweep ran on Allegrex only.
-The [binary audit](../experiments/audio-resampling/audit.py) verified
+The [binary audit](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-resampling/audit.py) verified
 all 185 instructions of the quiet function against the hardware stress
 binary after resolving the three symbol addresses. The quiet ELF has
 160 fewer text bytes with identical data and BSS sizes. Stack use in the

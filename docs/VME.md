@@ -199,7 +199,7 @@ firmware, model, clock and observed vectors with each future result.
 ## Address generator checkpoint on audio-optimisation
 
 Base `37c1db04`. Keep the [quiet pair](ME.md#combined-campaign-checkpoint)
-unchanged. The standalone [probe](../experiments/vme-agu/) uses the installed
+unchanged. The standalone [probe](https://github.com/TheMrIron2/sf64-psp/tree/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu) uses the installed
 PSPDEV core. Its vme-lib.h advertises 0xBe7a0005 like the pinned custom
 core above but lacks agu_mode. Record hashes with the PRX. The pinned
 extension's FFT lowerLegGenerator uses mode 2, step one, inner step one,
@@ -390,9 +390,9 @@ the initial ABI census admits 1368/1383 Aquas and 2200/2200 Bolse
 envelopes. 53 Aquas groups had just two voices. No sampled flags outside
 the tested set. The largest observed runs are samples, not engine limits.
 
-Raw [measurement rows](../experiments/vme-agu/measurements.txt) include
+Raw [measurement rows](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/measurements.txt) include
 each distinct context and timing components. Word indices are decimal,
-values hexadecimal, omitted words zero. See the [reproduction guide](../experiments/vme-agu/README.md)
+values hexadecimal, omitted words zero. See the [reproduction guide](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/README.md)
 for the ABI. Program durations include 106 writes. A zero register image
 does not restore arbitrary live VME state.
 
@@ -432,7 +432,7 @@ at 579784015203a16e72c3acc80192b1054e71ec67 with mcidclan's
 as the installed core, different headers. The installed SDK lacks
 vme-fu-opcodes.h. No installation or library swap.
 
-[Direct three-pass sketch](../experiments/vme-agu/compare.vmeg.c) for
+[Direct three-pass sketch](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/compare.vmeg.c) for
 flag zero, with independent volatile increments to locate the three
 [async slots](https://github.com/Th6uD1nk/vme2-next-level/blob/579784015203a16e72c3acc80192b1054e71ec67/doc/vmeg/blocks.md#1133-the-async-blocks-of-a-call).
 Agu(2) count 175 inner0 count 21 step 1 repeat true emits the ring token.
@@ -618,7 +618,7 @@ c527c2429d15c7b9cfd8672f676cccb0682685802fdb7ffc3f20b6a3011518d2
 afa089ad5ff10c884c31d9356f9686a843c0b9d75ed0efdc7a28b37192c7c636
 ```
 
-[check_split.py](../experiments/vme-agu/check_split.py) models the
+[check_split.py](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/vme-agu/check_split.py) models the
 upstream high lane with an ideal wide MAC on the original 16 vectors.
 Cases 1–4, 12, 13 and 15 lose word accuracy. Case 1 gives 2147479554
 instead of 192606210 but still clips positive. Cases 12, 13 and 15
@@ -762,7 +762,7 @@ or new kernel is part of this branch.
 
 ## Single execution FIR with VME2
 
-The [reproducible graph experiment](../experiments/audio-resampling/README.md#graph-and-transport)
+The [reproducible graph experiment](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-resampling/README.md#graph-and-transport)
 used the pinned VME2 compiler on a different dependency graph. Each output
 depends on four input samples and a predetermined phase. Four primary
 units independently round signed products shifted by 15. PE0 and PE2

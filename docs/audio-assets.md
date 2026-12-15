@@ -2,7 +2,7 @@
 
 The PSP build prepares a single immutable PCM16 pool at startup. The sequencer still uses the original soundfonts, tuning, positions, loops, effects and voice allocation. Unselected samples continue through the Nintendo decoder. Graphics quality and backend have no role in the decision. There is no setting, external PCM file, gameplay allocation, eviction or added streaming thread.
 
-See the [experiment guide](../experiments/audio-assets/README.md) for reproduction. [ME ownership](ME.md#worker-retirement-and-ownership) and the [two-pass envelope](VME.md#production-implementation-and-limits) apply to both representations.
+See the [experiment guide](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-assets/README.md) for reproduction. [ME ownership](ME.md#worker-retirement-and-ownership) and the [two-pass envelope](VME.md#production-implementation-and-limits) apply to both representations.
 
 ## What is in the US revision 1 banks
 
