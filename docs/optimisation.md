@@ -3562,7 +3562,8 @@ change to GU Fast.
 
 ## Dynamic surface preparation
 
-The [Titania dynamic surface experiment](native-world-dynamic-surfaces.md)
+The Titania dynamic surface experiment recovered in the
+[GE research log](../experiments/ge-optimisation/README.md)
 pairs immutable indexed topology with the live row geometry. Resolve each
 row's tagged matrix at presentation time, then classify bounds before
 preparing its vertices. Stage admitted vertices in GU-list storage so the
@@ -3575,7 +3576,7 @@ by 0.379 ms in the paired run. Admission alone gives little information
 about packing and submission costs. Measure fresh and replay frontend
 time before promoting a new path.
 
-In the [Zoness follow-up](native-world-dynamic-surfaces.md#phase-2--zoness-geometry-reuse),
+In the Zoness follow-up,
 GE projection bypassed compatibility vertex transforms for admitted
 groups. GE lighting removed the camera-dependent colour key and enabled
 46.9% reuse from earlier presentations. The remaining compatibility work
@@ -3742,6 +3743,77 @@ depth, fog, light direction and motion. Check fresh/replay frontend,
 GE wait, frame tails, audio margin and traffic. Promote visually sound
 wins to Accurate and Fast. Reduce clocks only after the 333/166 control
 and a separate audio qualification at each clock. No live clock switch.
+
+### Producer-owned Titania terrain trial
+
+The [GE research log](../experiments/ge-optimisation/README.md) records
+the current PSP Go controls and same-binary terrain runs. The 4:3
+control spent 6.249 ms in the terrain frontend on fresh presentations
+and 6.126 ms on replays at ticks 800–1079. The producer took 0.132 ms
+per simulation across the same window. Terrain was the best measured
+target for eliminating compatibility work. Zoness had about 5.2 ms
+of historical water frontend time, while current neutral Corneria
+and Bolse references had 4.1 and 5.8 ms in their full frontends.
+
+Publishing only dirty terrain rows into the scheduler's task pools
+cost 16–19 µs per simulation in the first two arms. Replays reused the
+published vertices, and task acknowledgement fenced their storage.
+Each draw kept the existing interpolated matrix, current GU fog and
+material. The last row restored the outgoing Fast3D slots. Indexed
+triangles and contiguous strips skipped about 248 of 832 compatibility
+vertex loads. Strips sent 222 GE primitive inputs per presentation
+against 555 for indices at the same admission. Both increased total
+renderer time under that admission rule. The savings from fewer
+vertex loads did not cover bounds checks, mixed submission and the
+software geometry that survived around the boundaries.
+
+Widening the side admission to four times the viewport with a GE
+scissor made the strip path useful. Splitting the two very wide outer
+cells from the 13-cell body removed more compatibility work without
+classifying individual triangles. In the matched neutral run, the
+terrain scope fell from 6.226 to 1.490 ms fresh and from 6.113 to
+1.389 ms on replays. The candidate loaded 53 of the previous 832
+compatibility vertices and drew 308 of 390 cells on the GE. Paired
+renderer wall time fell by 4.84 ms fresh and 4.81 ms on replays.
+Software swaps increased from 55.19 to 59.76 per second. Apply side
+guard bands only where the viewport and scissor contain the resulting
+primitives. Keep a compatibility path for near and far intersections,
+unsupported materials, and the final row's outgoing vertex slots.
+
+The steered same-binary unified run reproduced the result at
+333/166 with Async ME audio. Paired renderer time fell by 4.78 ms
+fresh and 4.54 ms replayed, and p99 swap interval decreased from
+24.57 to 21.56 ms. The quiet native campaign preview exposes the
+qualified GU Fast 4:3 path for manual acceptance. Complete mission
+progression and Accurate qualification remain open.
+
+### Titania in 16:9
+
+Use 480 × 272 as the primary performance configuration. The accepted
+4:3 preview withheld its native geometry in widescreen. The
+[16:9 qualification](../experiments/ge-optimisation/widescreen.md)
+uses the original widescreen core and both outer cells. It publishes
+dirty strips to task-owned storage and uses the original interpolated
+matrices. Each guard limit comes from the actual GU viewport center
+and half extent, with a margin inside the GE's 0–4096 screen range.
+The original pipeline handles near and far crossings, out-of-range
+groups, and the final row's outgoing vertex slots.
+
+On the PSP Go at 333/166 with Async audio, the neutral GU Fast
+control reached a worst 30-swap window of 40.03 swaps/s. The native
+path improved that to 56.39 and cut the selected window's missed
+presentation deadlines from 101 to 5. Paired renderer time fell by
+6.70 ms fresh and 6.55 ms on replay. The remaining tail is mostly
+scenery and actors, averaging 7.83 ms of frontend time in the
+slowest native window. Measure that workload before changing terrain
+submission again.
+
+A read-only snapshot of the silent preview found a retired ME worker
+with a timed-out pending job. Old PCM contained nonzero samples and
+the queue had drained. In the neutral comparison both arms played
+1,133 blocks with no output errors or queue starvation. An Async
+mode label alone cannot establish that the worker is still making
+progress.
 
 ### Eventual concurrent renderer proposal
 

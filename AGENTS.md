@@ -54,6 +54,7 @@ Physical PSP hardware is the primary optimisation target. Preserve a functional 
 
 ## Validation
 
+- Use 16:9 at 480 × 272 as the primary PSP performance qualification configuration. Use 4:3 for basic regression checks.
 - Build the PSP target after changes. (You may use -j$(nproc) to compile faster)
 - Report exact commands run.
 - Provide a short PSP hardware test checklist where relevant.
