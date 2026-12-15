@@ -1,0 +1,47 @@
+#ifndef PSP_GFX_TITANIA_H
+#define PSP_GFX_TITANIA_H
+
+#include "PR/ultratypes.h"
+#include "sf64thread.h"
+
+enum {
+    PSP_TITANIA_BEGIN = 0x00544901,
+    PSP_TITANIA_END = 0x00544902,
+    PSP_TITANIA_ROWS = 27,
+    PSP_TITANIA_DRAW_ROWS = 26,
+    PSP_TITANIA_COLUMNS = 16,
+    PSP_TITANIA_CELLS = 15,
+    PSP_TITANIA_GROUPS = 5,
+    PSP_TITANIA_CORE_VERTICES = 32,
+    PSP_TITANIA_VERTICES = 36,
+};
+
+static const u8 sTitaniaCellEdges[] = {0, 1, 5, 10, 14, 15};
+
+typedef struct {
+    float center[3], extent[3];
+    unsigned zeroNormal;
+} PspTitaniaBounds;
+
+typedef struct {
+    float u, v;
+    u32 color;
+    s8 nx, ny, nz, pad;
+    float x, y, z;
+} PspTitaniaVertex;
+
+typedef struct {
+    PspTitaniaVertex vertices[PSP_TITANIA_VERTICES];
+    PspTitaniaBounds body, groups[PSP_TITANIA_GROUPS], wings[2];
+    unsigned version;
+} PspTitaniaRow;
+
+typedef struct {
+    PspTitaniaRow rows[PSP_TITANIA_ROWS];
+    unsigned first, wide;
+} PspTitaniaPool;
+
+extern PspTitaniaPool gPspTitaniaPools[GFX_TASK_POOL_COUNT];
+int PspTitaniaTerrain_Enabled(void);
+
+#endif

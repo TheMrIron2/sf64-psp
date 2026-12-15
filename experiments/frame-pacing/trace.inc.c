@@ -16,7 +16,13 @@ typedef struct {
     u32 at, event, a, b, c, d, e;
 } PaceEvent;
 
+#ifdef WORLD_GE_WIDE
+#define PACE_CAPACITY 49152
+#elif defined(WORLD_GE_TRIAL)
+#define PACE_CAPACITY 32768
+#else
 #define PACE_CAPACITY 24576
+#endif
 
 static PaceEvent sPaceEvents[PACE_CAPACITY];
 static unsigned sPaceCount;
@@ -26,6 +32,15 @@ static int sPaceLevel = -1;
 static int sPaceMode;
 static int sPaceAudioAtStart, sPaceMeAtStart;
 static int sPaceSaved;
+#ifdef WORLD_GE_WIDE
+static unsigned sPaceOptions;
+static unsigned sPaceAudioInitial[6];
+void Pace_GeOutputStats(unsigned* out);
+volatile unsigned gPaceTitaniaRuns;
+#endif
+#ifdef WORLD_GE_TRIAL
+#include "experiments/ge-optimisation/capture.inc.c"
+#endif
 volatile int gPaceActive;
 volatile int gPaceVsync;
 
@@ -75,6 +90,9 @@ int Pace_BootLevel(void) {
         return -1;
     }
     sPaceMode = mode;
+#ifdef WORLD_GE_WIDE
+    sPaceOptions = options;
+#endif
     fclose(file);
 
     switch (sPaceMode) {
@@ -95,18 +113,66 @@ int Pace_BootLevel(void) {
             sPaceFirst = 600;
             sPaceLast = 900;
             break;
+#ifdef WORLD_GE_TRIAL
+        case 'T':
+        case 'I':
+        case 'S':
+        case 'G':
+        case 'R':
+        case 'X':
+        case 'W':
+        case 'Y':
+            sPaceLevel = LEVEL_TITANIA;
+            sPaceFirst = 520;
+            sPaceLast = 1080;
+            gGeTerrainCapture = 1;
+            gGeTerrainMode = sPaceMode == 'I' ? 1 : sPaceMode == 'S' ? 2 :
+                             (sPaceMode == 'G' || sPaceMode == 'Y') ? 3 :
+                             (sPaceMode == 'R' || sPaceMode == 'W') ? 4 : 0;
+            sGeSteer = sPaceMode == 'X' || sPaceMode == 'W' || sPaceMode == 'Y';
+#ifdef WORLD_GE_WIDE
+            if (options & 256) {
+                sPaceFirst = 1080;
+                sPaceLast = 1640;
+                sGeImageTicks[0] = 1080;
+                sGeImageTicks[1] = 1450;
+                sGeImageTicks[2] = 1580;
+            }
+#endif
+            break;
+        case 'Z':
+        case 'C':
+            sPaceLevel = sPaceMode == 'Z' ? LEVEL_ZONESS : LEVEL_CORNERIA;
+            sPaceFirst = 520;
+            sPaceLast = 1080;
+            break;
+#endif
         default:
             return -1;
     }
     scePowerSetClockFrequency(333, 333, 166);
+#ifdef WORLD_GE_WIDE
+    PspSettings_SetDisplayMode(options & 8 ? N64PSP_DISPLAY_PSP_320X240 :
+                               options & 4 ? N64PSP_DISPLAY_PSP_362X272 : N64PSP_DISPLAY_PSP_480X272);
+#elif defined(WORLD_GE_TRIAL)
     PspSettings_SetDisplayMode(N64PSP_DISPLAY_PSP_362X272);
+#else
+    PspSettings_SetDisplayMode(N64PSP_DISPLAY_PSP_480X272);
+#endif
     PspFrameScheduler_SetPresentationHz((options & 2) || sPaceMode == 'H' ? 30 : 60);
     gPaceVsync = options & 1;
-    PspAudioMode_Request(sPaceMode == 'O' ? PSP_AUDIO_OFF : PSP_AUDIO_ASYNC);
+    PspAudioMode_Request(sPaceMode == 'O'
+#ifdef WORLD_GE_WIDE
+                         || (options & 64)
+#endif
+                         ? PSP_AUDIO_OFF : PSP_AUDIO_ASYNC);
     return sPaceLevel;
 }
 
 int Pace_RefillShields(void) {
+#ifdef WORLD_GE_TRIAL
+    if (sPaceLevel == LEVEL_TITANIA || sPaceLevel == LEVEL_ZONESS || sPaceLevel == LEVEL_CORNERIA) return 0;
+#endif
     return sPaceLevel >= 0 && gCurrentLevel == sPaceLevel;
 }
 
@@ -120,6 +186,9 @@ static void Pace_Save(void) {
     closed = fclose(file);
     if (written != sPaceCount || closed != 0) return;
 
+#ifdef WORLD_GE_TRIAL
+    Pace_GeSaveImages();
+#endif
     file = fopen("host0:/frame-pacing.done", "w");
     if (file == NULL) return;
     fprintf(file, "version=1\nmode=%c\nlevel=%d\nfirst_tick=%u\nend_tick=%u\nrows=%u\ndropped=%u\n"
@@ -128,10 +197,60 @@ static void Pace_Save(void) {
             sPaceMode, sPaceLevel, (unsigned) sPaceFirst, (unsigned) gGameFrameCount, sPaceCount, sPaceDropped,
             sPaceAudioAtStart, PspAudioMode_GetActive(), sPaceMeAtStart, PspAudioMe_IsActive(),
             scePowerGetCpuClockFrequencyInt(), PspFrameScheduler_GetPresentationVIs(), gVIsPerFrame, gPaceVsync);
+#ifdef WORLD_GE_TRIAL
+    fprintf(file, "bus_mhz=%d\ndevkit=%08x\n", scePowerGetBusClockFrequencyInt(), sceKernelDevkitVersion());
+#endif
+#ifdef WORLD_GE_WIDE
+    {
+        unsigned audio[6];
+
+        Pace_GeOutputStats(audio);
+        fprintf(file, "display=%d\nquality=%d\nbackend=%s\noptions=%u\naudio_requested=%d\nme_error=%d\n"
+                      "submitted=%u\nplayed=%u\npcm_sampled=%u\npcm_nonsilent=%u\nstarvations=%u\naudio_errors=%u\n",
+                PspDisplay_GetConfig()->mode, PspSettings_GetActiveGraphicsQuality(), PspGfxBackend_GetName(),
+                sPaceOptions, PspAudioMode_GetRequested(), PspAudioMe_GetLastError(),
+                audio[0] - sPaceAudioInitial[0], audio[1] - sPaceAudioInitial[1],
+                audio[2] - sPaceAudioInitial[2], audio[3] - sPaceAudioInitial[3],
+                audio[4] - sPaceAudioInitial[4], audio[5] - sPaceAudioInitial[5]);
+    }
+#endif
     fclose(file);
 }
 
+#ifdef WORLD_GE_WIDE
+static void Pace_TitaniaReentry(void) {
+    extern u16 gNextGameState, gNextLevel;
+    extern u32 gSysFrameCount;
+    static unsigned phase, exitFrame, nativeBefore;
+
+    if (!(sPaceOptions & 128) || sPaceLevel != LEVEL_TITANIA || !sPaceSaved) return;
+    if (phase == 0 && gGameState == GSTATE_PLAY && gGameFrameCount >= sPaceLast + 20) {
+        gNextGameState = GSTATE_MAP;
+        exitFrame = gSysFrameCount;
+        phase = 1;
+    } else if (phase == 1 && gGameState == GSTATE_MAP && gSysFrameCount - exitFrame >= 60) {
+        nativeBefore = gPaceTitaniaRuns;
+        gNextLevel = LEVEL_TITANIA;
+        gNextGameState = GSTATE_PLAY;
+        phase = 2;
+    } else if (phase == 2 && gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_TITANIA && gGameFrameCount >= 600) {
+        FILE* file = fopen("host0:/ge-reentry.done", "w");
+
+        if (file != NULL) {
+            fprintf(file, "exit_frame=%u\nreentry_tick=%d\nnative_runs=%u\naudio_active=%d\nme_active=%d\n",
+                    exitFrame, (int)gGameFrameCount, gPaceTitaniaRuns - nativeBefore,
+                    PspAudioMode_GetActive(), PspAudioMe_IsActive());
+            fclose(file);
+        }
+        phase = 3;
+    }
+}
+#endif
+
 void Pace_Boundary(void) {
+#ifdef WORLD_GE_WIDE
+    Pace_TitaniaReentry();
+#endif
     if (sPaceSaved || sPaceLevel < 0) return;
     if (gPaceActive) {
         if (gGameState == GSTATE_PLAY && gCurrentLevel == sPaceLevel && gGameFrameCount < sPaceLast) return;
@@ -140,10 +259,16 @@ void Pace_Boundary(void) {
         Pace_Save();
         return;
     }
-    if (gGameState == GSTATE_PLAY && gCurrentLevel == sPaceLevel && gGameFrameCount >= sPaceFirst &&
-        PspGfxBackend_IsGu() && PspSettings_GetActiveGraphicsQuality() == PSP_GRAPHICS_FAST) {
+    if (gGameState == GSTATE_PLAY && gCurrentLevel == sPaceLevel && gGameFrameCount >= sPaceFirst
+#ifndef WORLD_GE_WIDE
+        && PspGfxBackend_IsGu() && PspSettings_GetActiveGraphicsQuality() == PSP_GRAPHICS_FAST
+#endif
+    ) {
         sPaceAudioAtStart = PspAudioMode_GetActive();
         sPaceMeAtStart = PspAudioMe_IsActive();
+#ifdef WORLD_GE_WIDE
+        Pace_GeOutputStats(sPaceAudioInitial);
+#endif
         gPaceActive = 1;
     }
 }

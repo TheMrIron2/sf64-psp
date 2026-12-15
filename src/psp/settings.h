@@ -20,6 +20,7 @@ int PspSettings_UseFastGraphics(void);
 int PspSettings_UseVisualSine(void);
 int PspSettings_ReuseTextureBlock(void);
 PspGeLightingMode PspSettings_GetGeLighting(void);
+PspGeLightingMode PspSettings_GetConfiguredGeLighting(void);
 int PspSettings_UseGeSideClip(void);
 int PspSettings_PrepareGePersistentVertices(void);
 PspGraphicsQuality PspSettings_GetGraphicsQuality(void);

@@ -32,6 +32,13 @@ enum {
     PACE_AUDIO_SPACE_END,
     PACE_ACQUIRE_BEGIN,
     PACE_ACQUIRE_END,
+    PACE_GE_PUBLISH = 39,
+    PACE_GE_PRODUCER,
+    PACE_GE_TERRAIN,
+    PACE_GE_ADMIT,
+    PACE_GE_INPUTS,
+    PACE_GE_SIGNATURE,
+    PACE_GE_SCENE,
 };
 
 extern volatile int gPaceActive;
@@ -49,5 +56,8 @@ void Pace_Swap(unsigned event, unsigned drawOffset);
 int Pace_BootLevel(void);
 void Pace_Boundary(void);
 int Pace_RefillShields(void);
+void Pace_GeDispatch(unsigned tick, unsigned replay, unsigned signature);
+int Pace_GeSteering(void);
+extern volatile unsigned gPaceTitaniaRuns;
 
 #endif

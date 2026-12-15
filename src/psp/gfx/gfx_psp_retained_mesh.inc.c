@@ -127,9 +127,8 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_vertices(PspGfxDlConte
     }
 }
 
-static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting(const PspGfxDlContext* ctx,
-                                                              int hasZeroNormal) {
-    PspGeLightingMode mode = PspSettings_GetGeLighting();
+static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting_mode(const PspGfxDlContext* ctx,
+                                                                   int hasZeroNormal, PspGeLightingMode mode) {
     u32 count = ctx->groupedLightCount ? ctx->groupedLightCount : ctx->lightCount;
     const n64psp_directional_lightf* lights = ctx->groupedLightCount ? sPspGfxDlGroupedLightingLights :
                                                                      sPspGfxDlLightingLights;
@@ -141,7 +140,7 @@ static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting(const PspGfxDlCo
     if (mode == PSP_GE_LIGHTING_OFF || !(ctx->geometryMode & G_LIGHTING) || count > 2 || hasZeroNormal) {
         return NULL;
     }
-    if (sPspGfxDlRetainedLightingValid) return lighting;
+    if (sPspGfxDlRetainedLightingValid && lighting->powered == (mode == PSP_GE_LIGHTING_POWERED)) return lighting;
 
     *lighting = (PspGfxGuMeshLighting) { 0 };
     r = psp_gfx_dl_remap_lighting(ctx->ambientR);
@@ -173,6 +172,11 @@ static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting(const PspGfxDlCo
     }
     sPspGfxDlRetainedLightingValid = 1;
     return lighting;
+}
+
+static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting(const PspGfxDlContext* ctx,
+                                                              int hasZeroNormal) {
+    return psp_gfx_dl_retained_lighting_mode(ctx, hasZeroNormal, PspSettings_GetGeLighting());
 }
 
 static void psp_gfx_dl_retained_lit_vertices(const PspGfxDlContext* ctx, PspGfxGuLitVertex* vertices,

@@ -66,6 +66,9 @@ f32 D_i5_801C24B8[28];
 Gfx D_i5_801C2528[27][35];
 static Vtx sGroundSideEdges[27][4];
 static bool sGroundWidescreen;
+#if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+#include "src/psp/gfx/gfx_psp_titania_producer.inc.c"
+#endif
 #else
 Gfx D_i5_801C2528[27][65];
 #endif
@@ -647,6 +650,9 @@ void Ground_801B5FE0(s32 arg0, s32 arg1, s32 arg2) {
                 Ground_UpdateSideEdges(sp90);
             }
 #endif
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+            sTitaniaVersions[sp90] = ++sTitaniaSerial;
+#endif
             sp90 = (sp90 + 1) % 27;
 
             for (i1 = 0; i1 < 15; i1++) {
@@ -665,6 +671,19 @@ static void Ground_DrawTerrainRows(Gfx** dlist, s32 firstRow) {
     s32 row = (firstRow + 25) % 27;
     f32 z = D_i5_801C62D8.z + D_i5_801C5C10;
 
+#if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+    PspTitaniaPool* native = PspTitaniaTerrain_Enabled() ? Ground_PublishNativeTerrain(row) : NULL;
+
+    if (native
+#ifdef WORLD_GE_WIDE
+        || gPaceActive
+#endif
+    ) {
+        (*dlist)->words.w0 = PSP_TITANIA_BEGIN;
+        (*dlist)++->words.w1 = (u32)native;
+    }
+#endif
+
     for (i = 0; i < 26; i++) {
         Matrix_Translate(gGfxMatrix, D_i5_801C62D8.x, D_i5_801C62D8.y, z, MTXF_NEW);
         PspFrameInterpolation_SetMatrixIdentity(D_i5_801BE748[row]);
@@ -674,6 +693,12 @@ static void Ground_DrawTerrainRows(Gfx** dlist, s32 firstRow) {
         z += D_i5_801BE748[row][0][0].v.ob[2];
         row = (row + 26) % 27;
     }
+#ifdef WORLD_GE_WIDE
+    if (gPaceActive) {
+        (*dlist)->words.w0 = PSP_TITANIA_END;
+        (*dlist)++->words.w1 = 0;
+    }
+#endif
     PspFrameInterpolation_SetMatrixIdentity(NULL);
 }
 #endif

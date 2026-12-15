@@ -5777,7 +5777,14 @@ static void psp_gfx_dl_note_fog_transform_sample(PspGfxDlContext* ctx, const Vtx
 }
 #endif
 
+#ifdef WORLD_GE_WIDE
+static unsigned sPspTitaniaLoads;
+static int sPspTitaniaCounting;
+#endif
 static void psp_gfx_dl_load_vertices(PspGfxDlContext* ctx, const Vtx* src, u32 count, s32 v0) {
+#ifdef WORLD_GE_WIDE
+    if (sPspTitaniaCounting) sPspTitaniaLoads += count;
+#endif
     u32 projectionSnapshot;
     u32 i;
     u64 phaseStartUs;
@@ -6429,6 +6436,10 @@ static void psp_gfx_dl_set_hud_anchor(const Gfx* param) {
 
 static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth);
 
+#if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+#include "src/psp/gfx/gfx_psp_titania.inc.c"
+#endif
+
 #if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
 #include "gfx_psp_radar.inc.c"
 #endif
@@ -6685,6 +6696,26 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
             }
         }
 #endif
+#if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+        if (cmd->words.w0 == PSP_TITANIA_BEGIN) {
+#ifdef WORLD_GE_WIDE
+            Pace_TitaniaBegin(ctx);
+#endif
+            if (cmd->words.w1 && psp_titania_render(ctx, pc, (const PspTitaniaPool*)cmd->words.w1, depth)) {
+                pc += PSP_TITANIA_DRAW_ROWS * 3;
+#ifdef WORLD_GE_WIDE
+                gPaceTitaniaRuns++;
+#endif
+            }
+            continue;
+        }
+#ifdef WORLD_GE_WIDE
+        if (cmd->words.w0 == PSP_TITANIA_END) {
+            Pace_TitaniaEnd(ctx);
+            continue;
+        }
+#endif
+#endif
         if ((opcode == G_NOOP) && PSP_RENDERER_DL_MARKER_MATCH(cmd->words.w1)) {
 #if PSP_GFX_BACKEND_GU
             if (cmd->words.w1 == PSP_AQUAS_PARTICLE_MARKER) {
@@ -6881,6 +6912,12 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
             }
             continue;
         }
+#ifdef WORLD_GE_WIDE
+        if ((opcode == G_NOOP) && PSP_COMMAND_SOURCE_TAG_MATCH(cmd->words.w1)) {
+            if (gPaceActive) Pace_TitaniaSource(PSP_COMMAND_SOURCE_TAG_ID(cmd->words.w1));
+            continue;
+        }
+#endif
 #if PROFILE_HW_COUNTERS
         if ((opcode == G_NOOP) && PSP_COMMAND_SOURCE_TAG_MATCH(cmd->words.w1)) {
             u32 source = PSP_COMMAND_SOURCE_TAG_ID(cmd->words.w1);
@@ -7593,6 +7630,13 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
         ctx->commandSourceStartUs = sceKernelGetSystemTimeLow();
     }
 #endif
+#ifdef WORLD_GE_WIDE
+    if (gPaceActive) {
+        __builtin_memset(sTitaniaSourceUs, 0, sizeof(sTitaniaSourceUs));
+        sTitaniaSource = PSP_COMMAND_SOURCE_UNATTRIBUTED;
+        sTitaniaSourceStart = sceKernelGetSystemTimeLow();
+    }
+#endif
     psp_gfx_dl_run_internal(ctx, dl, 0);
 #if PROFILE_HW_COUNTERS
     if (ctx->commandSourceTimingActive) {
@@ -7605,6 +7649,9 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
     psp_gfx_dl_trivial_reject_scope_clear_for_task(ctx);
 #endif
     psp_gfx_dl_flush_all(ctx, PSP_PROFILE_FLUSH_END_OF_TASK);
+#ifdef WORLD_GE_WIDE
+    if (gPaceActive) Pace_TitaniaSourcesEnd();
+#endif
     PspGfxBackend_ClearScissor();
     PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_DL_TRAVERSAL);
 

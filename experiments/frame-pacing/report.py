@@ -52,6 +52,13 @@ class Event(IntEnum):
     AUDIO_CHECK = 36
     SYNTH_PHASES = 37
     RANGE_ARM = 38
+    GE_PUBLISH = 39
+    GE_PRODUCER = 40
+    GE_TERRAIN = 41
+    GE_ADMIT = 42
+    GE_INPUTS = 43
+    GE_SIGNATURE = 44
+    GE_SCENE = 45
 
 
 ROW = struct.Struct("<7I")

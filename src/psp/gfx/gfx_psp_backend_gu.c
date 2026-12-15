@@ -856,6 +856,21 @@ int PspGfxBackendGu_MeshSideClipSupported(PspGfxViewportPolicy viewport) {
             display->viewport_height == display->framebuffer_height);
 }
 
+int PspGfxBackendGu_TerrainGuardLimits(PspGfxViewportPolicy policy, float side[2]) {
+    const n64psp_display_config* display = PspDisplay_GetConfig();
+    int centerX, centerY;
+
+    if (psp_gfx_gu_effective_viewport(policy, display->mode) != PSP_GFX_VIEWPORT_FULL ||
+        display->viewport_width <= 0 || display->viewport_height <= 0) return 0;
+    centerX = 2048 - display->framebuffer_width / 2 + display->viewport_x + display->viewport_width / 2;
+    centerY = 2048 - display->framebuffer_height / 2 + display->viewport_y + display->viewport_height / 2;
+
+    // Leave room inside the GE screen range for projection rounding
+    side[0] = (2016.0f - __builtin_fabsf((float)(centerX - 2048))) * 2.0f / display->viewport_width;
+    side[1] = (2016.0f - __builtin_fabsf((float)(centerY - 2048))) * 2.0f / display->viewport_height;
+    return side[0] > 1.0f && side[1] > 1.0f;
+}
+
 static int psp_gfx_gu_begin_mesh(u32 count, u32 draws, u32 vertexSize) {
     int used = sceGuCheckList();
     u32 available;
@@ -931,6 +946,40 @@ void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 coun
         sceGuTexScale(1.0f, 1.0f);
         sceGuTexOffset(0.0f, 0.0f);
     }
+    PspProfiler_CountDrawCall(count);
+    psp_gfx_gu_count_reserved_vertex_draw(count);
+}
+
+void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, u32 count, const PspGfxDrawState* state,
+                                       const float* modelview, const PspGfxGuMeshLighting* lighting,
+                                       const PspGfxGuMeshUv* uv) {
+    const n64psp_display_config* display = PspDisplay_GetConfig();
+    int needsScissor = !sPspGfxGuScissorEnabled &&
+        (display->viewport_width != display->framebuffer_width ||
+         display->viewport_height != display->framebuffer_height);
+    int savedScissor = 0;
+
+    if (sPspGfxGuReplayCapturing) psp_gfx_gu_replay_capture_failed();
+    sPspGfxGuState.viewModelIdentity = -1;
+    if (!psp_gfx_gu_prepare_colored_draw_with_model(state, modelview, 1)) return;
+    psp_gfx_gu_set_mesh_lighting(lighting);
+    psp_gfx_gu_set_capability(GU_CULL_FACE, 1, &sPspGfxGuState.cullEnabled);
+    sceGuFrontFace(GU_CW);
+    sceGuTexScale(uv->scaleS, uv->scaleT);
+    sceGuTexOffset(uv->offsetS, uv->offsetT);
+    if (needsScissor) {
+        savedScissor = sceGuGetStatus(GU_SCISSOR_TEST);
+        sceGuScissor(display->viewport_x, display->viewport_y, display->viewport_width, display->viewport_height);
+        if (!savedScissor) sceGuEnable(GU_SCISSOR_TEST);
+    }
+    sceGuDrawArray(GU_TRIANGLE_STRIP, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_NORMAL_8BIT |
+                   GU_VERTEX_32BITF | GU_TRANSFORM_3D, count, NULL, vertices);
+    if (needsScissor) {
+        sceGuScissor(0, 0, display->framebuffer_width, display->framebuffer_height);
+        if (!savedScissor) sceGuDisable(GU_SCISSOR_TEST);
+    }
+    sceGuTexScale(1.0f, 1.0f);
+    sceGuTexOffset(0.0f, 0.0f);
     PspProfiler_CountDrawCall(count);
     psp_gfx_gu_count_reserved_vertex_draw(count);
 }

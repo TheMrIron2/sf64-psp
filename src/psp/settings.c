@@ -236,7 +236,7 @@ void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault
         if (psp_settings_read(backup)) sRecoveredBackup = 1;
         else psp_settings_read(temporary);
     }
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
+#if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(WORLD_GE_WIDE)
     sGraphicsQuality = PSP_GRAPHICS_FAST;
 #endif
     sActiveGraphicsQuality = sGraphicsQuality;
@@ -259,6 +259,10 @@ int PspSettings_ReuseTextureBlock(void) {
 
 PspGeLightingMode PspSettings_GetGeLighting(void) {
     return PspSettings_UseFastGraphics() ? sGeLighting : PSP_GE_LIGHTING_OFF;
+}
+
+PspGeLightingMode PspSettings_GetConfiguredGeLighting(void) {
+    return sGeLighting;
 }
 
 int PspSettings_UseGeSideClip(void) {

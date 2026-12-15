@@ -736,6 +736,8 @@ $(BUILD_DIR)/src/psp/hw_counter_profile.o: src/psp/hw_counter_profile.h src/psp/
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_gu_texture.o: src/psp/texture_attribution.h
 $(BUILD_DIR)/src/engine/fox_bg.o: src/psp/command_source.h src/psp/zoness_water_rebatch.h src/psp/zoness_water_cull.h
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: src/psp/hw_counter_profile.h src/psp/zoness_water_cull.h
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: src/psp/gfx/gfx_psp_titania.h src/psp/gfx/gfx_psp_titania.inc.c
+$(BUILD_DIR)/src/overlays/ovl_i5/fox_ground.o: src/psp/gfx/gfx_psp_titania.h src/psp/gfx/gfx_psp_titania_producer.inc.c
 CFLAGS += -I$(BUILD_DIR)
 NATIVE_ASSET_MANIFEST := src/psp/gfx/native_assets.json
 NATIVE_SELECTION_STAMP := $(BUILD_DIR)/native-selection.stamp

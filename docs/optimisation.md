@@ -3808,6 +3808,14 @@ scenery and actors, averaging 7.83 ms of frontend time in the
 slowest native window. Measure that workload before changing terrain
 submission again.
 
+The steering run reproduced the Fast improvement. Its worst 30-swap
+window went from 40.25 to 56.03 swaps/s. The qualified Accurate
+terrain path uses the GE lighting approximation only for this surface.
+It saved 5.51 ms fresh and 5.65 ms on paired replays in the steered
+run. Accurate p99 swap interval fell from 32.24 to 25.35 ms. The
+standard unified build includes both paths, with the original
+compatibility renderer for PSPGL and unsupported terrain draws.
+
 A read-only snapshot of the silent preview found a retired ME worker
 with a timed-out pending job. Old PCM contained nonzero samples and
 the queue had drained. In the neutral comparison both arms played

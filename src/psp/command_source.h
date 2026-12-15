@@ -53,15 +53,19 @@ typedef struct {
 #define PSP_EFFECT_TYPE_TAG_MATCH(tag) (((tag) & 0xffff0000u) == PSP_EFFECT_TYPE_MAGIC)
 #define PSP_EFFECT_TYPE_TAG_ID(tag) ((u32) ((tag) & 0xffffu))
 
-#if PROFILE_HW_COUNTERS
+#if PROFILE_HW_COUNTERS || defined(WORLD_GE_WIDE)
 #define PSP_COMMAND_SOURCE_MARK(pkt_expr, source) do { \
         Gfx* pspCommandSourcePacket = (pkt_expr); \
         gDPNoOpTag(pspCommandSourcePacket, PSP_COMMAND_SOURCE_TAG(source)); \
     } while (0)
+#else
+#define PSP_COMMAND_SOURCE_MARK(pkt_expr, source) ((void) 0)
+#endif
+
+#if PROFILE_HW_COUNTERS
 #define PSP_WATER_TILE_MARK(pkt_expr, tile) gDPNoOpTag((pkt_expr), PSP_WATER_TILE_TAG(tile))
 #define PSP_EFFECT_TYPE_MARK(pkt_expr, id) gDPNoOpTag((pkt_expr), PSP_EFFECT_TYPE_TAG(id))
 #else
-#define PSP_COMMAND_SOURCE_MARK(pkt_expr, source) ((void) 0)
 #define PSP_WATER_TILE_MARK(pkt_expr, tile) ((void) 0)
 #define PSP_EFFECT_TYPE_MARK(pkt_expr, id) ((void) 0)
 #endif

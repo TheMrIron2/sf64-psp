@@ -8,11 +8,25 @@ import draw_prep
 
 manual = os.environ.get('NATIVE_BOLSE_MANUAL') == '1'
 pacing = manual and os.environ.get('NATIVE_FRAME_PACING') == '1'
+ge_wide = pacing and os.environ.get('NATIVE_GE_WIDE') == '1'
+ge_trial = pacing and not ge_wide and os.environ.get('NATIVE_GE_TRIAL') == '1'
+ge_preview = manual and not pacing and os.environ.get('NATIVE_GE_PREVIEW') == '1'
 if pacing:
     sys.path.insert(0, 'experiments/frame-pacing')
     from hooks import HOOKS
 else:
     HOOKS = {}
+if ge_trial or ge_preview:
+    import runpy
+
+    for source, hooks in runpy.run_path('experiments/ge-optimisation/hooks.py')['HOOKS'].items():
+        if not ge_preview or source not in ('src/sys/sys_main.c', 'src/psp/renderer_bridge.c'):
+            HOOKS.setdefault(source, []).extend(hooks)
+if ge_wide:
+    import runpy
+
+    for source, hooks in runpy.run_path('experiments/ge-optimisation/wide_hooks.py')['HOOKS'].items():
+        HOOKS.setdefault(source, []).extend(hooks)
 
 capture = not pacing and os.environ.get('NATIVE_CORNERIA_CAPTURE') == '1'
 draw_profile = capture and os.environ.get('NATIVE_AQUAS_DRAW_PROFILE') == '1'
@@ -52,6 +66,7 @@ if not manual or capture:
 elif manual:
     edit('src/overlays/ovl_menu/fox_map.c', [])
 if manual:
+    edit('src/overlays/ovl_i5/fox_ground.c', [])
     edit('src/engine/fox_game.c', [
         ('#include "global.h"', ('' if quiet else '#define MODS_BOOT_STATE 4\n') + '#include "global.h"\n' + aquas_header),
         ('    Game_SetGameState();\n\n    if (gGameStandby)',
@@ -159,6 +174,8 @@ if manual:
          '    PspSettings_Init(argc > 0 ? argv[0] : NULL, buildBackend);\n'
          '    extern void World_ResidencyInit(const char* executable);\n'
          '    World_ResidencyInit(argc > 0 ? argv[0] : "EBOOT.PBP");' +
+         ('\n    PspSettings_SetDisplayMode(N64PSP_DISPLAY_PSP_362X272);\n'
+          '    PspSettings_SetPresentationHz(60);' if ge_preview else '') +
          ('\n    extern void World_CensusInit(const char* executable);\n'
           '    World_CensusInit(argc > 0 ? argv[0] : "EBOOT.PBP");' if census else ''))
     ])
@@ -307,6 +324,7 @@ edit('src/psp/gfx/gfx_psp_dl.c', [('static int psp_gfx_dl_run_internal(PspGfxDlC
     + (f'#include "{exp}/compat-profile.inc.c"\n' if profile else '')
     + (f'#include "{exp}/census-hooks.inc.c"\n' if census else '')
     + (f'#include "{exp}/schedule-render.inc.c"\n#include "{exp}/ground-render.inc.c"\n' if manual else '')
+    + ('#include "experiments/ge-optimisation/render.inc.c"\n' if ge_trial or ge_preview else '')
     + 'static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {'),
     *([('static int psp_gfx_dl_prepare_texture(PspGfxDlContext* ctx, int premultiply);',
         'static const void* World_TextureBank(const void* image, unsigned width, unsigned height);\n'
