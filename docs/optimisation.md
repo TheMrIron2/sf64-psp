@@ -3823,6 +3823,38 @@ the queue had drained. In the neutral comparison both arms played
 mode label alone cannot establish that the worker is still making
 progress.
 
+### Titania actors during Peppy's barrel-roll prompt
+
+The [actor and scenery study](../experiments/actor-geometry/README.md)
+profiles the standard unified renderer without the experimental ordered
+campaign package. The fixture uses normal Titania audio initialization.
+Check signal variation in successful PCM blocks as well as output and ME
+status, since the earlier forced entry could produce a small DC offset.
+The Go reproduced 41.38 swaps/s across radio message 20290 at ticks
+2328–2451 with audible Async audio. Actors took 10.14 ms per presentation
+over the prompt, rising to about 12 ms in the slowest windows. The final
+GE wait remained small compared with the frontend.
+
+Granga fighter 2 led the longer audit. The bomb body led the exact prompt
+window and needs additional palette and combiner support. A same-binary
+fighter pilot shares immutable geometry across instances, uses the interpolated modelview,
+keeps five material spans in order and lets the GE project and light the
+mesh. The proven continuation and exact fallback reduced compatibility
+loads from 280 to 29 per presentation during the prompt. Paired frontend
+time fell 0.70 ms fresh and 0.65 ms on replay. Swaps increased to 42.75/s.
+The next recoverable classes include rigid bomber limbs and landmines.
+The bomb body needs support for live palette and primitive-alpha state.
+The prototype remains isolated pending broader visual and mission checks.
+
+The [persistent actor follow-up](../experiments/actor-geometry/persistence.md)
+uses the standard retained manifest and ordered span program for the fighter,
+both bomber limbs and the landmine. The four leaves share immutable GE
+geometry across instances and improved the prompt from 42.25 to 44.18
+swaps/s in one same-binary PSP Go comparison. The bridge established a
+local CI8 palette contract but cost more with retained dispatch. The
+follow-up records the remaining material preparation and slot work and
+the palette reference that still blocks the bomb body.
+
 ### Eventual concurrent renderer proposal
 
 The pinned [OOT renderer design](https://github.com/z2442/oot-PSP/blob/afc762c4d1a30a4f71411720be486c035af3de35/docs/psp-me-render.md)
@@ -3908,3 +3940,59 @@ alone cost over three scalar FIR operations. Reusing the envelope owner
 cannot supply missing indirect addressing or turn linear BASE output into
 the required transposed TOP input. Verify the memory path before
 optimising issue count.
+
+## Titania CPU actor bottleneck and Accurate retained rendering
+
+Titania's Peppy prompt window (ticks 2328–2451, 16:9 480×272, Async audio,
+333/166 MHz on PSP Go) started at **40.92 swaps/s** in GU Accurate
+(21.297 ms Fresh / 21.257 ms Replay frontend, **10.313 ms** in `actor`,
+**12.551 ms** in Worst-30 `actor`, 78 missed deadlines).
+
+Hardware audits identified five compounding bottlenecks in the shared Fast3D
+frontend and GU retained pipeline—all fixable without visual compromises so
+Accurate, Fast and PSPGL all benefit:
+
+1. **Spurious deferred slot materialisation**: A single-entry deferred record
+   forced full `psp_gfx_dl_load_vertices` whenever a smaller retained mesh
+   followed a larger one (e.g. `aTi1Bomb1DL` → `aTi1Bomb2DL`). Replacing it
+   with a 16-entry `sDeferredPool` and per-slot owner array (`u8 sDeferredSlotOwner[64]`)
+   eliminated all spurious materialisations (`vtx = 0.000 ms` across retained actors).
+2. **Whole-mesh VFPU model-space CPU lighting (`n64psp`)**: For orthogonal
+   uniform-scale modelview matrices, transforming the 1–2 light directions into
+   model space once per mesh allows lighting pre-normalised 32-byte vertices in
+   a pipelined, 2×-unrolled VFPU loop (`n64psp_modelspace_light_stream_opaque_vfpu`
+   in `lib/n64psp`) that writes uncached GE vertices in strict ascending order
+   and eliminates redundant per-span matrix setup.
+3. **Batched GU mesh submission and per-span material caching**: Splitting
+   `BeginMeshDraw` / `DrawMeshSpan`, caching viewport/fog/front-face/UV state,
+   adding `PspGfxRetainedSpanCache` (plus an 8-slot env-blend cache for
+   `ENV_TEX_PRIM_ALPHA_BLEND` glow meshes like `aOrbDL` with exact view-space
+   `depthBias`), and O(1) `gRcpSetupDLs` fast-apply removed repeated per-span
+   state and texture-hash overhead.
+4. **Expanded Titania retained coverage**: Supporting CI4 local palettes and
+   unresolved segmented palettes (`0x0700AAF8`, preserving `ctx->texturePalette`
+   verbatim like `G_LOADTLUT`) admitted `aTi1BridgeDL`, `aTi1Bomb1DL`,
+   `aTi1Bomb2DL`, `aTiCactusDL`, `aTi1Pillar1DL` and the three Tripod limbs
+   (`ast_enmy_planet_seg4_gfx_{58E0,4F0,8A90}`), lifting the Fast-only gate on
+   persistent actors.
+5. **2-way 16 KiB I-cache discipline**: Splitting cold branches out of
+   `psp_gfx_dl_retained_dispatch` and `psp_gfx_dl_retained_draw` and pinning the
+   hot retained inner pipeline into unused slots (`960..7424`, `10560`, and
+   `185408`) without expanding `pinned_end` into colliding 8 KiB sets recovered
+   ~0.9 ms on Replay and kept `ground` / `effects+shots` / `backdrop+HUD` clean.
+
+Physical PSP Go measurements over the Titania prompt window (ticks 2328–2451,
+zero 3D/HUD pixel diff verified on matched `ge-view-{2268,2390,2510}.rgb565`
+captures):
+
+| Configuration | Swaps/s | Fresh / Replay (ms) | `actor` (ms) | Worst-30 `actor` (ms) | Missed |
+| --- | --- | --- | --- | --- | --- |
+| GU Accurate 16:9 baseline | 40.92 | 21.297 / 21.257 | 10.313 | 12.551 | 78 |
+| GU Accurate 16:9 optimised | 56.64 | 15.503 / 14.488 | 5.154 | 6.132 | 14 |
+| GU Fast 16:9 optimised | 59.02 | 13.629 / 14.438 | 4.530 | 5.206 | 4 |
+| GU Accurate 4:3 regression | 55.72 | 15.687 / 14.486 | 5.593 | 7.603 | 18 |
+
+The remaining ~1.0 ms gap between Accurate (`56.64 swaps/s`) and Fast
+(`59.02–59.25 swaps/s`) is the intentional boundary between exact CPU
+transfer-LUT lighting in Accurate (~1,800 streamed vertices/frame) and
+approximated GE hardware lighting with persistent static vertices in Fast.
