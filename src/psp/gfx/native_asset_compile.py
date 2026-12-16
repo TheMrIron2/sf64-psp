@@ -193,7 +193,7 @@ def decode_references(data, sections, symbols, symbol_section, asset):
     return words, relocations
 
 
-def compile_asset(words, relocations):
+def compile_asset(words, relocations, ordered_palette=False):
     if not words or words[-1] != (0xb8000000, 0):
         raise ValueError('list must end with ENDDL')
     lines = []
@@ -201,11 +201,21 @@ def compile_asset(words, relocations):
     slots = set()
     totals = collections.Counter()
     in_triangle_run = False
+    image = None
+    image_segmented = False
+    segmented_palettes = set()
     for i, (w0, w1) in enumerate(words):
         op = w0 >> 24
         totals[op] += 1
         if op in (4, 0xfd):
             if i not in relocations:
+                if (ordered_palette and op == 0xfd and
+                        ((w0 >> 21) & 7) == 0 and ((w0 >> 19) & 3) == 2 and
+                        1 <= (w1 >> 24) <= 15):
+                    image = (0, 2)
+                    image_segmented = True
+                    segmented_palettes.add(i)
+                    continue
                 raise ValueError('unresolved source pointer')
             name, value, size, index = relocations[i]
             if not index or not re.fullmatch(r'[A-Za-z_]\w*', name):
@@ -223,6 +233,8 @@ def compile_asset(words, relocations):
                     raise ValueError('invalid texture reference')
                 pointer = name if w1 == 0 else f'(const u8*) {name} + {w1}'
                 args = (pointer, (w0 >> 21) & 7, (w0 >> 19) & 3)
+                image = args[1:]
+                image_segmented = False
                 lines.append(f'    psp_gfx_dl_set_texture_image(ctx, {args[0]}, {args[1]}, {args[2]});')
                 events.append(('image', *args))
         elif op == 0xf5:
@@ -238,6 +250,8 @@ def compile_asset(words, relocations):
                 lines.append('    psp_gfx_dl_set_render_tile_size(ctx, ' + ', '.join(map(str, args)) + ');')
                 events.append(('size', *args))
         elif op in (0xbf, 0xb1):
+            if image_segmented:
+                raise ValueError('unresolved source pointer')
             indices = []
             for word in ([w0, w1] if op == 0xb1 else [w1]):
                 for shift in (16, 8, 0):
@@ -250,6 +264,11 @@ def compile_asset(words, relocations):
             lines.append(f'    psp_gfx_dl_native_tri{2 if op == 0xb1 else 1}(ctx, ' +
                          ', '.join(map(str, indices)) + ', &triangleProjectionSerial);')
             events.append(('tri2' if op == 0xb1 else 'tri1', *indices))
+        elif ordered_palette and w0 == 0xba000e02 and w1 in (0, 0x8000):
+            pass
+        elif ordered_palette and w0 == 0xf0000000 and not (w1 & ~0x073fc000):
+            if image != (0, 2):
+                raise ValueError('palette load needs a local RGBA16 image')
         elif op == 0xb8:
             if i != len(words) - 1 or w0 != 0xb8000000 or w1:
                 raise ValueError('invalid list end')
@@ -258,7 +277,7 @@ def compile_asset(words, relocations):
         if op not in (0xbf, 0xb1) and in_triangle_run:
             lines.append('    triangleProjectionSerial = 0;')
         in_triangle_run = op in (0xbf, 0xb1)
-    if set(relocations) != {i for i, (w0, _) in enumerate(words) if w0 >> 24 in (4, 0xfd)}:
+    if set(relocations) != {i for i, (w0, _) in enumerate(words) if w0 >> 24 in (4, 0xfd) and i not in segmented_palettes}:
         raise ValueError('unexpected relocation')
     histogram = ['#if PROFILE_PHASES']
     for op, count in sorted((k, v) for k, v in totals.items() if isinstance(k, int)):
@@ -889,7 +908,7 @@ def write_output(path, text):
 
 
 def retained_cost(words, relocations):
-    compile_asset(words, relocations)
+    compile_asset(words, relocations, ordered_palette=True)
     slots = {}
     loaded = indices = actions = source_actions = load_spans = 0
     source_span = False
@@ -906,8 +925,8 @@ def retained_cost(words, relocations):
             source_actions += 1
             source_span = False
             vertices.add(relocations[command][0])
-        elif op in (0xfd, 0xf5, 0xf2):
-            if op == 0xfd or not ((w1 >> 24) & 7):
+        elif op in (0xfd, 0xf5, 0xf2, 0xf0, 0xba):
+            if op not in (0xf5, 0xf2) or not ((w1 >> 24) & 7):
                 actions += 1
                 source_actions += 1
                 source_span = False
@@ -964,6 +983,7 @@ def retained_payloads(build, row):
     words, relocations, _ = read_asset(obj, row['name'])
     data, sections, _, _ = read_symbols(obj)
     cost = retained_cost(words, relocations)
+    validate_retained_palette(data, sections, words, relocations)
     hashes = {}
     for command, symbol in relocations.items():
         if words[command][0] >> 24 != 4:
@@ -971,6 +991,57 @@ def retained_payloads(build, row):
         name, value, size, section = symbol
         hashes[name] = hashlib.sha256(data[sections[section][4]+value:sections[section][4]+value+size]).hexdigest()
     return cost, hashes
+
+
+def validate_retained_palette(data, sections, words, relocations):
+    if not any(w0 == 0xf0000000 for w0, _ in words):
+        return
+    image = palette = None
+    segmented_palette = False
+    fmt = size = lut = width = height = entries = 0
+    for i, (w0, w1) in enumerate(words):
+        op = w0 >> 24
+        if op == 0xfd:
+            if i in relocations:
+                _, start, extent, section = relocations[i]
+                start += sections[section][4]
+                image = data[start+w1:start+extent]
+            else:
+                image = None
+        if op == 0xfd or (op == 0xf5 and not (w1 >> 24 & 7)):
+            fmt, size = (w0 >> 21) & 7, (w0 >> 19) & 3
+        if w0 == 0xf0000000:
+            if (fmt, size) != (0, 2):
+                raise ValueError('retained palette needs a local RGBA16 image')
+            if image is None:
+                palette = None
+                segmented_palette = True
+            else:
+                palette = image
+                segmented_palette = False
+            entries = ((w1 >> 14) & 255) + 1
+        elif w0 == 0xba000e02:
+            lut = w1 >> 14
+        elif op == 0xf2 and not (w1 >> 24 & 7):
+            width, height = ((w1 >> 12) & 4095) // 4 + 1, (w1 & 4095) // 4 + 1
+            if w0 & 0xffffff:
+                raise ValueError('retained palette requires a zero tile origin')
+        elif op in (0xbf, 0xb1) and fmt == 2:
+            if size not in (0, 1) or lut != 2 or not image or not width or not height or (not palette and not segmented_palette):
+                raise ValueError('retained local palette needs a complete CI8 tile')
+            if size == 1:
+                texels = image[:width*height]
+                if len(texels) != width*height or (palette and max(texels) >= min(entries, len(palette)//2)):
+                    raise ValueError('retained CI8 texels exceed the local palette')
+            else:
+                nbytes = (width * height + 1) // 2
+                texels = image[:nbytes]
+                if len(texels) != nbytes:
+                    raise ValueError('retained CI4 texels exceed the local palette')
+                if palette:
+                    limit = min(entries, len(palette)//2)
+                    if any((b >> 4) >= limit or (b & 15) >= limit for b in texels):
+                        raise ValueError('retained CI4 texels exceed the local palette')
 
 
 def retained_census(build, policy_path):
@@ -1059,13 +1130,16 @@ def qualify_retained(build, row):
             raise ValueError('stale retained source evidence for ' + source)
     if row['qualification'] == 'reviewed_render_table':
         alias = row.get('alias_review', {})
-        symbol = alias.get('symbol', '')
-        if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
+        symbols = alias.get('symbols', [alias.get('symbol', '')])
+        if not isinstance(symbols, list) or not symbols or any(
+                not isinstance(symbol, str) or not re.fullmatch(r'[A-Za-z_]\w*', symbol) for symbol in symbols):
             raise ValueError('missing render-table review')
-        consumers = retained_runtime_users({symbol}).get(symbol, [])
-        if set(consumers) != set(alias.get('consumers', [])) or not consumers:
+        symbols = set(symbols)
+        uses = retained_runtime_users(symbols)
+        consumers = {source for paths in uses.values() for source in paths}
+        if set(uses) != symbols or consumers != set(alias.get('consumers', [])):
             raise ValueError('render-table consumers changed')
-        if not set(consumers) <= row['source_sha256'].keys():
+        if not consumers <= row['source_sha256'].keys():
             raise ValueError('render-table consumers lack fingerprints')
     cost, hashes = retained_payloads(build, row)
     if hashes != row['vertex_sha256']:
@@ -1099,7 +1173,7 @@ def retained_setup_rows(build, contract):
     return size // 72
 
 
-def generate_retained(build, experiment=None):
+def generate_retained(build, experiment=None, include_trials=False):
     config = ACCEPTED_MANIFEST.get('retained', {})
     if config.get('version') != 1 or not config.get('assets'):
         raise ValueError('expected retained qualification in shared asset manifest')
@@ -1111,6 +1185,8 @@ def generate_retained(build, experiment=None):
         if row['name'] in seen:
             raise ValueError('duplicate retained source')
         seen.add(row['name'])
+        if row.get('trial_only') and not include_trials:
+            continue
         try:
             qualified = qualify_retained(build, row)
         except (ValueError, OSError) as error:
@@ -1163,6 +1239,9 @@ def generate_retained(build, experiment=None):
     source = ''.join('extern Gfx '+row['name']+'[];\n' for row in rows)
     source += '\nconst PspGfxDlRetainedSource sRetainedSources[PSP_RETAINED_CACHE_SLOTS] = {\n'
     source += (''.join('    { '+row['name']+', '+str(row['cost']['commands'])+' },\n' for row in rows) or '    { NULL, 0 },\n')+'};\n'
+    source += '\nconst u8 sRetainedPersistentActors[PSP_RETAINED_CACHE_SLOTS] = {\n'
+    source += (''.join(f'    [{slot}] = 1,\n' for slot, row in enumerate(rows)
+                       if row.get('persistent_actor') and row['name'] not in experiment_names) or '    0,\n') + '};\n'
     source += '\nconst PspGfxDlRetainedWrites sRetainedWrites[PSP_RETAINED_CACHE_SLOTS] = {\n'
     source += (''.join('    { { 0x%08x, 0x%08x }, %d },\n' % (*row['cost']['written_slots'], row['cost']['final']) for row in rows) or '    { { 0, 0 }, 0 },\n')+'};\n'
     if experiment:
@@ -1189,6 +1268,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--retained', action='store_true')
     parser.add_argument('--retained-sources', action='store_true')
+    parser.add_argument('--retained-trials', action='store_true')
     parser.add_argument('--experimental-retained', nargs=3, metavar=('SOURCE', 'LEVEL_MODELS', 'SHARED_MODELS'))
     parser.add_argument('--retained-census', action='store_true')
     parser.add_argument('--retained-frequency', help='rank qualified candidates using a saved gameplay census')
@@ -1220,7 +1300,7 @@ def main():
     if args.retained:
         if not args.build_dir:
             parser.error('retained generation requires build-dir')
-        generate_retained(args.build_dir, args.experimental_retained)
+        generate_retained(args.build_dir, args.experimental_retained, args.retained_trials)
         return
     if args.candidate and not args.coverage_policy:
         parser.error('--candidate requires --coverage-policy')
