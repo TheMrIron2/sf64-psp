@@ -1082,18 +1082,15 @@ void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 
     psp_gfx_gu_count_reserved_vertex_draw(count);
 }
 
-void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, u32 count, const PspGfxDrawState* state,
-                                       const float* modelview, const PspGfxGuMeshLighting* lighting,
-                                       const PspGfxGuMeshUv* uv) {
+int PspGfxBackendGu_BeginTerrain(const PspGfxDrawState* state, const PspGfxGuMeshLighting* lighting,
+                                 const PspGfxGuMeshUv* uv, int* savedScissor) {
     const n64psp_display_config* display = PspDisplay_GetConfig();
     int needsScissor = !sPspGfxGuScissorEnabled &&
         (display->viewport_width != display->framebuffer_width ||
          display->viewport_height != display->framebuffer_height);
-    int savedScissor = 0;
 
     if (sPspGfxGuReplayCapturing) psp_gfx_gu_replay_capture_failed();
-    sPspGfxGuState.viewModelIdentity = -1;
-    if (!psp_gfx_gu_prepare_colored_draw_with_model(state, modelview, 1)) return;
+    if (!psp_gfx_gu_prepare_colored_draw_with_model(state, &sPspGfxGuIdentityMatrix.x.x, 1)) return 0;
     psp_gfx_gu_set_mesh_lighting(lighting);
     psp_gfx_gu_set_capability(GU_CULL_FACE, 1, &sPspGfxGuState.cullEnabled);
     if (!sPspGfxGuState.frontFaceValid || (sPspGfxGuState.frontFace != GU_CW)) {
@@ -1103,21 +1100,34 @@ void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, u32 count, const Psp
     }
     sceGuTexScale(uv->scaleS, uv->scaleT);
     sceGuTexOffset(uv->offsetS, uv->offsetT);
+    *savedScissor = -1;
     if (needsScissor) {
-        savedScissor = sceGuGetStatus(GU_SCISSOR_TEST);
+        *savedScissor = sceGuGetStatus(GU_SCISSOR_TEST);
         sceGuScissor(display->viewport_x, display->viewport_y, display->viewport_width, display->viewport_height);
-        if (!savedScissor) sceGuEnable(GU_SCISSOR_TEST);
+        if (!*savedScissor) sceGuEnable(GU_SCISSOR_TEST);
     }
-    sceGuDrawArray(GU_TRIANGLE_STRIP, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_NORMAL_8BIT |
-                   GU_VERTEX_32BITF | GU_TRANSFORM_3D, count, NULL, vertices);
-    if (needsScissor) {
+    return 1;
+}
+
+void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, const u16* indices, u32 count, const float* modelview) {
+    int flags = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D;
+
+    if (modelview) sceGuSetMatrix(GU_MODEL, (const ScePspFMatrix4*)modelview);
+    if (indices) flags |= GU_INDEX_16BIT;
+    sceGuDrawArray(GU_TRIANGLE_STRIP, flags, count, indices, vertices);
+    PspProfiler_CountDrawCall(count);
+    psp_gfx_gu_count_reserved_vertex_draw(count);
+}
+
+void PspGfxBackendGu_EndTerrain(int savedScissor) {
+    if (savedScissor >= 0) {
+        const n64psp_display_config* display = PspDisplay_GetConfig();
+
         sceGuScissor(0, 0, display->framebuffer_width, display->framebuffer_height);
         if (!savedScissor) sceGuDisable(GU_SCISSOR_TEST);
     }
     sceGuTexScale(1.0f, 1.0f);
     sceGuTexOffset(0.0f, 0.0f);
-    PspProfiler_CountDrawCall(count);
-    psp_gfx_gu_count_reserved_vertex_draw(count);
 }
 #endif
 

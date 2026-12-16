@@ -688,8 +688,13 @@ static void Ground_DrawTerrainRows(Gfx** dlist, s32 firstRow) {
         Matrix_Translate(gGfxMatrix, D_i5_801C62D8.x, D_i5_801C62D8.y, z, MTXF_NEW);
         PspFrameInterpolation_SetMatrixIdentity(D_i5_801BE748[row]);
         Matrix_SetGfxMtxFlags(dlist, G_MTX_PUSH | G_MTX_MUL | G_MTX_MODELVIEW);
-        gSPDisplayList((*dlist)++, D_i5_801C2528[row]);
-        gSPPopMatrix((*dlist)++, G_MTX_MODELVIEW);
+#if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+        if (!native)
+#endif
+        {
+            gSPDisplayList((*dlist)++, D_i5_801C2528[row]);
+            gSPPopMatrix((*dlist)++, G_MTX_MODELVIEW);
+        }
         z += D_i5_801BE748[row][0][0].v.ob[2];
         row = (row + 26) % 27;
     }

@@ -7,6 +7,9 @@
 #include "global.h"
 #ifdef TARGET_PSP
 #include "src/psp/aquas_particles.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_titania.h"
+#endif
 #endif
 #include "assets/ast_blue_marine.h"
 #include "assets/ast_arwing.h"
@@ -1064,6 +1067,17 @@ Gfx* sEffectTiDustFrames[] = { aTiEffectTiDustFrame1DL, aTiEffectTiDustFrame2DL,
                                aTiEffectTiDustFrame4DL, aTiEffectTiDustFrame5DL, aTiEffectTiDustFrame6DL };
 
 void Effect_TiDust_Draw(EffectTiDust* this) {
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (PspTitaniaDust_Enabled()) {
+        Gfx* record = gMasterDisp;
+
+        Matrix_Scale(gGfxMatrix, this->scale2, this->scale2, 1.0f, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        record->words.w0 = PSP_TITANIA_DUST | ((u32)this->unk_4C << 8) | (u8)this->alpha;
+        this->unk_4C = this->unk_48;
+        return;
+    }
+#endif
     RCP_SetupDL(&gMasterDisp, SETUPDL_68);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 31, 10, 00, this->alpha);
     gDPSetEnvColor(gMasterDisp++, 141, 73, 5, 0);

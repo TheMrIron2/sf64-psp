@@ -648,12 +648,14 @@ def source_uses(text, names, writer_arguments):
     if stack:
         raise ValueError('unbalanced source delimiters')
     reads = {'gSPDisplayList': 1, 'gSPBranchList': 1, 'gsSPDisplayList': 0, 'gsSPBranchList': 0}
+    texture_reads = {'gsDPSetTextureImage': 3, 'gsDPLoadTextureBlock': 0, 'gsDPLoadTextureBlock_4b': 0,
+                     'gsDPLoadTLUT_pal256': 0, 'gsDPLoadTLUT_pal16': 1}
     controls = {'if', 'for', 'while', 'switch'}
     result = []
     for i, ancestors in matches:
         row = {'name': words[i], 'line': bisect.bisect_right(lines, tokens[i][1]) + 1,
                'kind': 'unknown'}
-        if i and words[i - 1] == 'Gfx' and i + 1 < len(words) and words[i + 1] == '[':
+        if i and words[i - 1] in ('Gfx', 'Vtx', 'u8', 'u16', 'u32', 'u64') and i + 1 < len(words) and words[i + 1] == '[':
             end = groups.get(i + 1, {}).get('close', len(words))
             after = words[end + 1:end + 3]
             if after == ['=', '{']:
@@ -693,6 +695,10 @@ def source_uses(text, names, writer_arguments):
                     row['kind'] = 'size_read'
                 elif reads.get(call) == argument and value == [words[i]]:
                     row['kind'] = 'display_list_read'
+                elif call == 'gsSPVertex' and argument == 0 and value == [words[i]]:
+                    row['kind'] = 'vertex_read'
+                elif texture_reads.get(call) == argument and value == [words[i]]:
+                    row['kind'] = 'texture_read'
                 else:
                     row['kind'] = 'call_alias'
             elif any(g['delimiter'] == '{' and g['open'] and words[g['open'] - 1] == '='
@@ -978,10 +984,11 @@ def retained_runtime_users(names):
     return users
 
 
-def retained_payloads(build, row):
-    obj = Path(build) / Path(row['source']).with_suffix('.o')
-    words, relocations, _ = read_asset(obj, row['name'])
-    data, sections, _, _ = read_symbols(obj)
+def retained_payloads(build, row, snapshot=None):
+    if snapshot is None:
+        snapshot = read_symbols(Path(build) / Path(row['source']).with_suffix('.o'))
+    data, sections, _, _ = snapshot
+    words, relocations, _ = decode_asset(*snapshot, row['name'])
     cost = retained_cost(words, relocations)
     validate_retained_palette(data, sections, words, relocations)
     hashes = {}
@@ -990,7 +997,91 @@ def retained_payloads(build, row):
             continue
         name, value, size, section = symbol
         hashes[name] = hashlib.sha256(data[sections[section][4]+value:sections[section][4]+value+size]).hexdigest()
+    if row.get('qualification') == 'automatic':
+        images = [i for i, (w0, _) in enumerate(words) if w0 >> 24 == 0xfd]
+        if any(i not in relocations for i in images):
+            raise ValueError('automatic retained leaves require local textures and palettes')
+        cost['texture_symbols'] = sorted({relocations[i][0] for i in images})
     return cost, hashes
+
+
+def automatic_retained_sources(config):
+    return [f'src/assets/{group}/{group}.c' for group in config.get('automatic_groups', [])]
+
+
+def automatic_retained_uses(names):
+    uses = collections.defaultdict(list)
+    pattern = re.compile(r'\b(?:' + '|'.join(map(re.escape, sorted(names))) + r')\b')
+    paths = [*Path('src/assets').glob('*/*.c'), *Path('include').rglob('*.h')]
+    paths = [path for path in paths if not path.is_relative_to('src/assets') or path.stem == path.parent.name]
+    for folder in Path('src').iterdir():
+        if folder.is_dir() and folder.name != 'assets':
+            paths.extend(path for path in folder.rglob('*') if path.suffix in ('.c', '.h', '.s', '.S'))
+    for path in sorted(paths):
+        source = path.read_text()
+        if not pattern.search(source):
+            continue
+        try:
+            records = source_uses(source, names, {})
+        except ValueError:
+            records = [dict(name=name, kind='unknown') for name in set(pattern.findall(source))]
+        for row in records:
+            uses[row['name']].append((path, row))
+    return uses
+
+
+def automatic_retained(build, config, excluded, skipped):
+    candidates = []
+    limb_owners = config.get('automatic_limb_owners', {})
+    deny = set(config.get('automatic_deny', []))
+    for source in automatic_retained_sources(config):
+        header = Path('include/assets') / (Path(source).stem + '.h')
+        snapshot = read_symbols(Path(build) / Path(source).with_suffix('.o'))
+        for name in re.findall(r'extern Gfx (\w+)\[[^\]]*\];', header.read_text()):
+            if name in excluded or name in deny:
+                continue
+            row = dict(name=name, source=source, qualification='automatic')
+            try:
+                row['cost'], row['vertex_sha256'] = retained_payloads(build, row, snapshot)
+            except ValueError as error:
+                skipped[str(error)] += 1
+                continue
+            candidates.append(row)
+    names = {name for row in candidates for name in
+             (row['name'], *row['vertex_sha256'], *row['cost']['texture_symbols'])}
+    if not names:
+        return []
+    uses = automatic_retained_uses(names)
+    accepted = []
+    for row in candidates:
+        name, source = row['name'], Path(row['source'])
+        owner = limb_owners.get(name)
+        limb_site = None
+        if owner:
+            text = source.read_text()
+            match = re.search(r'\bLimb\s+' + re.escape(owner) + r'\s*=\s*\{\s*(' +
+                              re.escape(name) + r')\s*,', text)
+            if match:
+                limb_site = text.count('\n', 0, match.start(1)) + 1
+        if any(use['kind'] not in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read')
+               and not (path == source and use['kind'] == 'initializer_alias' and use['line'] == limb_site)
+               for path, use in uses[name]):
+            skipped['automatic command alias or writer'] += 1
+            continue
+        if limb_site is None and not any(use['kind'] == 'display_list_read' for _, use in uses[name]):
+            continue
+        if any(use['kind'] not in ('definition', 'declaration', 'size_read')
+               and not (path.is_relative_to('src/assets') and use['kind'] == 'vertex_read')
+               for vertex in row['vertex_sha256'] for path, use in uses[vertex]):
+            skipped['automatic vertex alias or writer'] += 1
+            continue
+        if any(use['kind'] not in ('definition', 'declaration', 'size_read')
+               and not (path.is_relative_to('src/assets') and use['kind'] == 'texture_read')
+               for image in row['cost']['texture_symbols'] for path, use in uses[image]):
+            skipped['automatic texture alias or writer'] += 1
+            continue
+        accepted.append(row)
+    return accepted
 
 
 def validate_retained_palette(data, sections, words, relocations):
@@ -1220,6 +1311,13 @@ def generate_retained(build, experiment=None, include_trials=False):
     missing_experiment = experiment_names - {row['name'] for row in rows}
     if missing_experiment:
         raise ValueError(f'Unqualified experimental leaves: {sorted(missing_experiment)}')
+    packet_bytes = sum(row['cost']['packet_bytes'] for row in rows)
+    for row in automatic_retained(build, config, seen | experiment_names, skipped):
+        if packet_bytes + row['cost']['packet_bytes'] > 3*1024*1024:
+            skipped['automatic retained cache byte ceiling'] += 1
+            continue
+        rows.append(row)
+        packet_bytes += row['cost']['packet_bytes']
     if sum(row['cost']['packet_bytes'] for row in rows) > 3*1024*1024:
         if experiment:
             raise ValueError('Experimental retained selection exceeds cache byte ceiling')
@@ -1295,7 +1393,8 @@ def main():
         write_output(args.paths[0], json.dumps(result, indent=2)+'\n')
         return
     if args.retained_sources:
-        print(' '.join(sorted({r['source'] for r in ACCEPTED_MANIFEST['retained']['assets']})))
+        config = ACCEPTED_MANIFEST['retained']
+        print(' '.join(sorted({r['source'] for r in config['assets']} | set(automatic_retained_sources(config)))))
         return
     if args.retained:
         if not args.build_dir:

@@ -7,6 +7,9 @@
 enum {
     PSP_TITANIA_BEGIN = 0x00544901,
     PSP_TITANIA_END = 0x00544902,
+    PSP_TITANIA_DUST = 0x00546000,
+    PSP_TITANIA_DUST_MASK = 0xFFFFF800,
+    PSP_TITANIA_DUST_FRAMES = 6,
     PSP_TITANIA_ROWS = 27,
     PSP_TITANIA_DRAW_ROWS = 26,
     PSP_TITANIA_COLUMNS = 16,
@@ -42,6 +45,8 @@ typedef struct {
 } PspTitaniaPool;
 
 extern PspTitaniaPool gPspTitaniaPools[GFX_TASK_POOL_COUNT];
+extern Gfx* sEffectTiDustFrames[PSP_TITANIA_DUST_FRAMES];
 int PspTitaniaTerrain_Enabled(void);
+int PspTitaniaDust_Enabled(void);
 
 #endif

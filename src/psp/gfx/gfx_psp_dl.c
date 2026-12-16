@@ -6493,6 +6493,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 
 #if PSP_GFX_BACKEND_GU
 #include "gfx_psp_aquas_particles.inc.c"
+#include "gfx_psp_titania_dust.inc.c"
 #endif
 
 #if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
@@ -6927,11 +6928,16 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #ifdef WORLD_GE_WIDE
             Pace_TitaniaBegin(ctx);
 #endif
-            if (cmd->words.w1 && psp_titania_render(ctx, pc, (const PspTitaniaPool*)cmd->words.w1, depth)) {
-                pc += PSP_TITANIA_DRAW_ROWS * 3;
+            if (cmd->words.w1) {
+                const PspTitaniaPool* pool = (const PspTitaniaPool*)cmd->words.w1;
+                if (psp_titania_render(ctx, pc, pool, depth)) {
 #ifdef WORLD_GE_WIDE
-                gPaceTitaniaRuns++;
+                    gPaceTitaniaRuns++;
 #endif
+                } else {
+                    psp_titania_render_compat(ctx, pc, pool, depth);
+                }
+                pc += PSP_TITANIA_DRAW_ROWS;
             }
             continue;
         }
@@ -6941,6 +6947,12 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
             continue;
         }
 #endif
+#endif
+#if PSP_GFX_BACKEND_GU
+        if ((cmd->words.w0 & PSP_TITANIA_DUST_MASK) == PSP_TITANIA_DUST) {
+            pc = psp_titania_dust(ctx, cmd, depth);
+            continue;
+        }
 #endif
         if ((opcode == G_NOOP) && PSP_RENDERER_DL_MARKER_MATCH(cmd->words.w1)) {
 #if PSP_GFX_BACKEND_GU

@@ -3996,3 +3996,72 @@ The remaining ~1.0 ms gap between Accurate (`56.64 swaps/s`) and Fast
 (`59.02–59.25 swaps/s`) is the intentional boundary between exact CPU
 transfer-LUT lighting in Accurate (~1,800 streamed vertices/frame) and
 approximated GE hardware lighting with persistent static vertices in Fast.
+
+## Titania checkpoint Tier 1
+
+The retained compiler now qualifies static leaves from `ast_7_ti_1`,
+`ast_titania` and `ast_common` on each build. It checks the compiled
+commands and local vertex, texture and palette sources. The source audit
+rejects writes and unreviewed address aliases. The two Desert Rover
+limbs have explicit overrides for their skeleton initializers. This adds
+19 qualified leaves, including the checkpoint arrows and center, silver
+ring, bomb, skull, ribs and second pillar. Runtime material and clipping
+checks determine which visits can use retained rendering.
+
+The GU dust path writes one compact record per puff. It batches
+consecutive eligible puffs in their original blend order, using a padded
+IA8 atlas and the existing colour transfer and texture conversion. The
+Fast3D fallback handles clipped puffs and restores the last puff's vertex
+slots and render state.
+
+Titania terrain emits one packet with the existing interpolated row
+matrices. GU state is shared across consecutive native rows, with
+indexed strips joining the visible core and sides where the draw order
+allows. Boundary cells retain software clipping and the final row
+restores the outgoing Fast3D slots. Each row has its own model matrix.
+
+On PSP Go at 333/166 MHz in GU Accurate, 16:9 at 480 × 272 with Async ME
+audio and the seeded infinite-shield fixture, the checkpoint window
+at ticks 3758–3779 measured as follows.
+
+| Metric | Control | Tier 1 |
+| --- | ---: | ---: |
+| Swaps/s | 42.05 | 52.42 |
+| Fresh / replay frontend, ms | 20.65 / 19.30 | 16.50 / 14.79 |
+| Actor + scenery, ms | 9.41 | 5.71 |
+| Ground, ms | 2.37 | 1.73 |
+| Native terrain draws per presentation | 53.1 | 23.4 |
+| Effects + shots, ms | 3.90 | 3.64 |
+| Missed presentation deadlines | 13 | 6 |
+
+Across ticks 3250–3799, throughput rose from 56.81 to 59.14 swaps/s.
+All 549 paired fresh gameplay signatures matched. The slowest 30-swap
+window in that range still reached 50.49 swaps/s. The three matched RGB565
+captures show the same terrain silhouettes and geometry placement, with
+most pixel differences around the Landmaster and nearby dust. The
+instrumented run finished with Async ME audio and zero starvation or
+output errors. The 4:3 GU Accurate regression completed the same interval
+at 57.69 swaps/s with working audio and no visible overflow into the
+pillarbox bars in the checkpoint capture.
+
+The production unified PRX reached the opening sequence through PSPLink
+with both GU and PSPGL selected. The checkpoint measurements used the
+instrumented PRX.
+
+```sh
+make -j12 psp
+python3 tests/psp/test_retained_generator.py
+python3 tests/psp/test_native_audit.py
+PACE_BUILD=build/experiments/titania-tier1/diagnostic bash experiments/actor-geometry/build.sh
+PSPLINK_HOSTFS=build/experiments/titania-tier1/hostfs PACE_BUILD=build/experiments/actor-geometry/ge-accurate-s12 \
+  PACE_FIRST=3250 PACE_LAST=3800 bash experiments/frame-pacing/run.sh titania-tier1-control-repeat D41488
+PSPLINK_HOSTFS=build/experiments/titania-tier1/hostfs PACE_BUILD=build/experiments/titania-tier1/diagnostic \
+  PACE_FIRST=3250 PACE_LAST=3800 bash experiments/frame-pacing/run.sh titania-tier1-candidate D41488 D41492
+python3 experiments/actor-geometry/report.py \
+  build/experiments/frame-pacing/captures/titania-tier1-control-repeat/D41488 \
+  build/experiments/frame-pacing/captures/titania-tier1-candidate/D41488 \
+  --ticks 3758 3780 --leaves 8 --compare
+python3 experiments/actor-geometry/report.py \
+  build/experiments/frame-pacing/captures/titania-tier1-candidate/D41492 \
+  --ticks 3250 3800 --leaves 0
+```

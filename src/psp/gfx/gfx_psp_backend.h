@@ -322,9 +322,10 @@ void* PspGfxBackendGu_AllocateMeshVertices(u32 count, u32 draws, u32 vertexSize)
 int PspGfxBackendGu_BeginStaticMesh(u32 draws);
 int PspGfxBackendGu_MeshViewportSupported(PspGfxViewportPolicy policy);
 int PspGfxBackendGu_TerrainGuardLimits(PspGfxViewportPolicy policy, float side[2]);
-void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, u32 count, const PspGfxDrawState* state,
-                                       const float* modelview, const PspGfxGuMeshLighting* lighting,
-                                       const PspGfxGuMeshUv* uv);
+int PspGfxBackendGu_BeginTerrain(const PspGfxDrawState* state, const PspGfxGuMeshLighting* lighting,
+                                 const PspGfxGuMeshUv* uv, int* savedScissor);
+void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, const u16* indices, u32 count, const float* modelview);
+void PspGfxBackendGu_EndTerrain(int savedScissor);
 int PspGfxBackendGu_MeshSideClipSupported(PspGfxViewportPolicy viewport);
 void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 count,
                              const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,

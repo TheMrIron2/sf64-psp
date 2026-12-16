@@ -84,17 +84,37 @@ static void psp_titania_compat_wing(PspGfxDlContext* ctx, const Vtx* core, const
     psp_gfx_dl_emit_tri(ctx, first, second + 1, second);
 }
 
-static void psp_titania_draw_strip(PspGfxDlContext* ctx, const PspTitaniaVertex* vertices,
-                                  unsigned cells, const PspGfxDrawState* state,
-                                  const PspGfxGuMeshLighting* lighting, const PspGfxGuMeshUv* uv) {
-    unsigned count = (cells + 1) * 2;
+typedef struct {
+    u16* indices;
+    unsigned count;
+    unsigned cells;
+} PspTitaniaStrip;
 
-    psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
-    PspGfxBackendGu_DrawTerrainStrip(vertices, count, state,
-                                     &ctx->alignedMatrices.modelview.m[0][0], lighting, uv);
-    TITANIA_COUNT(native, cells);
+enum { TITANIA_ROW_INDICES = 64 };
+
+static void psp_titania_append_strip(PspTitaniaStrip* strip, unsigned first, unsigned cells) {
+    unsigned i, vertices = (cells + 1) * 2;
+    u16* next = strip->indices + strip->count;
+
+    if (strip->count) {
+        next[0] = next[-1];
+        next[1] = first;
+        next += 2;
+        strip->count += 2;
+    }
+    for (i = 0; i < vertices; i++) next[i] = first + i;
+    strip->count += vertices;
+    strip->cells += cells;
+}
+
+static void psp_titania_draw_strip(const PspTitaniaVertex* vertices, PspTitaniaStrip* strip,
+                                   const float* modelview) {
+    PspGfxBackendGu_DrawTerrainStrip(vertices, strip->indices, strip->count, modelview);
+    TITANIA_COUNT(native, strip->cells);
     TITANIA_COUNT(draws, 1);
-    TITANIA_COUNT(inputs, count);
+    TITANIA_COUNT(inputs, strip->count);
+    strip->indices += strip->count;
+    strip->count = strip->cells = 0;
 }
 
 static int psp_titania_reject(unsigned reason) {
@@ -107,19 +127,30 @@ static int psp_titania_reject(unsigned reason) {
     return 0;
 }
 
+static void psp_titania_render_compat(PspGfxDlContext* ctx, const Gfx* matrices,
+                                      const PspTitaniaPool* pool, unsigned depth) {
+    unsigned i, row = pool->first;
+
+    for (i = 0; i < PSP_TITANIA_DRAW_ROWS && ctx->stats.commandCount < PSP_GFX_DL_MAX_COMMANDS; i++) {
+        ctx->stats.commandCount++;
+        psp_gfx_dl_handle_mtx(ctx, matrices + i, 1);
+        psp_gfx_dl_run_internal(ctx, D_i5_801C2528[row], depth + 1);
+        psp_gfx_dl_handle_pop_mtx(ctx);
+        row = (row + PSP_TITANIA_ROWS - 1) % PSP_TITANIA_ROWS;
+    }
+}
+
 static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, const Gfx* commands,
                                                         const PspTitaniaPool* pool, unsigned depth) {
     const u32 geometry = G_ZBUFFER | G_SHADE | G_CULL_BACK | G_FOG | G_LIGHTING | G_SHADING_SMOOTH;
-    const u32 matrix = ((u32) PSP_GFX_OP_PORT_MTXF << 24) | (G_MTX_PUSH << 16) | sizeof(Mtx);
-    const Gfx expectedPop = gsSPPopMatrix(G_MTX_MODELVIEW);
-    const Gfx expectedLoad = gsSPVertex(NULL, PSP_TITANIA_CORE_VERTICES, 0);
-    const Gfx expectedWingLoad = gsSPVertex(NULL, 4, PSP_TITANIA_CORE_VERTICES);
     PspGfxDrawState state = {0};
     PspGfxDlFogProjection fogProjection;
     const PspGfxGuMeshLighting* lighting;
     PspGfxGuMeshUv uv;
     float fogColor[4], side[2];
     unsigned row, i;
+    u16* indices;
+    int savedScissor, bound;
 
     if (!PspTitaniaTerrain_Enabled() || !ctx->hasProjection || !ctx->hasModelview ||
         psp_gfx_dl_has_subviewport(ctx) || ctx->modelviewStackDepth >= PSP_GFX_DL_MTX_STACK_DEPTH ||
@@ -131,23 +162,6 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
         psp_gfx_dl_depth_bias_enabled(ctx) || depth + 1 >= PSP_GFX_DL_MAX_DEPTH ||
         PSP_GFX_DL_MAX_COMMANDS - ctx->stats.commandCount < PSP_TITANIA_DRAW_ROWS * 38) return psp_titania_reject(1);
 
-    for (i = 0; i < GFX_TASK_POOL_COUNT; i++) {
-        if (pool == &gPspTitaniaPools[i]) break;
-    }
-    if (i == GFX_TASK_POOL_COUNT || pool->first >= PSP_TITANIA_ROWS) return psp_titania_reject(2);
-    row = pool->first;
-    for (i = 0; i < PSP_TITANIA_DRAW_ROWS; i++) {
-        const Gfx* chain = commands + i * 3;
-        const Gfx* child = D_i5_801C2528[row];
-
-        if (chain[0].words.w0 != matrix || !chain[0].words.w1 || (chain[0].words.w1 & 15u) ||
-            chain[1].words.w0 != ((u32)(u8) G_DL << 24) || chain[1].words.w1 != (u32)child ||
-            chain[2].words.w0 != expectedPop.words.w0 || chain[2].words.w1 != expectedPop.words.w1 ||
-            child[0].words.w0 != expectedLoad.words.w0 || !child[0].words.w1 ||
-            (pool->wide && (child[31].words.w0 != expectedWingLoad.words.w0 || !child[31].words.w1)) ||
-            !psp_gfx_dl_is_end(psp_gfx_dl_opcode(child + (pool->wide ? 34 : 31)))) return psp_titania_reject(2);
-        row = (row + PSP_TITANIA_ROWS - 1) % PSP_TITANIA_ROWS;
-    }
 
     state.projectionMatrix = &ctx->projection[0][0];
     state.projectionSerial = ctx->projectionSerial;
@@ -163,7 +177,9 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
     if (!PspGfxTextureHandle_IsValid(ctx->effectiveMaterial.texture) || ctx->textureMirrorFallback ||
         ctx->effectiveMaterial.classification.blend ||
         ctx->effectiveMaterial.classification.premultiplied) return psp_titania_reject(5);
-    if (!PspGfxBackendGu_BeginStaticMesh((PSP_TITANIA_DRAW_ROWS - 1) * (PSP_TITANIA_GROUPS + 2 * pool->wide))) {
+    indices = PspGfxBackendGu_AllocateMeshVertices((PSP_TITANIA_DRAW_ROWS - 1) * TITANIA_ROW_INDICES,
+              (PSP_TITANIA_DRAW_ROWS - 1) * (PSP_TITANIA_GROUPS + 2 * pool->wide), sizeof(*indices));
+    if (!indices) {
         return psp_titania_reject(6);
     }
     psp_gfx_dl_resolve_effective_depth_state(ctx);
@@ -184,24 +200,31 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
     psp_gfx_dl_apply_rsp_viewport(ctx, &state);
     uv = (PspGfxGuMeshUv) {ctx->textureUvMulS, ctx->textureUvMulT, ctx->textureUvAddS, ctx->textureUvAddT};
 
+    bound = PspGfxBackendGu_BeginTerrain(&state, lighting, &uv, &savedScissor);
+    if (!bound) return psp_titania_reject(6);
+
     row = pool->first;
-    for (i = 0; i < PSP_TITANIA_DRAW_ROWS; i++, commands += 3) {
+    for (i = 0; i < PSP_TITANIA_DRAW_ROWS; i++, commands++) {
         const PspTitaniaRow* packed = &pool->rows[row];
         const Gfx* child = D_i5_801C2528[row];
-        const Vtx* core = (const Vtx*)child[0].words.w1;
         n64psp_mat4f transform;
+        const float* modelview;
+        PspTitaniaStrip strip = { indices, 0, 0 };
         int body, classes[PSP_TITANIA_GROUPS + 2];
         unsigned group, groups = PSP_TITANIA_GROUPS + 2 * pool->wide;
 
+        indices += TITANIA_ROW_INDICES;
         row = (row + PSP_TITANIA_ROWS - 1) % PSP_TITANIA_ROWS;
         psp_gfx_dl_handle_mtx(ctx, commands, 1);
 
         // The last row restores the outgoing Fast3D slots
         if (i == PSP_TITANIA_DRAW_ROWS - 1) {
+            if (bound) PspGfxBackendGu_EndTerrain(savedScissor);
             psp_gfx_dl_run_internal(ctx, child, depth + 1);
             TITANIA_COUNT(fallback, PSP_TITANIA_CELLS + 2 * pool->wide);
         } else {
             psp_gfx_dl_prepare_batch_matrices(ctx);
+            modelview = &ctx->alignedMatrices.modelview.m[0][0];
             n64psp_mat4f_mul(&transform, &ctx->alignedMatrices.projection, &ctx->alignedMatrices.modelview);
             body = psp_titania_classify(&packed->body, &transform, side);
             for (group = 0; group < PSP_TITANIA_GROUPS; group++) {
@@ -211,39 +234,47 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
             for (; group < groups; group++) {
                 classes[group] = psp_titania_classify(&packed->wings[group - PSP_TITANIA_GROUPS], &transform, side);
             }
-            for (group = 0; group < PSP_TITANIA_GROUPS;) {
+            for (group = 0; group < groups;) {
                 unsigned first = group++;
                 int kind = classes[first];
-                unsigned start, end;
+                unsigned start, end, vertex;
 
-                while (group < PSP_TITANIA_GROUPS && classes[group] == kind) group++;
-                start = sTitaniaCellEdges[first];
-                end = sTitaniaCellEdges[group];
-                if (kind == TITANIA_NATIVE) {
-                    psp_titania_draw_strip(ctx, packed->vertices + 2 + start * 2, end - start, &state, lighting, &uv);
-                } else if (kind == TITANIA_COMPAT) {
-                    psp_titania_compat_core(ctx, core, start, end);
-                    TITANIA_COUNT(fallback, end - start);
+                if (first < PSP_TITANIA_GROUPS) {
+                    while (group < PSP_TITANIA_GROUPS && classes[group] == kind) group++;
+                    start = sTitaniaCellEdges[first];
+                    end = sTitaniaCellEdges[group];
+                    vertex = 2 + start * 2;
                 } else {
+                    start = first - PSP_TITANIA_GROUPS;
+                    end = start + 1;
+                    vertex = start * (PSP_TITANIA_VERTICES - 4);
+                }
+                if (kind == TITANIA_NATIVE && !bound) {
+                    psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+                    bound = PspGfxBackendGu_BeginTerrain(&state, lighting, &uv, &savedScissor);
+                }
+                if (kind == TITANIA_NATIVE && bound) {
+                    psp_titania_append_strip(&strip, vertex, end - start);
+                } else if (kind == TITANIA_CULL) {
                     TITANIA_COUNT(culled, end - start);
-                }
-            }
-            for (; group < groups; group++) {
-                unsigned right = group - PSP_TITANIA_GROUPS;
-
-                if (classes[group] == TITANIA_NATIVE) {
-                    psp_titania_draw_strip(ctx, packed->vertices + right * (PSP_TITANIA_VERTICES - 4),
-                                           1, &state, lighting, &uv);
-                } else if (classes[group] == TITANIA_COMPAT) {
-                    psp_titania_compat_wing(ctx, core, (const Vtx*)child[31].words.w1, right);
-                    TITANIA_COUNT(fallback, 1);
                 } else {
-                    TITANIA_COUNT(culled, 1);
+                    const Vtx* core = (const Vtx*)child[0].words.w1;
+
+                    if (strip.count) psp_titania_draw_strip(packed->vertices, &strip, modelview);
+                    if (bound) PspGfxBackendGu_EndTerrain(savedScissor);
+                    bound = 0;
+                    if (first < PSP_TITANIA_GROUPS) {
+                        psp_titania_compat_core(ctx, core, start, end);
+                    } else {
+                        psp_titania_compat_wing(ctx, core, (const Vtx*)child[31].words.w1, start);
+                    }
+                    TITANIA_COUNT(fallback, end - start);
                 }
             }
+            if (strip.count) psp_titania_draw_strip(packed->vertices, &strip, modelview);
         }
         psp_gfx_dl_handle_pop_mtx(ctx);
-        ctx->stats.commandCount += 3;
+        ctx->stats.commandCount++;
     }
     return 1;
 }
