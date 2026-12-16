@@ -17,8 +17,11 @@ cp "${PSP_KCALL:-build/psp/unified/kcall.prx}" "$app/"
     cd "$app"
     sha256sum EBOOT.PBP starfox64.psp.prx kcall.prx
 ) > "$out/sha256.txt"
-cp "$build/native-package-report.json" "$out/"
+if [[ -f "$build/native-package-report.json" ]]; then cp "$build/native-package-report.json" "$out/"; fi
 git rev-parse HEAD > "$out/source-head.txt"
+if [[ -x ${PSPDEV:-}/bin/psp-nm ]]; then
+    "$PSPDEV/bin/psp-nm" -S -n --defined-only "$build/starfox64.psp.elf" > "$out/symbols.nm"
+fi
 
 modules() {
     local log=$1
@@ -39,9 +42,19 @@ for mode in "$@"; do
     case "$scene" in
         M|O|H) wait_seconds=120 ;;
         A) wait_seconds=250 ;;
+        D|J|K) wait_seconds=${PACE_TIMEOUT:-240} ;;
         B|T|I|S|G|R|X|W|Y|Z|C) wait_seconds=75 ;;
         *) printf 'Unknown fixture %s\n' "$mode" >&2; exit 2 ;;
     esac
+    if [[ $scene == D || $scene == J || $scene == K ]]; then
+        first=${PACE_FIRST:-2400}
+        last=${PACE_LAST:-2960}
+        if [[ ! $first =~ ^[1-9][0-9]*$ || ! $last =~ ^[1-9][0-9]*$ ]] ||
+           ((last <= first || (!(flags & 2048) && last - first > 560))); then
+            printf 'Invalid capture window %s to %s for %s\n' "$first" "$last" "$mode" >&2
+            exit 2
+        fi
+    fi
     arm=$out/$mode
     mkdir "$arm"
     modules "$arm/modules.log"
@@ -60,9 +73,13 @@ for mode in "$@"; do
     printf '%s\n' version=2 "graphics_backend=$backend" "graphics_quality=$quality" "audio_mode=$audio" ge_lighting=powered \
         ge_side_clip=off ge_persistent_vertices=on > "$app/sf64-settings.cfg"
     cp "$app/sf64-settings.cfg" "$arm/"
-    printf '%s\n' "$mode" > "$host/frame-pacing-mode.txt"
+    if [[ $scene == D || $scene == J || $scene == K ]]; then
+        printf '%s%s %s %s\n' "$scene" "$flags" "$first" "$last" > "$host/frame-pacing-mode.txt"
+    else
+        printf '%s\n' "$mode" > "$host/frame-pacing-mode.txt"
+    fi
     cp "$host/frame-pacing-mode.txt" "$arm/"
-    for file in frame-pacing.bin frame-pacing.done ge-reentry.done; do
+    for file in frame-pacing.bin frame-pacing.done ge-reentry.done actor-geometry.csv; do
         if [[ -e "$host/$file" ]]; then mv "$host/$file" "$arm/prior-$file"; fi
     done
     for file in "$host"/ge-view-*.rgb565; do
@@ -80,6 +97,7 @@ for mode in "$@"; do
     done
     [[ -s "$host/frame-pacing.done" ]]
     mv "$host/frame-pacing.bin" "$host/frame-pacing.done" "$host/frame-pacing-mode.txt" "$arm/"
+    if [[ -f "$host/actor-geometry.csv" ]]; then mv "$host/actor-geometry.csv" "$arm/"; fi
     for file in "$host"/ge-view-*.rgb565; do
         if [[ -f "$file" ]]; then mv "$file" "$arm/"; fi
     done

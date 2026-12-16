@@ -110,10 +110,13 @@ endif
 
 ifdef GE_WIDE
 GE_DIR := experiments/ge-optimisation
-$(addprefix $(BUILD_DIR)/,src/psp/renderer_bridge.o src/psp/settings.o src/engine/fox_display.o \
+$(addprefix $(BUILD_DIR)/,src/psp/renderer_bridge.o src/psp/settings.o src/engine/fox_display.o src/engine/fox_edisplay.o \
     src/overlays/ovl_i5/fox_ground.o src/psp/gfx/gfx_psp_dl.o): CFLAGS += -DWORLD_GE_WIDE
 $(BUILD_DIR)/src/psp/renderer_bridge.o: CFLAGS += -DWORLD_GE_TRIAL
-$(BUILD_DIR)/src/sys/sys_main.o: CFLAGS += -std=gnu99
+$(BUILD_DIR)/src/sys/sys_main.o: CFLAGS += -std=gnu99 -DWORLD_GE_WIDE
 $(BUILD_DIR)/src/psp/renderer_bridge.o: $(GE_DIR)/capture.inc.c
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(GE_DIR)/wide-trace.inc.c
+$(addprefix $(BUILD_DIR)/,src/psp/renderer_bridge.o src/psp/gfx/gfx_psp_dl.o \
+    src/psp/gfx/gfx_psp_backend_gu.o src/engine/fox_edisplay.o): experiments/actor-geometry/audit.h
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: experiments/actor-geometry/audit.inc.c $(GEN)/gfx_psp_retained_mesh.inc.c
 endif

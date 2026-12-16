@@ -39,6 +39,17 @@ enum {
     PACE_GE_INPUTS,
     PACE_GE_SIGNATURE,
     PACE_GE_SCENE,
+    PACE_DRAW_GENERATION,
+    PACE_TITANIA_PROGRESS,
+    PACE_TITANIA_AUDIO,
+    PACE_TITANIA_OBJECT_SOURCES,
+    PACE_TITANIA_ME_FAULT,
+    PACE_TITANIA_PCM,
+    PACE_TITANIA_FIGHTER,
+    PACE_GE_ACTOR,
+    PACE_GE_ACTOR_STATE,
+    PACE_GE_ACTOR_PHASES,
+    PACE_GE_ACTOR_DRAWS,
 };
 
 extern volatile int gPaceActive;
@@ -58,6 +69,11 @@ void Pace_Boundary(void);
 int Pace_RefillShields(void);
 void Pace_GeDispatch(unsigned tick, unsigned replay, unsigned signature);
 int Pace_GeSteering(void);
+int Pace_TitaniaFixture(void);
+int Pace_TitaniaAudit(void);
+int Pace_TitaniaCaptureEnding(void);
+int Pace_TitaniaFighterEnabled(void);
+unsigned Pace_ActorOptions(void);
 extern volatile unsigned gPaceTitaniaRuns;
 
 #endif

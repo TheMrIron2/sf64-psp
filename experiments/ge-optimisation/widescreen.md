@@ -213,3 +213,9 @@ screen had the FPS overlay visible. Runtime reads confirmed 16:9,
 GU Fast, active Async audio, 6,336 bytes queued and no ME error.
 The release was left running on the Go. Campaign performance figures
 above come from the instrumented build.
+
+The later [actor study](../actor-geometry/README.md) found that the forced
+fixture entry skipped the normal mission audio spec. Nonzero PCM in a
+successful block could be an effectively silent DC offset. The corrected
+fixture loads Titania's audio spec. Both the PCM waveform and manual listening
+confirmed sound. The earlier preview's independent ME retirement remains open.

@@ -27,6 +27,8 @@ if ge_wide:
 
     for source, hooks in runpy.run_path('experiments/ge-optimisation/wide_hooks.py')['HOOKS'].items():
         HOOKS.setdefault(source, []).extend(hooks)
+    for source, hooks in runpy.run_path('experiments/actor-geometry/hooks.py')['HOOKS'].items():
+        HOOKS.setdefault(source, []).extend(hooks)
 
 capture = not pacing and os.environ.get('NATIVE_CORNERIA_CAPTURE') == '1'
 draw_profile = capture and os.environ.get('NATIVE_AQUAS_DRAW_PROFILE') == '1'
@@ -43,8 +45,10 @@ exp = 'experiments/native-bolse'
 aquas_header = f'#include "{exp}/aquas-capture.h"\n'
 def edit(source, changes):
     data = Path(source).read_text()
-    for old, new in [*changes, *HOOKS.get(source, ())]:
-        expected = 6 if source == 'src/engine/fox_bg.c' and 'gSPDisplayList(gMasterDisp++, aCoGroundOnRailsDL)' in old else 1
+    for old, new, *count in [*changes, *HOOKS.get(source, ())]:
+        expected = count[0] if count else (
+            6 if source == 'src/engine/fox_bg.c' and 'gSPDisplayList(gMasterDisp++, aCoGroundOnRailsDL)' in old else 1
+        )
         if data.count(old) != expected:
             raise ValueError((source, old))
         data = data.replace(old, new)
@@ -53,6 +57,9 @@ def edit(source, changes):
     p = out / Path(source).name
     if not p.exists() or p.read_text() != data:
         p.write_text(data)
+
+if ge_wide:
+    edit('src/psp/gfx/gfx_psp_retained_mesh.inc.c', [])
 
 if not manual or capture:
     edit('src/mods/levelselect.c', [('static PlanetId sPlanetArray', f'#include "{exp}/seed.inc.c"\nstatic PlanetId sPlanetArray'),

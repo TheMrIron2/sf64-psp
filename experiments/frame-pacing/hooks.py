@@ -8,6 +8,9 @@ HOOKS = {
         ('    Game_SetGameState();\n\n    if (gGameStandby)',
          '''    int fixtureLevel = gSysFrameCount == 180 && gGameState != GSTATE_PLAY ? Pace_BootLevel() : -1;
     if (fixtureLevel >= 0) {
+        extern void Map_LevelStart_AudioSpecSetup(LevelId level);
+
+        Map_LevelStart_AudioSpecSetup(fixtureLevel);
         gNextGameState = GSTATE_PLAY;
         gNextLevel = fixtureLevel;
         Rand_SetSeed(1234, 5678, 9012);
@@ -47,6 +50,9 @@ HOOKS = {
         ('        PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_VBLANK_WAIT);\n        if (PspProfiler_ExitRequested())',
          '''        u32 paceWakeAt = gPaceActive ? sceKernelGetSystemTimeLow() : 0;
         PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_VBLANK_WAIT);
+#ifdef WORLD_GE_WIDE
+        if (Pace_TitaniaCaptureEnding()) Graphics_WaitForTask(&taskInFlight, GFX_WAIT_PRESENTATION);
+#endif
         Pace_Boundary();
         if (PspProfiler_ExitRequested())'''),
         ('        schedule = PspFrameScheduler_Advance(&scheduler, currentVi);',

@@ -11,7 +11,17 @@ static unsigned sGeImageTicks[] = {540, 925, 1070
 static u16 sGeImages[2][sizeof(sGeImageTicks) / sizeof(sGeImageTicks[0])][272][480];
 static unsigned sGeImageReady[2][sizeof(sGeImageTicks) / sizeof(sGeImageTicks[0])];
 
+#ifdef WORLD_GE_WIDE
+int ActorAudit_Sample(unsigned* replay) {
+    *replay = sGeReplay;
+    return Pace_TitaniaAudit() && sGeTick % ACTOR_AUDIT_STRIDE == 0;
+}
+#endif
+
 int Pace_GeSteering(void) {
+#ifdef WORLD_GE_WIDE
+    if (Pace_TitaniaFixture()) return sGeSteer;
+#endif
     return sGeSteer && gPaceActive;
 }
 
@@ -19,6 +29,16 @@ void Pace_GeDispatch(unsigned tick, unsigned replay, unsigned signature) {
     sGeTick = tick;
     sGeReplay = replay;
     PACE_EVENT(PACE_GE_SIGNATURE, tick, replay, signature, PspAudioOutput_GetQueuedBytes(), 0);
+#ifdef WORLD_GE_WIDE
+    if (Pace_TitaniaFixture() && !replay && !(tick & 7)) {
+        unsigned audio[6], signal[3];
+
+        Pace_GeOutputStats(audio);
+        Pace_GePcmStats(signal);
+        PACE_EVENT(PACE_TITANIA_AUDIO, audio[1], audio[3], audio[4], audio[5], PspAudioMe_GetLastError());
+        PACE_EVENT(PACE_TITANIA_PCM, signal[0], signal[1], signal[2], 0, 0);
+    }
+#endif
 }
 
 static void Pace_GeImage(void) {
@@ -28,7 +48,7 @@ static void Pace_GeImage(void) {
         int stride, format;
         const u16* pixels;
 
-        if (sGeTick != sGeImageTicks[i] || sGeImageReady[sGeReplay][i]) continue;
+        if (!sGeImageTicks[i] || sGeTick != sGeImageTicks[i] || sGeImageReady[sGeReplay][i]) continue;
         pixels = PspGfxDevice_GetOverlayFrameBuffer(&stride, &format);
         if (!pixels || stride < 480 || format != PSP_DISPLAY_PIXEL_FORMAT_565) {
             void* framebuffer = NULL;
