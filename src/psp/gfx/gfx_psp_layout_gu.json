@@ -1,7 +1,7 @@
 {
   "description": "Hardware validated GU release order Title 14.6-14.8 ms Venom approximately 18.7 ms",
   "provenance": "Archived profiles and census; retained helpers are structural additions; no new runtime profile or cache simulation",
-  "pinned_end": 185472,
+  "pinned_end": 185984,
   "chunks": [
     {
       "section": ".text",
@@ -41,6 +41,116 @@
       "group": "bootstrap",
       "kind": "startup",
       "owner": "crtbegin.o"
+    },
+    {
+      "section": ".text.PspGfxRetainedSource_Get",
+      "address": 960,
+      "slot": 192,
+      "functions": [{"name": "PspGfxRetainedSource_Get", "size": 180, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_retained_sources.o"
+    },
+    {
+      "section": ".text.PspGfxBackendGu_BeginStaticMesh",
+      "address": 1152,
+      "slot": 192,
+      "functions": [{"name": "PspGfxBackendGu_BeginStaticMesh", "size": 140, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_backend_gu.o"
+    },
+    {
+      "section": ".text.PspGfxGuTexture_IsHandleValid",
+      "address": 1344,
+      "slot": 192,
+      "functions": [{"name": "PspGfxGuTexture_IsHandleValid", "size": 160, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_gu_texture.o"
+    },
+    {
+      "section": ".text.psp_gfx_gu_set_matrices",
+      "address": 1536,
+      "slot": 384,
+      "functions": [{"name": "psp_gfx_gu_set_matrices", "size": 344, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_backend_gu.o"
+    },
+    {
+      "section": ".text.PspGfxBackendGu_BeginMeshDraw",
+      "address": 1920,
+      "slot": 768,
+      "functions": [{"name": "PspGfxBackendGu_BeginMeshDraw", "size": 740, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_backend_gu.o"
+    },
+    {
+      "section": ".text.psp_gfx_gu_prepare_native_fog",
+      "address": 2688,
+      "slot": 1152,
+      "functions": [{"name": "psp_gfx_gu_prepare_native_fog", "size": 1128, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_backend_gu.o"
+    },
+    {
+      "section": ".text.psp_gfx_dl_resolve_viewport",
+      "address": 3840,
+      "slot": 576,
+      "functions": [{"name": "psp_gfx_dl_resolve_viewport", "size": 544, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_dl.o"
+    },
+    {
+      "section": ".text.n64psp_modelspace_light_stream_opaque",
+      "address": 4416,
+      "slot": 64,
+      "functions": [{"name": "n64psp_modelspace_light_stream_opaque", "size": 8, "offset": 0}],
+      "group": "core",
+      "kind": "archive",
+      "owner": "libn64psp_math.a",
+      "member": "lighting_api.o"
+    },
+    {
+      "section": ".text.n64psp_modelspace_light_stream_opaque_vfpu",
+      "address": 4480,
+      "slot": 704,
+      "functions": [{"name": "n64psp_modelspace_light_stream_opaque_vfpu", "size": 692, "offset": 0}],
+      "group": "core",
+      "kind": "archive",
+      "owner": "libn64psp_math.a",
+      "member": "lighting_vfpu.o"
+    },
+    {
+      "section": ".text.PspGfxBackendGu_DrawMeshSpan",
+      "address": 5184,
+      "slot": 768,
+      "functions": [{"name": "PspGfxBackendGu_DrawMeshSpan", "size": 752, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_backend_gu.o"
+    },
+    {
+      "section": ".text.psp_gfx_gu_prepare_texture",
+      "address": 5952,
+      "slot": 640,
+      "functions": [{"name": "psp_gfx_gu_prepare_texture", "size": 632, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_backend_gu.o"
+    },
+    {
+      "section": ".text.psp_gfx_dl_retained_cpu_lit_fast.constprop.0",
+      "address": 6592,
+      "slot": 832,
+      "functions": [{"name": "psp_gfx_dl_retained_cpu_lit_fast.constprop.0", "size": 808, "offset": 0}],
+      "group": "core",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_dl.o"
     },
     {
       "section": ".text",
@@ -142,34 +252,19 @@
       "member": "tnl_vfpu.o"
     },
     {
-      "section": ".text.psp_gfx_dl_apply_depth_bias",
-      "address": 10432,
-      "slot": 128,
-      "functions": [
-        {
-          "name": "psp_gfx_dl_apply_depth_bias",
-          "size": 128,
-          "offset": 0
-        }
-      ],
-      "group": "core",
-      "kind": "application",
-      "owner": "src/psp/gfx/gfx_psp_dl.o"
-    },
-    {
-      "section": ".text.psp_gfx_dl_emit_direct_vertex_unchecked",
+      "section": ".text.PspGfxRetainedSource_Find",
       "address": 10560,
       "slot": 256,
       "functions": [
         {
-          "name": "psp_gfx_dl_emit_direct_vertex_unchecked",
-          "size": 224,
+          "name": "PspGfxRetainedSource_Find",
+          "size": 244,
           "offset": 0
         }
       ],
       "group": "core",
       "kind": "application",
-      "owner": "src/psp/gfx/gfx_psp_dl.o"
+      "owner": "src/psp/gfx/gfx_psp_retained_sources.o"
     },
     {
       "section": ".text.psp_gfx_gu_texture_apply_env_blend.isra.0",
@@ -2756,6 +2851,15 @@
       "group": "warm",
       "kind": "application",
       "owner": "src/psp/gfx/gfx_psp_dl.o"
+    },
+    {
+      "section": ".text.psp_gfx_gu_prepare_alpha_blend",
+      "address": 185472,
+      "slot": 512,
+      "functions": [{"name": "psp_gfx_gu_prepare_alpha_blend", "size": 472, "offset": 0}],
+      "group": "warm",
+      "kind": "application",
+      "owner": "src/psp/gfx/gfx_psp_backend_gu.o"
     }
   ]
 }

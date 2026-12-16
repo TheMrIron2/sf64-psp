@@ -583,6 +583,11 @@ static PspGfxDlContext sPspGfxDlContext;
 #if PSP_GFX_BACKEND_GU
 static PspGfxGuMeshLighting sPspGfxDlRetainedLighting;
 static int sPspGfxDlRetainedLightingValid;
+static int sPspGfxDlDeferredSlotsActive;
+static void psp_gfx_dl_deferred_clear(PspGfxDlContext* ctx, u32 first, u32 count);
+static void psp_gfx_dl_deferred_check_tri(PspGfxDlContext* ctx, u8 a, u8 b, u8 c);
+static void psp_gfx_dl_deferred_check_tri2(PspGfxDlContext* ctx, u8 a0, u8 b0, u8 c0, u8 a1, u8 b1, u8 c1);
+static void psp_gfx_dl_deferred_reset(void);
 #endif
 
 #if PSP_RENDERER_DIAGNOSTICS
@@ -805,7 +810,7 @@ static u8 psp_gfx_dl_remap_lighting(float value) {
         return 255;
     }
 
-    return gPspGfxColorTransferLut[(u8) value];
+    return gPspGfxColorTransferLut[(u32) value];
 }
 
 static u8 psp_gfx_dl_float_to_u8(float value) {
@@ -1762,6 +1767,9 @@ static void psp_gfx_dl_prepare_batch_matrices(PspGfxDlContext* ctx) {
     int modelviewChanged =
         !ctx->alignedMatricesValid ||
         (ctx->cachedModelviewSerial != ctx->modelviewSerial);
+    int projectionChanged =
+        !ctx->alignedMatricesValid ||
+        (ctx->cachedProjectionSerial != ctx->projectionSerial);
 
     if (modelviewChanged) {
         if (ctx->hasModelview) {
@@ -1776,9 +1784,7 @@ static void psp_gfx_dl_prepare_batch_matrices(PspGfxDlContext* ctx) {
         ctx->cachedModelviewSerial = ctx->modelviewSerial;
     }
 
-    if (ctx->alignedMatricesValid &&
-        !modelviewChanged &&
-        (ctx->cachedProjectionSerial == ctx->projectionSerial)) {
+    if (!projectionChanged) {
         return;
     }
 
@@ -3793,6 +3799,11 @@ static void psp_gfx_dl_trace_triangle(PspGfxDlContext* ctx, const Gfx* cmd, u32 
         return;
     }
     ctx->traceDrawIndex++;
+#if PSP_GFX_BACKEND_GU
+    if (__builtin_expect(sPspGfxDlDeferredSlotsActive, 0)) {
+        psp_gfx_dl_deferred_check_tri(ctx, a, b, c);
+    }
+#endif
     if (!psp_gfx_dl_vertex_is_valid(ctx, a) || !psp_gfx_dl_vertex_is_valid(ctx, b) ||
         !psp_gfx_dl_vertex_is_valid(ctx, c)) {
         if (psp_gfx_dl_trace_state(ctx, "tri-invalid", cmd, depth, 1, 0, 0.0f, 0.0f)) {
@@ -3906,6 +3917,11 @@ static PspProfileTriOutcome psp_gfx_dl_classify_triangle_outcome(PspGfxDlContext
     u8 sharedClipCode;
     u8 combinedClipCode;
 
+#if PSP_GFX_BACKEND_GU
+    if (__builtin_expect(sPspGfxDlDeferredSlotsActive, 0)) {
+        psp_gfx_dl_deferred_check_tri(ctx, a, b, c);
+    }
+#endif
     if (!psp_gfx_dl_vertex_is_valid(ctx, a) || !psp_gfx_dl_vertex_is_valid(ctx, b) ||
         !psp_gfx_dl_vertex_is_valid(ctx, c)) {
         return PSP_PROFILE_TRI_OUTCOME_INVALID;
@@ -4086,9 +4102,15 @@ static void psp_gfx_dl_vertex_color_u8(PspGfxDlContext* ctx, const PspGfxDlVerte
         *b = ctx->primitiveB;
         *a = ctx->primitiveA;
     } else if (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_PRIM_ALPHA) {
-        *r = (src->r * ctx->primitiveR) / 255U;
-        *g = (src->g * ctx->primitiveG) / 255U;
-        *b = (src->b * ctx->primitiveB) / 255U;
+        if ((ctx->primitiveR & ctx->primitiveG & ctx->primitiveB) == 255U) {
+            *r = src->r;
+            *g = src->g;
+            *b = src->b;
+        } else {
+            *r = (src->r * ctx->primitiveR) / 255U;
+            *g = (src->g * ctx->primitiveG) / 255U;
+            *b = (src->b * ctx->primitiveB) / 255U;
+        }
         *a = ctx->primitiveA;
     } else if (ctx->combineMode == PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND) {
         if (psp_gfx_dl_baked_env_blend_texture_enabled(ctx)) {
@@ -4133,13 +4155,22 @@ psp_gfx_dl_build_direct_pair_colors(PspGfxDlContext* ctx, const PspGfxDlVertex* 
             dst[i].color = color;
         }
     } else if (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_PRIM_ALPHA) {
-        for (i = 0; i < 6; i++) {
-            const PspGfxDlVertex* src = vertices[i];
-            u32 r = (src->r * ctx->primitiveR) / 255U;
-            u32 g = (src->g * ctx->primitiveG) / 255U;
-            u32 b = (src->b * ctx->primitiveB) / 255U;
+        if ((ctx->primitiveR & ctx->primitiveG & ctx->primitiveB) == 255U) {
+            for (i = 0; i < 6; i++) {
+                const PspGfxDlVertex* src = vertices[i];
 
-            dst[i].color = psp_gfx_dl_pack_rgba_u8(r, g, b, ctx->primitiveA, ctx->batchPremultiplied);
+                dst[i].color = psp_gfx_dl_pack_rgba_u8(src->r, src->g, src->b, ctx->primitiveA,
+                                                       ctx->batchPremultiplied);
+            }
+        } else {
+            for (i = 0; i < 6; i++) {
+                const PspGfxDlVertex* src = vertices[i];
+                u32 r = (src->r * ctx->primitiveR) / 255U;
+                u32 g = (src->g * ctx->primitiveG) / 255U;
+                u32 b = (src->b * ctx->primitiveB) / 255U;
+
+                dst[i].color = psp_gfx_dl_pack_rgba_u8(r, g, b, ctx->primitiveA, ctx->batchPremultiplied);
+            }
         }
     } else if (ctx->combineMode == PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND) {
         u32 r = ctx->environmentR;
@@ -4214,22 +4245,30 @@ static void psp_gfx_dl_emit_direct_vertex(PspGfxDlContext* ctx, const PspGfxDlVe
     ctx->batchCount++;
     psp_gfx_dl_mark_batch_component(ctx);
 
+    float x;
+    float y;
+    float z;
+
     if (ctx->batchPretransformed) {
         float inverseW = 1.0f / src->clipW;
 
-        dst->x = src->clipX * inverseW;
-        dst->y = src->clipY * inverseW;
-        dst->z = src->clipZ * inverseW;
+        x = src->clipX * inverseW;
+        y = src->clipY * inverseW;
+        z = src->clipZ * inverseW;
     } else {
-        dst->x = src->viewX;
-        dst->y = src->viewY;
-        dst->z = src->viewZ;
+        x = src->viewX;
+        y = src->viewY;
+        z = src->viewZ;
     }
-    psp_gfx_dl_apply_depth_bias(ctx, &dst->z);
+    psp_gfx_dl_apply_depth_bias(ctx, &z);
     psp_gfx_dl_vertex_color_u8(ctx, src, &r, &g, &b, &a);
-    dst->color = psp_gfx_dl_pack_rgba_u8(r, g, b, a, ctx->batchPremultiplied);
+    // Write fields in ascending address order for uncached GU burst combining
     dst->u = (float) src->s * ctx->textureUvMulS + ctx->textureUvAddS;
     dst->v = (float) src->t * ctx->textureUvMulT + ctx->textureUvAddT;
+    dst->color = psp_gfx_dl_pack_rgba_u8(r, g, b, a, ctx->batchPremultiplied);
+    dst->x = x;
+    dst->y = y;
+    dst->z = z;
 }
 
 static void psp_gfx_dl_emit_direct_triangle(PspGfxDlContext* ctx, const PspGfxDlVertex* a,
@@ -4247,36 +4286,6 @@ static int psp_gfx_dl_triangle_pretransformed(const PspGfxDlContext* ctx, const 
     return !ctx->hasProjection || (a->projectionSerial == 0) ||
            (a->projectionSerial != b->projectionSerial) ||
            (a->projectionSerial != c->projectionSerial);
-}
-
-static void psp_gfx_dl_build_direct_vertex(PspGfxDlContext* ctx, const PspGfxDlVertex* src,
-                                           PspGfxVertex* dst) {
-    if (ctx->batchPretransformed) {
-        float inverseW = 1.0f / src->clipW;
-
-        dst->x = src->clipX * inverseW;
-        dst->y = src->clipY * inverseW;
-        dst->z = src->clipZ * inverseW;
-    } else {
-        dst->x = src->viewX;
-        dst->y = src->viewY;
-        dst->z = src->viewZ;
-    }
-    psp_gfx_dl_apply_depth_bias(ctx, &dst->z);
-    dst->u = (float) src->s * ctx->textureUvMulS + ctx->textureUvAddS;
-    dst->v = (float) src->t * ctx->textureUvMulT + ctx->textureUvAddT;
-}
-
-static void psp_gfx_dl_emit_direct_vertex_unchecked(PspGfxDlContext* ctx, const PspGfxDlVertex* src) {
-    PspGfxVertex* dst = &PSP_GFX_DL_BATCH[ctx->batchCount];
-
-#if PSP_ORIGINAL_FOG
-    PSP_GFX_DL_BATCH_FOG_ALPHA[ctx->batchCount] = src->state.fields.fogAlpha;
-#endif
-    ctx->batchCount++;
-
-    psp_gfx_dl_mark_batch_component(ctx);
-    psp_gfx_dl_build_direct_vertex(ctx, src, dst);
 }
 
 #if PSP_GFX_DL_HOT_STATS
@@ -4332,6 +4341,11 @@ static int psp_gfx_dl_try_emit_tri2_direct_pair(PspGfxDlContext* ctx, u8 a0, u8 
     int mixedCull;
     u32 emittedVertexCount;
 
+#if PSP_GFX_BACKEND_GU
+    if (__builtin_expect(sPspGfxDlDeferredSlotsActive, 0)) {
+        psp_gfx_dl_deferred_check_tri2(ctx, a0, b0, c0, a1, b1, c1);
+    }
+#endif
     if (!psp_gfx_dl_vertex_is_valid(ctx, a0) || !psp_gfx_dl_vertex_is_valid(ctx, b0) ||
         !psp_gfx_dl_vertex_is_valid(ctx, c0) || !psp_gfx_dl_vertex_is_valid(ctx, a1) ||
         !psp_gfx_dl_vertex_is_valid(ctx, b1) || !psp_gfx_dl_vertex_is_valid(ctx, c1)) {
@@ -4475,19 +4489,64 @@ static int psp_gfx_dl_try_emit_tri2_direct_pair(PspGfxDlContext* ctx, u8 a0, u8 
         }
     }
     PspHwCounterProfile_InnerScopeBegin(PSP_HW_SCOPE_BATCH);
-    if (mixedCull) {
-        psp_gfx_dl_build_direct_triangle_colors(ctx, emittedVertices, &PSP_GFX_DL_BATCH[ctx->batchCount]);
-    } else {
-        psp_gfx_dl_build_direct_pair_colors(ctx, vertices, &PSP_GFX_DL_BATCH[ctx->batchCount]);
-    }
     psp_gfx_dl_update_texture_uv_coefficients(ctx);
-    psp_gfx_dl_emit_direct_vertex_unchecked(ctx, emittedVertices[0]);
-    psp_gfx_dl_emit_direct_vertex_unchecked(ctx, emittedVertices[1]);
-    psp_gfx_dl_emit_direct_vertex_unchecked(ctx, emittedVertices[2]);
-    if (!mixedCull) {
-        psp_gfx_dl_emit_direct_vertex_unchecked(ctx, emittedVertices[3]);
-        psp_gfx_dl_emit_direct_vertex_unchecked(ctx, emittedVertices[4]);
-        psp_gfx_dl_emit_direct_vertex_unchecked(ctx, emittedVertices[5]);
+    {
+        u32 colors[6];
+        PspGfxVertex* dstBase = &PSP_GFX_DL_BATCH[ctx->batchCount];
+        float uvMulS = ctx->textureUvMulS;
+        float uvAddS = ctx->textureUvAddS;
+        float uvMulT = ctx->textureUvMulT;
+        float uvAddT = ctx->textureUvAddT;
+        int pretransformed = ctx->batchPretransformed;
+        int depthBias = ctx->batchDepthBias;
+        u32 vi;
+
+        if (mixedCull) {
+            PspGfxVertex tmp[3];
+            psp_gfx_dl_build_direct_triangle_colors(ctx, emittedVertices, tmp);
+            colors[0] = tmp[0].color;
+            colors[1] = tmp[1].color;
+            colors[2] = tmp[2].color;
+        } else {
+            PspGfxVertex tmp[6];
+            psp_gfx_dl_build_direct_pair_colors(ctx, vertices, tmp);
+            colors[0] = tmp[0].color;
+            colors[1] = tmp[1].color;
+            colors[2] = tmp[2].color;
+            colors[3] = tmp[3].color;
+            colors[4] = tmp[4].color;
+            colors[5] = tmp[5].color;
+        }
+        for (vi = 0; vi < emittedVertexCount; vi++) {
+            const PspGfxDlVertex* src = emittedVertices[vi];
+            PspGfxVertex* dst = &dstBase[vi];
+            float x, y, z;
+
+#if PSP_ORIGINAL_FOG
+            PSP_GFX_DL_BATCH_FOG_ALPHA[ctx->batchCount + vi] = src->state.fields.fogAlpha;
+#endif
+            if (pretransformed) {
+                float inverseW = 1.0f / src->clipW;
+                x = src->clipX * inverseW;
+                y = src->clipY * inverseW;
+                z = src->clipZ * inverseW;
+            } else {
+                x = src->viewX;
+                y = src->viewY;
+                z = src->viewZ;
+            }
+            if (depthBias) {
+                psp_gfx_dl_apply_depth_bias(ctx, &z);
+            }
+            dst->u = (float) src->s * uvMulS + uvAddS;
+            dst->v = (float) src->t * uvMulT + uvAddT;
+            dst->color = colors[vi];
+            dst->x = x;
+            dst->y = y;
+            dst->z = z;
+        }
+        ctx->batchCount += emittedVertexCount;
+        psp_gfx_dl_mark_batch_component(ctx);
     }
     PspHwCounterProfile_InnerScopeEnd(PSP_HW_SCOPE_BATCH);
     PspProfiler_CountTriangleResult(mixedCull ? 1 : 2, mixedCull ? 1 : 0, 0, 0, mixedCull ? 1 : 2);
@@ -4892,6 +4951,11 @@ static void psp_gfx_dl_emit_tri(PspGfxDlContext* ctx, u8 a, u8 b, u8 c) {
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_BATCH_CONSTRUCTION);
 #if PROFILE_TRIVIAL_REJECTS
     PspProfiler_CountTrivialRejectCost(PSP_PROFILE_TRIVIAL_REJECT_COST_GENERIC_TRI_INVOCATIONS, 1);
+#endif
+#if PSP_GFX_BACKEND_GU
+    if (__builtin_expect(sPspGfxDlDeferredSlotsActive, 0)) {
+        psp_gfx_dl_deferred_check_tri(ctx, a, b, c);
+    }
 #endif
     if (!psp_gfx_dl_vertex_is_valid(ctx, a) || !psp_gfx_dl_vertex_is_valid(ctx, b) ||
         !psp_gfx_dl_vertex_is_valid(ctx, c)) {
@@ -5655,67 +5719,56 @@ static void psp_gfx_dl_apply_combine_effects(PspGfxDlContext* ctx, PspGfxDlCombi
     }
 }
 
-static void psp_gfx_dl_handle_set_combine(PspGfxDlContext* ctx, const Gfx* gfx) {
-    u32 mux0 = gfx->words.w0 & 0x00FFFFFF;
-    u32 mux1 = gfx->words.w1;
-    PspGfxDlCombineMode oldCombineMode = ctx->combineMode;
-    int oldCombineUsesTextureAlpha = ctx->combineUsesTextureAlpha;
-
-#if PSP_RENDERER_DIAGNOSTICS
-    ctx->combineMux0 = mux0;
-    ctx->combineMux1 = mux1;
-    psp_gfx_dl_combine_cache_note(mux0, mux1);
-#endif
-
+static void psp_gfx_dl_classify_combine(u32 mux0, u32 mux1, PspGfxDlCombineMode* mode, int* usesTextureAlpha) {
     if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_TEXEL0, G_CCMUX_0, G_CCMUX_SHADE,
                                           G_CCMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_TEXEL0) &&
         psp_gfx_dl_combine_cycle1_matches(mux0, mux1, G_CCMUX_COMBINED, G_CCMUX_0, G_CCMUX_PRIMITIVE,
                                           G_CCMUX_0, G_ACMUX_COMBINED, G_ACMUX_0, G_ACMUX_PRIMITIVE,
                                           G_ACMUX_0)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_MODULATE_SHADE_PRIM_ALPHA;
-        ctx->combineUsesTextureAlpha = 1;
+        *mode = PSP_GFX_DL_COMBINE_MODULATE_SHADE_PRIM_ALPHA;
+        *usesTextureAlpha = 1;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_0, G_CCMUX_0, G_CCMUX_0, G_CCMUX_SHADE,
                                           G_ACMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_SHADE)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_SHADE;
-        ctx->combineUsesTextureAlpha = 0;
+        *mode = PSP_GFX_DL_COMBINE_SHADE;
+        *usesTextureAlpha = 0;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_0, G_CCMUX_0, G_CCMUX_0,
                                                  G_CCMUX_PRIMITIVE, G_ACMUX_0, G_ACMUX_0, G_ACMUX_0,
                                                  G_ACMUX_PRIMITIVE)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_PRIMITIVE;
-        ctx->combineUsesTextureAlpha = 0;
+        *mode = PSP_GFX_DL_COMBINE_PRIMITIVE;
+        *usesTextureAlpha = 0;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_0, G_CCMUX_0, G_CCMUX_0, G_CCMUX_TEXEL0,
                                                  G_ACMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_SHADE)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_DECAL_RGB;
-        ctx->combineUsesTextureAlpha = 0;
+        *mode = PSP_GFX_DL_COMBINE_DECAL_RGB;
+        *usesTextureAlpha = 0;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_0, G_CCMUX_0, G_CCMUX_0, G_CCMUX_TEXEL0,
                                                  G_ACMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_TEXEL0)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_DECAL_RGBA;
-        ctx->combineUsesTextureAlpha = 1;
+        *mode = PSP_GFX_DL_COMBINE_DECAL_RGBA;
+        *usesTextureAlpha = 1;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_TEXEL0, G_CCMUX_0, G_CCMUX_SHADE,
                                                  G_CCMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_SHADE)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_MODULATE_SHADE_ALPHA;
-        ctx->combineUsesTextureAlpha = 0;
+        *mode = PSP_GFX_DL_COMBINE_MODULATE_SHADE_ALPHA;
+        *usesTextureAlpha = 0;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_TEXEL0, G_CCMUX_0, G_CCMUX_SHADE,
                                                  G_CCMUX_0, G_ACMUX_TEXEL0, G_ACMUX_0, G_ACMUX_SHADE,
                                                  G_ACMUX_0)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_MODULATE_SHADE_ALPHA;
-        ctx->combineUsesTextureAlpha = 1;
+        *mode = PSP_GFX_DL_COMBINE_MODULATE_SHADE_ALPHA;
+        *usesTextureAlpha = 1;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_TEXEL0, G_CCMUX_0, G_CCMUX_SHADE,
                                                  G_CCMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_TEXEL0)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA;
-        ctx->combineUsesTextureAlpha = 1;
+        *mode = PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA;
+        *usesTextureAlpha = 1;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_TEXEL0, G_CCMUX_0, G_CCMUX_PRIMITIVE,
                                                  G_CCMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_0,
                                                  G_ACMUX_PRIMITIVE)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA;
-        ctx->combineUsesTextureAlpha = 0;
+        *mode = PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA;
+        *usesTextureAlpha = 0;
     } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_TEXEL0, G_CCMUX_0, G_CCMUX_PRIMITIVE,
                                                  G_CCMUX_0, G_ACMUX_TEXEL0, G_ACMUX_0, G_ACMUX_PRIMITIVE,
                                                  G_ACMUX_0) ||
                psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_TEXEL0, G_CCMUX_0, G_CCMUX_PRIMITIVE,
                                                  G_CCMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_0, G_ACMUX_TEXEL0)) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA;
-        ctx->combineUsesTextureAlpha = 1;
+        *mode = PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA;
+        *usesTextureAlpha = 1;
     } else if ((psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_PRIMITIVE, G_CCMUX_ENVIRONMENT,
                                                   G_CCMUX_TEXEL0, G_CCMUX_ENVIRONMENT, G_ACMUX_TEXEL0,
                                                   G_ACMUX_0, G_ACMUX_PRIMITIVE, G_ACMUX_0) &&
@@ -5728,12 +5781,27 @@ static void psp_gfx_dl_handle_set_combine(PspGfxDlContext* ctx, const Gfx* gfx) 
                 psp_gfx_dl_combine_cycle1_matches(mux0, mux1, G_CCMUX_PRIMITIVE, G_CCMUX_ENVIRONMENT,
                                                   G_CCMUX_TEXEL0, G_CCMUX_ENVIRONMENT, G_ACMUX_PRIMITIVE,
                                                   G_ACMUX_ENVIRONMENT, G_ACMUX_TEXEL0, G_ACMUX_ENVIRONMENT))) {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND;
-        ctx->combineUsesTextureAlpha = 1;
+        *mode = PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND;
+        *usesTextureAlpha = 1;
     } else {
-        ctx->combineMode = PSP_GFX_DL_COMBINE_UNKNOWN;
-        ctx->combineUsesTextureAlpha = 1;
+        *mode = PSP_GFX_DL_COMBINE_UNKNOWN;
+        *usesTextureAlpha = 1;
     }
+}
+
+static void psp_gfx_dl_handle_set_combine(PspGfxDlContext* ctx, const Gfx* gfx) {
+    u32 mux0 = gfx->words.w0 & 0x00FFFFFF;
+    u32 mux1 = gfx->words.w1;
+    PspGfxDlCombineMode oldCombineMode = ctx->combineMode;
+    int oldCombineUsesTextureAlpha = ctx->combineUsesTextureAlpha;
+
+#if PSP_RENDERER_DIAGNOSTICS
+    ctx->combineMux0 = mux0;
+    ctx->combineMux1 = mux1;
+    psp_gfx_dl_combine_cache_note(mux0, mux1);
+#endif
+
+    psp_gfx_dl_classify_combine(mux0, mux1, &ctx->combineMode, &ctx->combineUsesTextureAlpha);
     psp_gfx_dl_apply_combine_effects(ctx, oldCombineMode, oldCombineUsesTextureAlpha);
 }
 
@@ -5805,6 +5873,11 @@ static void psp_gfx_dl_load_vertices(PspGfxDlContext* ctx, const Vtx* src, u32 c
     PspHwCounterProfile_InnerScopeBegin(PSP_HW_SCOPE_VERTEX);
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_G_VTX);
     PspProfiler_CountGvtx(count, (ctx->geometryMode & G_LIGHTING) != 0);
+#if PSP_GFX_BACKEND_GU
+    if (__builtin_expect(sPspGfxDlDeferredSlotsActive, 0)) {
+        psp_gfx_dl_deferred_clear(ctx, (u32) v0, count);
+    }
+#endif
 
     lightingLights = sPspGfxDlLightingLights;
     lightingLightCount = ctx->lightCount;
@@ -5887,11 +5960,22 @@ static void psp_gfx_dl_load_vertices(PspGfxDlContext* ctx, const Vtx* src, u32 c
 
     phaseStartUs = PspProfiler_RenderPhaseBegin();
     {
+        int lit = (ctx->geometryMode & G_LIGHTING) != 0;
+        int texgen = (ctx->geometryMode & (G_LIGHTING | G_TEXTURE_GEN)) == (G_LIGHTING | G_TEXTURE_GEN);
+        u32 projSerial = ctx->projectionSerial;
+        u32 reusedRefs = 0;
+
         for (i = 0; i < count; i++) {
+            const Vtx* in = &src[i];
             PspGfxDlVertex* out = &ctx->vertices[v0 + i];
 
-            psp_gfx_dl_set_vertex_projection(ctx, out, projectionSnapshot);
-
+            if ((out->projectionSnapshot == projectionSnapshot) &&
+                (out->projectionSerial == projSerial) &&
+                (projectionSnapshot < PSP_GFX_DL_PROJECTION_SNAPSHOTS)) {
+                reusedRefs++;
+            } else {
+                psp_gfx_dl_set_vertex_projection(ctx, out, projectionSnapshot);
+            }
 
 #if PSP_ORIGINAL_FOG
             out->state.fields.fogAlpha = psp_gfx_dl_calculate_fog_alpha(ctx, out);
@@ -5914,24 +5998,12 @@ static void psp_gfx_dl_load_vertices(PspGfxDlContext* ctx, const Vtx* src, u32 c
                     ctx->minZ = ctx->maxZ = out->z;
                     ctx->hasVertexBounds = 1;
                 } else {
-                    if (out->x < ctx->minX) {
-                        ctx->minX = out->x;
-                    }
-                    if (out->x > ctx->maxX) {
-                        ctx->maxX = out->x;
-                    }
-                    if (out->y < ctx->minY) {
-                        ctx->minY = out->y;
-                    }
-                    if (out->y > ctx->maxY) {
-                        ctx->maxY = out->y;
-                    }
-                    if (out->z < ctx->minZ) {
-                        ctx->minZ = out->z;
-                    }
-                    if (out->z > ctx->maxZ) {
-                        ctx->maxZ = out->z;
-                    }
+                    if (out->x < ctx->minX) ctx->minX = out->x;
+                    if (out->x > ctx->maxX) ctx->maxX = out->x;
+                    if (out->y < ctx->minY) ctx->minY = out->y;
+                    if (out->y > ctx->maxY) ctx->maxY = out->y;
+                    if (out->z < ctx->minZ) ctx->minZ = out->z;
+                    if (out->z > ctx->maxZ) ctx->maxZ = out->z;
                 }
                 if ((out->x < -1.0f) || (out->x > 1.0f) || (out->y < -1.0f) || (out->y > 1.0f) ||
                     (out->z < -1.0f) || (out->z > 1.0f)) {
@@ -5939,25 +6011,11 @@ static void psp_gfx_dl_load_vertices(PspGfxDlContext* ctx, const Vtx* src, u32 c
                 }
             }
 #endif
-        }
-    }
-    PspProfiler_RenderPhaseEnd(PSP_PROFILE_PHASE_G_VTX_POST_TRANSFORM, phaseStartUs);
+            if (lit) {
+                float r = sPspGfxDlLightingOutput[i].x;
+                float g = sPspGfxDlLightingOutput[i].y;
+                float b = sPspGfxDlLightingOutput[i].z;
 
-
-    phaseStartUs = PspProfiler_RenderPhaseBegin();
-    {
-        for (i = 0; i < count; i++) {
-            const Vtx* in = &src[i];
-            PspGfxDlVertex* out = &ctx->vertices[v0 + i];
-
-            if ((ctx->geometryMode & G_LIGHTING) != 0) {
-                float r;
-                float g;
-                float b;
-
-                r = sPspGfxDlLightingOutput[i].x;
-                g = sPspGfxDlLightingOutput[i].y;
-                b = sPspGfxDlLightingOutput[i].z;
                 out->r = psp_gfx_dl_remap_lighting(r);
                 out->g = psp_gfx_dl_remap_lighting(g);
                 out->b = psp_gfx_dl_remap_lighting(b);
@@ -5973,39 +6031,28 @@ static void psp_gfx_dl_load_vertices(PspGfxDlContext* ctx, const Vtx* src, u32 c
                     ctx->lightingRawMin = fminf(ctx->lightingRawMin, fminf(r, fminf(g, b)));
                     ctx->lightingRawMax = fmaxf(ctx->lightingRawMax, fmaxf(r, fmaxf(g, b)));
                 }
-                if (out->g < ctx->lightingMappedMin) {
-                    ctx->lightingMappedMin = out->g;
-                }
-                if (out->b < ctx->lightingMappedMin) {
-                    ctx->lightingMappedMin = out->b;
-                }
-                if (out->r > ctx->lightingMappedMax) {
-                    ctx->lightingMappedMax = out->r;
-                }
-                if (out->g > ctx->lightingMappedMax) {
-                    ctx->lightingMappedMax = out->g;
-                }
-                if (out->b > ctx->lightingMappedMax) {
-                    ctx->lightingMappedMax = out->b;
-                }
+                if (out->g < ctx->lightingMappedMin) ctx->lightingMappedMin = out->g;
+                if (out->b < ctx->lightingMappedMin) ctx->lightingMappedMin = out->b;
+                if (out->r > ctx->lightingMappedMax) ctx->lightingMappedMax = out->r;
+                if (out->g > ctx->lightingMappedMax) ctx->lightingMappedMax = out->g;
+                if (out->b > ctx->lightingMappedMax) ctx->lightingMappedMax = out->b;
 #endif
             } else {
-                /* Unlit shade RGB gets the same transfer the lit path applies via
-                 * psp_gfx_dl_remap_lighting(); every triangle path (direct, tri2,
-                 * generic, clipped) consumes these already-transformed values. */
                 out->r = psp_gfx_color_transfer_u8(in->v.cn[0]);
                 out->g = psp_gfx_color_transfer_u8(in->v.cn[1]);
                 out->b = psp_gfx_color_transfer_u8(in->v.cn[2]);
             }
             out->a = in->v.cn[3];
-            if ((ctx->geometryMode & (G_LIGHTING | G_TEXTURE_GEN)) ==
-                (G_LIGHTING | G_TEXTURE_GEN)) {
+            if (texgen) {
                 out->s = sPspGfxDlTexgenOutput[i].s;
                 out->t = sPspGfxDlTexgenOutput[i].t;
             } else {
                 out->s = in->v.tc[0];
                 out->t = in->v.tc[1];
             }
+        }
+        if (reusedRefs != 0) {
+            ctx->projectionSnapshots[projectionSnapshot].refCount -= reusedRefs;
         }
     }
     PspProfiler_RenderPhaseEnd(PSP_PROFILE_PHASE_G_VTX_ATTRIBUTE_COPY, phaseStartUs);
@@ -6562,6 +6609,185 @@ static unsigned psp_gfx_dl_submit_ia_rows(PspGfxDlContext* ctx, const Gfx* cmd) 
 }
 #endif
 
+#if !PROFILE_HW_COUNTERS && !PSP_RENDERER_DIAGNOSTICS
+typedef struct {
+    u32 clearGeom;
+    u32 setGeom;
+    u32 otherModeLMask;
+    u32 otherModeLVal;
+    u32 otherModeHMask;
+    u32 otherModeHVal;
+    u16 texScaleS;
+    u16 texScaleT;
+    u8 texEnabled;
+    u8 hasTex;
+    u8 hasCombine;
+    u8 combineMode;
+    u8 combineUsesTextureAlpha;
+    u8 commands;
+    u8 valid;
+} PspGfxDlRcpSetupEntry;
+
+static PspGfxDlRcpSetupEntry sPspGfxDlRcpSetupTable[SETUPDL_MAX];
+static int sPspGfxDlRcpSetupReady;
+
+static void psp_gfx_dl_init_rcp_setup_table(void) {
+    u32 row;
+
+    for (row = 0; row < SETUPDL_MAX; row++) {
+        PspGfxDlRcpSetupEntry* entry = &sPspGfxDlRcpSetupTable[row];
+        u32 i;
+        int ok = 0;
+
+        *entry = (PspGfxDlRcpSetupEntry) { 0 };
+        for (i = 0; i < 9; i++) {
+            const Gfx* cmd = &gRcpSetupDLs[row][i];
+            u8 op = psp_gfx_dl_opcode(cmd);
+
+            if (psp_gfx_dl_is_end(op)) {
+                entry->commands = (u8) (i + 1);
+                ok = 1;
+                break;
+            }
+            if (op == G_RDPPIPESYNC) {
+                continue;
+            } else if (op == PSP_GFX_OP_F3D_CLEARGEOMETRYMODE) {
+                entry->clearGeom |= cmd->words.w1;
+                entry->setGeom &= ~cmd->words.w1;
+            } else if (op == PSP_GFX_OP_F3D_SETGEOMETRYMODE) {
+                entry->setGeom |= cmd->words.w1;
+            } else if (op == PSP_GFX_OP_F3D_TEXTURE) {
+                entry->hasTex = 1;
+                entry->texEnabled = (cmd->words.w0 & 0xFF) != G_OFF;
+                entry->texScaleS = (u16) ((cmd->words.w1 >> 16) & 0xFFFF);
+                entry->texScaleT = (u16) (cmd->words.w1 & 0xFFFF);
+            } else if (op == G_SETCOMBINE) {
+                PspGfxDlCombineMode mode;
+                int usesAlpha;
+
+                psp_gfx_dl_classify_combine(cmd->words.w0 & 0x00FFFFFF, cmd->words.w1, &mode, &usesAlpha);
+                entry->hasCombine = 1;
+                entry->combineMode = (u8) mode;
+                entry->combineUsesTextureAlpha = (u8) usesAlpha;
+            } else if (op == PSP_GFX_OP_F3D_SETOTHERMODE_L) {
+                u32 shift = (cmd->words.w0 >> 8) & 0xFF;
+                u32 length = cmd->words.w0 & 0xFF;
+                u32 mask;
+
+                if ((length == 0) || (shift >= 32) || (length > (32 - shift))) break;
+                mask = (length == 32) ? 0xFFFFFFFFU : (((1U << length) - 1U) << shift);
+                entry->otherModeLMask |= mask;
+                entry->otherModeLVal = (entry->otherModeLVal & ~mask) | (cmd->words.w1 & mask);
+            } else if (op == PSP_GFX_OP_F3D_SETOTHERMODE_H) {
+                u32 shift = (cmd->words.w0 >> 8) & 0xFF;
+                u32 length = cmd->words.w0 & 0xFF;
+                u32 mask;
+
+                if ((length == 0) || (shift >= 32) || (length > (32 - shift))) break;
+                mask = (length == 32) ? 0xFFFFFFFFU : (((1U << length) - 1U) << shift);
+                entry->otherModeHMask |= mask;
+                entry->otherModeHVal = (entry->otherModeHVal & ~mask) | (cmd->words.w1 & mask);
+            } else {
+                break;
+            }
+        }
+        entry->valid = (u8) ok;
+    }
+    sPspGfxDlRcpSetupReady = 1;
+}
+
+static int psp_gfx_dl_try_rcp_setup(PspGfxDlContext* ctx, const Gfx* child, u32 depth) {
+    uintptr_t offset = (uintptr_t) child - (uintptr_t) gRcpSetupDLs;
+    u32 row;
+    const PspGfxDlRcpSetupEntry* entry;
+    u32 nextGeom;
+    u32 nextOtherL;
+    u32 nextOtherH;
+
+    if ((offset >= sizeof(gRcpSetupDLs)) || ((offset % sizeof(gRcpSetupDLs[0])) != 0)) {
+        return 0;
+    }
+    if (!sPspGfxDlRcpSetupReady) {
+        psp_gfx_dl_init_rcp_setup_table();
+    }
+    row = (u32) (offset / sizeof(gRcpSetupDLs[0]));
+    entry = &sPspGfxDlRcpSetupTable[row];
+    if (!entry->valid || (depth >= PSP_GFX_DL_MAX_DEPTH) ||
+        (ctx->stats.commandCount > PSP_GFX_DL_MAX_COMMANDS - entry->commands)) {
+        return 0;
+    }
+    if (depth > ctx->stats.maxDepthReached) {
+        ctx->stats.maxDepthReached = depth;
+    }
+    ctx->stats.commandCount += entry->commands;
+
+    if (entry->hasTex) {
+        if (psp_gfx_dl_texture_barrier_has_pending(ctx) && (ctx->textureEnabled != entry->texEnabled)) {
+            psp_gfx_dl_flush_texture_change(ctx, PSP_PROFILE_TEXTURE_FLUSH_TEXTURE_ENABLE);
+        }
+        if ((ctx->textureEnabled != entry->texEnabled) || (ctx->textureScaleS != entry->texScaleS) ||
+            (ctx->textureScaleT != entry->texScaleT)) {
+            ctx->textureEnabled = entry->texEnabled;
+            ctx->textureScaleS = entry->texScaleS;
+            ctx->textureScaleT = entry->texScaleT;
+            ctx->textureUvCoefficientsDirty = 1;
+            psp_gfx_dl_mark_effective_material_dirty(ctx);
+        }
+    }
+
+    if (entry->hasCombine && ((ctx->combineMode != (PspGfxDlCombineMode) entry->combineMode) ||
+                              (ctx->combineUsesTextureAlpha != entry->combineUsesTextureAlpha))) {
+        PspGfxDlCombineMode oldCombineMode = ctx->combineMode;
+        int oldUsesAlpha = ctx->combineUsesTextureAlpha;
+
+        ctx->combineMode = (PspGfxDlCombineMode) entry->combineMode;
+        ctx->combineUsesTextureAlpha = entry->combineUsesTextureAlpha;
+        psp_gfx_dl_apply_combine_effects(ctx, oldCombineMode, oldUsesAlpha);
+    }
+
+    nextGeom = (ctx->geometryMode & ~entry->clearGeom) | entry->setGeom;
+    if (nextGeom != ctx->geometryMode) {
+        ctx->geometryMode = nextGeom;
+        psp_gfx_dl_mark_effective_material_dirty(ctx);
+        psp_gfx_dl_mark_effective_depth_dirty(ctx);
+    }
+
+    if (entry->otherModeLMask) {
+        nextOtherL = (ctx->otherModeL & ~entry->otherModeLMask) | entry->otherModeLVal;
+        if (nextOtherL != ctx->otherModeL) {
+            u32 oldMatClass = psp_gfx_dl_material_class_other_mode_l(ctx->otherModeL);
+
+            if (psp_gfx_dl_texture_barrier_has_pending(ctx) &&
+                (((ctx->otherModeL ^ nextOtherL) & (0xC0000000U | 3U | CVG_X_ALPHA | FORCE_BL | Z_UPD)) != 0)) {
+                psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+            }
+            ctx->otherModeL = nextOtherL;
+            psp_gfx_dl_mark_effective_state_dirty(ctx);
+            if (oldMatClass != psp_gfx_dl_material_class_other_mode_l(nextOtherL)) {
+                psp_gfx_dl_mark_material_classification_dirty(ctx);
+            }
+        }
+    }
+
+    if (entry->otherModeHMask) {
+        nextOtherH = (ctx->otherModeH & ~entry->otherModeHMask) | entry->otherModeHVal;
+        if (nextOtherH != ctx->otherModeH) {
+            u32 diff = ctx->otherModeH ^ nextOtherH;
+            u32 oldMatClass = psp_gfx_dl_material_class_other_mode_h(ctx->otherModeH);
+
+            ctx->otherModeH = nextOtherH;
+            if ((diff & ((3U << G_MDSFT_CYCLETYPE) | (3U << G_MDSFT_TEXTFILT))) != 0) {
+                psp_gfx_dl_mark_effective_material_dirty(ctx);
+                if (oldMatClass != psp_gfx_dl_material_class_other_mode_h(nextOtherH)) {
+                    psp_gfx_dl_mark_material_classification_dirty(ctx);
+                }
+            }
+        }
+    }
+    return 1;
+}
+#endif
+
 static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth) {
     const Gfx* pc = dl;
 #if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
@@ -7035,6 +7261,11 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
                 ctx->waterDlDepth = 1;
             }
 #endif
+#if !PROFILE_HW_COUNTERS && !PSP_RENDERER_DIAGNOSTICS
+            if (psp_gfx_dl_try_rcp_setup(ctx, child, depth + 1)) {
+                // Handled directly without nested DL dispatch or redundant dirtying
+            } else
+#endif
 #if PSP_GFX_BACKEND_GU
             if (PspGfxBackend_IsGu()) {
                 u32 texturePrefix = ((cmd->words.w0 & 0xFFF0u) == PSP_RENDERER_DL_REUSE_TEXTURE_TAG)
@@ -7271,6 +7502,7 @@ static void psp_gfx_dl_reset_context(PspGfxDlContext* ctx) {
 
 #if PSP_GFX_BACKEND_GU
     sPspGfxDlRetainedLightingValid = 0;
+    psp_gfx_dl_deferred_reset();
 #endif
     for (i = 0; i < offsetof(PspGfxDlContext, vertices); i++) {
         bytes[i] = 0;
