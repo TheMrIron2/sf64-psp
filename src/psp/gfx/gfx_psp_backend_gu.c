@@ -62,6 +62,7 @@ static const ScePspFMatrix4 sPspGfxGuIdentityMatrix __attribute__((aligned(16)))
 static PspGfxGuReservation sPspGfxGuReservations[PSP_GFX_GU_RESERVATION_SLOTS];
 static u32 sPspGfxGuReservationFrame;
 static u32 sPspGfxGuReservationToken;
+static u32 sPspGfxGuReservationNextSlot;
 static int sPspGfxGuReservationFrameActive;
 static s16 sPspGfxGuHudAnchorX;
 static s16 sPspGfxGuHudAnchorY;
@@ -74,6 +75,8 @@ static int sPspGfxGuScissorEnabled;
 typedef struct {
     int valid;
     int viewportValid;
+    int viewportPolicyValid;
+    PspGfxViewportPolicy viewportPolicy;
     int viewportOffsetX;
     int viewportOffsetY;
     int viewportX;
@@ -103,6 +106,7 @@ typedef struct {
     int fogValid;
     int fogEnabled;
     u32 fogColor;
+    float fogColorF[4];
     float fogStart;
     float fogEnd;
     int lightingEnabled;
@@ -111,8 +115,15 @@ typedef struct {
     PspGfxGuMeshLighting meshLighting;
 #endif
     int cullEnabled;
+    int frontFaceValid;
+    int frontFace;
     int clipPlanesEnabled;
     int shadeModel;
+    int texUvCustom;
+    float texScaleS;
+    float texScaleT;
+    float texOffsetS;
+    float texOffsetT;
     int matrixValid;
     int projectionIdentity;
     const float* projectionMatrix;
@@ -353,11 +364,19 @@ int PspGfxBackendGu_MeshViewportSupported(PspGfxViewportPolicy policy) {
 }
 
 static int psp_gfx_gu_select_viewport(PspGfxViewportPolicy policy) {
-    const n64psp_display_config* display = PspDisplay_GetConfig();
+    const n64psp_display_config* display;
     int x;
     int y;
     int width;
     int height;
+
+    if (sPspGfxGuState.viewportValid && sPspGfxGuState.viewportPolicyValid &&
+        (sPspGfxGuState.viewportPolicy == policy) && !psp_gfx_gu_is_hud_anchor_viewport(policy)) {
+        return 1;
+    }
+    display = PspDisplay_GetConfig();
+    sPspGfxGuState.viewportPolicy = policy;
+    sPspGfxGuState.viewportPolicyValid = 1;
 
     policy = psp_gfx_gu_effective_viewport(policy, display->mode);
 
@@ -453,19 +472,31 @@ static u32 psp_gfx_gu_fog_color(const float* color) {
 static void psp_gfx_gu_prepare_native_fog(const PspGfxDrawState* state) {
     int enabled = state->fog && !state->pretransformed && (state->fogColor != NULL) &&
                   (state->fogEnd > state->fogStart);
-    u32 color = enabled ? psp_gfx_gu_fog_color(state->fogColor) : 0;
 
-    if (enabled && (!sPspGfxGuState.fogValid || !sPspGfxGuState.fogEnabled ||
-                    (sPspGfxGuState.fogColor != color) || (sPspGfxGuState.fogStart != state->fogStart) ||
-                    (sPspGfxGuState.fogEnd != state->fogEnd))) {
-        sceGuFog(state->fogStart, state->fogEnd, color);
+    if (enabled) {
+        if (!sPspGfxGuState.fogValid || !sPspGfxGuState.fogEnabled ||
+            (sPspGfxGuState.fogStart != state->fogStart) || (sPspGfxGuState.fogEnd != state->fogEnd) ||
+            (sPspGfxGuState.fogColorF[0] != state->fogColor[0]) ||
+            (sPspGfxGuState.fogColorF[1] != state->fogColor[1]) ||
+            (sPspGfxGuState.fogColorF[2] != state->fogColor[2]) ||
+            (sPspGfxGuState.fogColorF[3] != state->fogColor[3])) {
+            u32 color = psp_gfx_gu_fog_color(state->fogColor);
+
+            if (!sPspGfxGuState.fogValid || !sPspGfxGuState.fogEnabled ||
+                (sPspGfxGuState.fogColor != color) || (sPspGfxGuState.fogStart != state->fogStart) ||
+                (sPspGfxGuState.fogEnd != state->fogEnd)) {
+                sceGuFog(state->fogStart, state->fogEnd, color);
+            }
+            sPspGfxGuState.fogColor = color;
+            sPspGfxGuState.fogColorF[0] = state->fogColor[0];
+            sPspGfxGuState.fogColorF[1] = state->fogColor[1];
+            sPspGfxGuState.fogColorF[2] = state->fogColor[2];
+            sPspGfxGuState.fogColorF[3] = state->fogColor[3];
+            sPspGfxGuState.fogStart = state->fogStart;
+            sPspGfxGuState.fogEnd = state->fogEnd;
+        }
     }
     psp_gfx_gu_set_capability(GU_FOG, enabled, &sPspGfxGuState.fogEnabled);
-    if (enabled) {
-        sPspGfxGuState.fogColor = color;
-        sPspGfxGuState.fogStart = state->fogStart;
-        sPspGfxGuState.fogEnd = state->fogEnd;
-    }
     sPspGfxGuState.fogValid = 1;
 }
 
@@ -597,21 +628,25 @@ static void* psp_gfx_gu_alloc_vertices(u32 vertexCount, u32 vertexSize) {
 }
 
 static void psp_gfx_gu_count_vertex_copy(u32 bytes) {
+#if PROFILE_PHASES || PSP_LOG_ENABLED
     int checkedListBytes = sceGuCheckList();
     u32 highWater = (checkedListBytes > 0) ? (u32) checkedListBytes : 0;
 
     PspProfiler_CountVertexStream(0, 0, 1, bytes, 0, 0, 0, PSP_GFX_GU_LIST_BYTES, highWater, 0, 0, 0, 0);
-    (void) bytes;
     (void) highWater;
+#endif
+    (void) bytes;
 }
 
 static void psp_gfx_gu_count_reserved_vertex_draw(u32 vertexCount) {
+#if PROFILE_PHASES || PSP_LOG_ENABLED
     int checkedListBytes = sceGuCheckList();
     u32 highWater = (checkedListBytes > 0) ? (u32) checkedListBytes : 0;
 
     PspProfiler_CountVertexStream(1, vertexCount, 0, 0, 0, 0, 0, PSP_GFX_GU_LIST_BYTES, highWater, 0, 0, 0, 0);
-    (void) vertexCount;
     (void) highWater;
+#endif
+    (void) vertexCount;
 }
 
 void PspGfxBackendGu_BeginFrame(void) {
@@ -625,6 +660,7 @@ void PspGfxBackendGu_BeginFrame(void) {
     for (i = 0; i < PSP_GFX_GU_RESERVATION_SLOTS; i++) {
         sPspGfxGuReservations[i].active = 0;
     }
+    sPspGfxGuReservationNextSlot = 0;
     sPspGfxGuReservationFrameActive = 1;
     sPspGfxGuScissorEnabled = 0;
 }
@@ -680,6 +716,11 @@ static int psp_gfx_gu_prepare_colored_draw_with_model(const PspGfxDrawState* sta
     textured = PspGfxTextureHandle_IsValid(state->texture);
     if (textured && !psp_gfx_gu_prepare_texture(state)) {
         return 0;
+    }
+    if (sPspGfxGuState.texUvCustom) {
+        sceGuTexScale(1.0f, 1.0f);
+        sceGuTexOffset(0.0f, 0.0f);
+        sPspGfxGuState.texUvCustom = 0;
     }
 
     psp_gfx_gu_set_matrices(state, modelview);
@@ -884,8 +925,8 @@ static int psp_gfx_gu_begin_mesh(u32 count, u32 draws, u32 vertexSize) {
 }
 
 void* PspGfxBackendGu_AllocateMeshVertices(u32 count, u32 draws, u32 vertexSize) {
-    if (!psp_gfx_gu_begin_mesh(count, draws, vertexSize)) return NULL;
-    return psp_gfx_gu_alloc_vertices(count, vertexSize);
+    if (!count || !vertexSize || !psp_gfx_gu_begin_mesh(count, draws, vertexSize)) return NULL;
+    return sceGuGetMemory((int) (count * vertexSize));
 }
 
 int PspGfxBackendGu_BeginStaticMesh(u32 draws) {
@@ -936,7 +977,14 @@ void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 coun
         flags |= GU_NORMAL_8BIT;
     }
     psp_gfx_gu_set_capability(GU_CULL_FACE, cullFront || cullBack, &sPspGfxGuState.cullEnabled);
-    if (cullFront || cullBack) sceGuFrontFace(cullBack ? GU_CCW : GU_CW);
+    if (cullFront || cullBack) {
+        int frontFace = cullBack ? GU_CCW : GU_CW;
+        if (!sPspGfxGuState.frontFaceValid || (sPspGfxGuState.frontFace != frontFace)) {
+            sceGuFrontFace(frontFace);
+            sPspGfxGuState.frontFace = frontFace;
+            sPspGfxGuState.frontFaceValid = 1;
+        }
+    }
     if (uv) {
         sceGuTexScale(uv->scaleS, uv->scaleT);
         sceGuTexOffset(uv->offsetS, uv->offsetT);
@@ -946,6 +994,90 @@ void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 coun
         sceGuTexScale(1.0f, 1.0f);
         sceGuTexOffset(0.0f, 0.0f);
     }
+    PspProfiler_CountDrawCall(count);
+    psp_gfx_gu_count_reserved_vertex_draw(count);
+}
+
+int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,
+                                  const PspGfxGuMeshLighting* lighting) {
+    int frontFace;
+
+    if (!modelview || !state || (cullFront && cullBack)) return 0;
+    if (sPspGfxGuReplayCapturing) psp_gfx_gu_replay_capture_failed();
+    if (!(sPspGfxGuState.viewportValid && sPspGfxGuState.viewportPolicyValid &&
+          (sPspGfxGuState.viewportPolicy == state->viewport) &&
+          (state->viewport == PSP_GFX_VIEWPORT_FULL))) {
+        if (!psp_gfx_gu_select_viewport(state->viewport)) return 0;
+    }
+
+    sPspGfxGuState.viewModelIdentity = -1;
+    psp_gfx_gu_set_matrices(state, modelview);
+    psp_gfx_gu_set_capability(GU_DEPTH_TEST, state->depthTest, &sPspGfxGuState.depthTestEnabled);
+    if (state->depthTest && (!sPspGfxGuState.depthFunctionValid ||
+                             (sPspGfxGuState.depthFunction != PSP_GFX_GU_DEPTH_FUNC))) {
+        sceGuDepthFunc(PSP_GFX_GU_DEPTH_FUNC);
+        sPspGfxGuState.depthFunction = PSP_GFX_GU_DEPTH_FUNC;
+        sPspGfxGuState.depthFunctionValid = 1;
+    }
+    if (!sPspGfxGuState.valid || (sPspGfxGuState.depthWrite != state->depthWrite)) {
+        sceGuDepthMask(state->depthWrite ? GU_FALSE : GU_TRUE);
+        sPspGfxGuState.depthWrite = state->depthWrite;
+    }
+    psp_gfx_gu_prepare_native_fog(state);
+    psp_gfx_gu_set_capability(GU_LIGHTING, lighting != NULL, &sPspGfxGuState.lightingEnabled);
+    if (lighting) {
+        psp_gfx_gu_set_mesh_lighting(lighting);
+    }
+    psp_gfx_gu_set_capability(GU_CULL_FACE, cullFront || cullBack, &sPspGfxGuState.cullEnabled);
+    if (cullFront || cullBack) {
+        frontFace = cullBack ? GU_CCW : GU_CW;
+        if (!sPspGfxGuState.frontFaceValid || (sPspGfxGuState.frontFace != frontFace)) {
+            sceGuFrontFace(frontFace);
+            sPspGfxGuState.frontFace = frontFace;
+            sPspGfxGuState.frontFaceValid = 1;
+        }
+    }
+    psp_gfx_gu_set_capability(GU_CLIP_PLANES, 1, &sPspGfxGuState.clipPlanesEnabled);
+    if (!sPspGfxGuState.valid || (sPspGfxGuState.shadeModel != GU_SMOOTH)) {
+        sceGuShadeModel(GU_SMOOTH);
+        sPspGfxGuState.shadeModel = GU_SMOOTH;
+    }
+    sPspGfxGuState.valid = 1;
+    return 1;
+}
+
+void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 count, int flags,
+                                  const PspGfxDrawState* state, const PspGfxGuMeshUv* uv, int hasColor, u32 color) {
+    int textured;
+
+    if (!vertices || !indices || !count || (count % 3) != 0) return;
+    textured = PspGfxTextureHandle_IsValid(state->texture);
+    if (textured && !psp_gfx_gu_prepare_texture(state)) return;
+    psp_gfx_gu_set_capability(GU_TEXTURE_2D, textured, &sPspGfxGuState.textureEnabled);
+    psp_gfx_gu_prepare_alpha_blend(state, textured);
+    if (uv) {
+        if (!sPspGfxGuState.texUvCustom || (sPspGfxGuState.texScaleS != uv->scaleS) ||
+            (sPspGfxGuState.texScaleT != uv->scaleT)) {
+            sceGuTexScale(uv->scaleS, uv->scaleT);
+            sPspGfxGuState.texScaleS = uv->scaleS;
+            sPspGfxGuState.texScaleT = uv->scaleT;
+        }
+        if (!sPspGfxGuState.texUvCustom || (sPspGfxGuState.texOffsetS != uv->offsetS) ||
+            (sPspGfxGuState.texOffsetT != uv->offsetT)) {
+            sceGuTexOffset(uv->offsetS, uv->offsetT);
+            sPspGfxGuState.texOffsetS = uv->offsetS;
+            sPspGfxGuState.texOffsetT = uv->offsetT;
+        }
+        sPspGfxGuState.texUvCustom = 1;
+    } else if (sPspGfxGuState.texUvCustom) {
+        sceGuTexScale(1.0f, 1.0f);
+        sceGuTexOffset(0.0f, 0.0f);
+        sPspGfxGuState.texUvCustom = 0;
+    }
+    if (hasColor) {
+        sceGuColor(color);
+    }
+    sceGuDrawArray(GU_TRIANGLES, flags, count, indices, vertices);
     PspProfiler_CountDrawCall(count);
     psp_gfx_gu_count_reserved_vertex_draw(count);
 }
@@ -964,7 +1096,11 @@ void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, u32 count, const Psp
     if (!psp_gfx_gu_prepare_colored_draw_with_model(state, modelview, 1)) return;
     psp_gfx_gu_set_mesh_lighting(lighting);
     psp_gfx_gu_set_capability(GU_CULL_FACE, 1, &sPspGfxGuState.cullEnabled);
-    sceGuFrontFace(GU_CW);
+    if (!sPspGfxGuState.frontFaceValid || (sPspGfxGuState.frontFace != GU_CW)) {
+        sceGuFrontFace(GU_CW);
+        sPspGfxGuState.frontFace = GU_CW;
+        sPspGfxGuState.frontFaceValid = 1;
+    }
     sceGuTexScale(uv->scaleS, uv->scaleT);
     sceGuTexOffset(uv->offsetS, uv->offsetT);
     if (needsScissor) {
@@ -1001,8 +1137,11 @@ int PspGfxBackendGu_ReserveVertices(u32 vertexCapacity, PspGfxVertexReservation*
         return 0;
     }
     for (i = 0; i < PSP_GFX_GU_RESERVATION_SLOTS; i++) {
-        if (!sPspGfxGuReservations[i].active) {
-            guReservation = &sPspGfxGuReservations[i];
+        u32 slot = (sPspGfxGuReservationNextSlot + i) & (PSP_GFX_GU_RESERVATION_SLOTS - 1);
+
+        if (!sPspGfxGuReservations[slot].active) {
+            guReservation = &sPspGfxGuReservations[slot];
+            sPspGfxGuReservationNextSlot = (slot + 1) & (PSP_GFX_GU_RESERVATION_SLOTS - 1);
             break;
         }
     }
@@ -1014,10 +1153,10 @@ int PspGfxBackendGu_ReserveVertices(u32 vertexCapacity, PspGfxVertexReservation*
         return 0;
     }
     sPspGfxGuReservationToken++;
-    if (sPspGfxGuReservationToken == 0) {
+    if ((sPspGfxGuReservationToken & 0x03FFFFFFU) == 0) {
         sPspGfxGuReservationToken = 1;
     }
-    token = sPspGfxGuReservationToken;
+    token = (sPspGfxGuReservationToken << 6) | (u32) (guReservation - sPspGfxGuReservations);
     guReservation->vertices = vertices;
     guReservation->capacity = vertexCapacity;
     guReservation->token = token;
@@ -1032,7 +1171,7 @@ int PspGfxBackendGu_ReserveVertices(u32 vertexCapacity, PspGfxVertexReservation*
 void PspGfxBackendGu_DrawReservedTriangles(const PspGfxVertexReservation* reservation, u32 vertexCount,
                                          const PspGfxDrawState* state) {
     PspGfxGuReservation* guReservation;
-    u32 i;
+    u32 slot;
 
     if (!sPspGfxGuReservationFrameActive || (reservation == NULL) || (state == NULL) ||
         (reservation->vertices == NULL) ||
@@ -1040,18 +1179,13 @@ void PspGfxBackendGu_DrawReservedTriangles(const PspGfxVertexReservation* reserv
         (vertexCount > reservation->capacity)) {
         return;
     }
-    guReservation = NULL;
-    for (i = 0; i < PSP_GFX_GU_RESERVATION_SLOTS; i++) {
-        if (sPspGfxGuReservations[i].active &&
-            (sPspGfxGuReservations[i].token == reservation->token.opaque) &&
-            (sPspGfxGuReservations[i].frame == sPspGfxGuReservationFrame) &&
-            (sPspGfxGuReservations[i].vertices == reservation->vertices) &&
-            (sPspGfxGuReservations[i].capacity == reservation->capacity)) {
-            guReservation = &sPspGfxGuReservations[i];
-            break;
-        }
-    }
-    if (guReservation == NULL) {
+    slot = reservation->token.opaque & (PSP_GFX_GU_RESERVATION_SLOTS - 1);
+    guReservation = &sPspGfxGuReservations[slot];
+    if (!guReservation->active ||
+        (guReservation->token != reservation->token.opaque) ||
+        (guReservation->frame != sPspGfxGuReservationFrame) ||
+        (guReservation->vertices != reservation->vertices) ||
+        (guReservation->capacity != reservation->capacity)) {
         return;
     }
 

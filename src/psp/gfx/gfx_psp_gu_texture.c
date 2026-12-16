@@ -1387,3 +1387,22 @@ int PspGfxGuTexture_Resolve(PspGfxTextureHandle handle, const void** pixels, u32
     *psm = entry->psm;
     return 1;
 }
+
+int PspGfxGuTexture_IsHandleValid(PspGfxTextureHandle handle) {
+    u32 index;
+    const PspGfxGuTextureEntry* entry;
+
+    if (!PspGfxTextureHandle_IsValid(handle)) {
+        return 0;
+    }
+    if (handle.opaque[0] == ~0U) {
+        return handle.opaque[1] != 0;
+    }
+    index = handle.opaque[0] - 1;
+    if (index >= PSP_GFX_GU_TEXTURE_CACHE_SLOTS) {
+        return 0;
+    }
+    entry = &sPspGfxGuTextureEntries[index];
+    return entry->valid && (entry->generation != 0) && (handle.opaque[1] == entry->generation) &&
+           (handle.opaque[2] == ((u32) entry->format + 1)) && (handle.opaque[3] == entry->generation);
+}

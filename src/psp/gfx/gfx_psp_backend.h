@@ -306,6 +306,14 @@ typedef struct {
 } PspGfxGuMeshLighting;
 
 typedef struct {
+    float u, v;
+    float x, y, z;
+} PspGfxGuPosUvVertex;
+
+typedef char PspGfxGuPosUvVertexLayoutCheck[(sizeof(PspGfxGuPosUvVertex) == 20 &&
+    offsetof(PspGfxGuPosUvVertex, x) == 8) ? 1 : -1];
+
+typedef struct {
     float scaleS, scaleT, offsetS, offsetT;
 } PspGfxGuMeshUv;
 
@@ -321,6 +329,10 @@ int PspGfxBackendGu_MeshSideClipSupported(PspGfxViewportPolicy viewport);
 void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 count,
                              const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,
                              const PspGfxGuMeshLighting* lighting, const PspGfxGuMeshUv* uv);
+int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,
+                                  const PspGfxGuMeshLighting* lighting);
+void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 count, int flags,
+                                  const PspGfxDrawState* state, const PspGfxGuMeshUv* uv, int hasColor, u32 color);
 void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);
 #endif
 
