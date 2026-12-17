@@ -6,6 +6,33 @@
 #include "src/psp/display.h"
 #include "src/psp/gfx/gfx_psp_gu_device.h"
 
+typedef struct {
+    unsigned int* start;
+    unsigned int* current;
+    int parent_context;
+} PspGfxGuBackendList;
+
+extern PspGfxGuBackendList* gu_list;
+
+static inline void psp_gfx_gu_write_model_inline(const float* modelview) {
+    const u32* src = (const u32*) modelview;
+    u32* dst = (u32*) gu_list->current;
+
+    dst[0] = 0x3A000000U;
+    dst[1] = 0x3B000000U | (src[0] >> 8);
+    dst[2] = 0x3B000000U | (src[1] >> 8);
+    dst[3] = 0x3B000000U | (src[2] >> 8);
+    dst[4] = 0x3B000000U | (src[4] >> 8);
+    dst[5] = 0x3B000000U | (src[5] >> 8);
+    dst[6] = 0x3B000000U | (src[6] >> 8);
+    dst[7] = 0x3B000000U | (src[8] >> 8);
+    dst[8] = 0x3B000000U | (src[9] >> 8);
+    dst[9] = 0x3B000000U | (src[10] >> 8);
+    dst[10] = 0x3B000000U | (src[12] >> 8);
+    dst[11] = 0x3B000000U | (src[13] >> 8);
+    dst[12] = 0x3B000000U | (src[14] >> 8);
+    gu_list->current = (unsigned int*) (dst + 13);
+}
 #include "src/psp/gfx/gfx_psp_gu_texture.h"
 #include "src/psp/profiler.h"
 #include "macros.h"
@@ -115,6 +142,7 @@ typedef struct {
     int lightingEnabled;
 #if PSP_GFX_BACKEND_GU
     int meshLightingValid;
+    u32 meshLightingSerial;
     PspGfxGuMeshLighting meshLighting;
     int meshStateValid;
     int meshCullFront;
@@ -1013,7 +1041,8 @@ static __attribute__((noinline)) void psp_gfx_gu_set_mesh_lighting(const PspGfxG
     u32 i;
 
     if (sPspGfxGuState.meshLightingValid &&
-        memcmp(&sPspGfxGuState.meshLighting, lighting, sizeof(*lighting)) == 0) return;
+        ((lighting->serial != 0 && sPspGfxGuState.meshLightingSerial == lighting->serial) ||
+         memcmp(&sPspGfxGuState.meshLighting, lighting, sizeof(*lighting)) == 0)) return;
     sceGuLightMode(GU_SINGLE_COLOR);
     sceGuColorMaterial(GU_AMBIENT);
     sceGuModelColor(0, 0xFFFFFFFFU, 0xFFFFFFU, 0);
@@ -1032,6 +1061,7 @@ static __attribute__((noinline)) void psp_gfx_gu_set_mesh_lighting(const PspGfxG
         }
     }
     sPspGfxGuState.meshLighting = *lighting;
+    sPspGfxGuState.meshLightingSerial = lighting->serial;
     sPspGfxGuState.meshLightingValid = 1;
 }
 
@@ -1144,8 +1174,11 @@ int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* mod
                              sPspGfxGuState.fogColorF[1] == state->fogColor[1] &&
                              sPspGfxGuState.fogColorF[2] == state->fogColor[2] &&
                              sPspGfxGuState.fogColorF[3] == state->fogColor[3]))) {
-            sceGuSetMatrix(GU_MODEL, (const ScePspFMatrix4*) modelview);
-            if (lighting) psp_gfx_gu_set_mesh_lighting(lighting);
+            psp_gfx_gu_write_model_inline(modelview);
+            if (lighting && (!sPspGfxGuState.meshLightingValid || !lighting->serial ||
+                             sPspGfxGuState.meshLightingSerial != lighting->serial)) {
+                psp_gfx_gu_set_mesh_lighting(lighting);
+            }
             return 1;
         }
     }

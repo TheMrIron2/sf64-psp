@@ -471,6 +471,8 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_cpu_lit_fast(const PspG
     return 1;
 }
 
+static u32 sPspGfxDlRetainedLightingSerial;
+
 static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting_mode(const PspGfxDlContext* ctx,
                                                                    int hasZeroNormal, PspGeLightingMode mode) {
     u32 count = ctx->groupedLightCount ? ctx->groupedLightCount : ctx->lightCount;
@@ -514,6 +516,8 @@ static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting_mode(const PspGf
             };
         }
     }
+    if (++sPspGfxDlRetainedLightingSerial == 0) sPspGfxDlRetainedLightingSerial = 1;
+    lighting->serial = sPspGfxDlRetainedLightingSerial;
     sPspGfxDlRetainedLightingValid = 1;
     return lighting;
 }
@@ -605,20 +609,13 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_material(PspGfxDlConte
 
 enum { RETAINED_CULL, RETAINED_ADMIT, RETAINED_FALLBACK };
 
-static int psp_gfx_dl_retained_classify_bounds(const PspGfxRetainedProgram* program,
-                                               const n64psp_mat4f* mv,
-                                               const n64psp_mat4f* proj,
-                                               float sideExtent) {
+static __attribute__((noinline)) int psp_gfx_dl_retained_classify_bounds_exact(
+    const float* pos, const float* ext, const n64psp_mat4f* mv, const n64psp_mat4f* proj, float sideExtent) {
     n64psp_mat4f clip;
-    const float* pos = program->boundsCenter;
-    const float* ext = program->boundsExtent;
     float c[4], wRad;
     unsigned comp;
     int sign, inside;
 
-    if (mv->m[0][3] != 0.0f || mv->m[1][3] != 0.0f || mv->m[2][3] != 0.0f || mv->m[3][3] != 1.0f) {
-        return RETAINED_FALLBACK;
-    }
     n64psp_mat4f_mul(&clip, proj, mv);
     for (comp = 0; comp < 4; comp++) {
         c[comp] = clip.m[3][comp] + pos[0] * clip.m[0][comp] + pos[1] * clip.m[1][comp] + pos[2] * clip.m[2][comp];
@@ -639,7 +636,8 @@ static int psp_gfx_dl_retained_classify_bounds(const PspGfxRetainedProgram* prog
                            __builtin_fabsf(clip.m[2][3] + clip.m[2][comp] * sign) * ext[2];
                 if (c[3] + coord + r1 < -0.001f) return RETAINED_CULL;
             }
-            if (!inside) continue;
+            // Hardware GE clip planes safely clip far crossings once inside positive W and guard band
+            if (!inside || (comp == 2 && sign == -1)) continue;
             {
                 float rs = __builtin_fabsf(clip.m[0][3] * span + clip.m[0][comp] * sign) * ext[0] +
                            __builtin_fabsf(clip.m[1][3] * span + clip.m[1][comp] * sign) * ext[1] +
@@ -649,6 +647,77 @@ static int psp_gfx_dl_retained_classify_bounds(const PspGfxRetainedProgram* prog
         }
     }
     return inside ? RETAINED_ADMIT : RETAINED_FALLBACK;
+}
+
+static inline __attribute__((always_inline)) int psp_gfx_dl_retained_classify_bounds(const PspGfxRetainedProgram* program,
+                                               const n64psp_mat4f* mv,
+                                               const n64psp_mat4f* proj,
+                                               float sideExtent) {
+    const float* pos = program->boundsCenter;
+    const float* ext = program->boundsExtent;
+
+    if (mv->m[0][3] != 0.0f || mv->m[1][3] != 0.0f || mv->m[2][3] != 0.0f || mv->m[3][3] != 1.0f) {
+        return RETAINED_FALLBACK;
+    }
+#ifdef __PSP__
+    {
+        float c[4] __attribute__((aligned(16)));
+        float r[4] __attribute__((aligned(16)));
+        float wMin, wMax;
+
+        __asm__ volatile (
+            "lv.q    C000.q, 0(%[proj])\n\t"
+            "lv.q    C010.q, 16(%[proj])\n\t"
+            "lv.q    C020.q, 32(%[proj])\n\t"
+            "lv.q    C030.q, 48(%[proj])\n\t"
+            "lv.q    C100.q, 0(%[mv])\n\t"
+            "lv.q    C110.q, 16(%[mv])\n\t"
+            "lv.q    C120.q, 32(%[mv])\n\t"
+            "lv.q    C130.q, 48(%[mv])\n\t"
+            "vmmul.q M200.q, M000.q, M100.q\n\t"
+            "lv.s    S300, 0(%[pos])\n\t"
+            "lv.s    S301, 4(%[pos])\n\t"
+            "lv.s    S302, 8(%[pos])\n\t"
+            "vone.s  S303\n\t"
+            "lv.s    S310, 0(%[ext])\n\t"
+            "lv.s    S311, 4(%[ext])\n\t"
+            "lv.s    S312, 8(%[ext])\n\t"
+            "vzero.s S313\n\t"
+            "vtfm4.q C500.q, E200.q, C300.q\n\t"
+            "vabs.q  C400.q, C200.q\n\t"
+            "vabs.q  C410.q, C210.q\n\t"
+            "vabs.q  C420.q, C220.q\n\t"
+            "vzero.q C430.q\n\t"
+            "vtfm4.q C510.q, E400.q, C310.q\n\t"
+            "sv.q    C500.q, 0(%[c])\n\t"
+            "sv.q    C510.q, 0(%[r])\n\t"
+            :
+            : [proj] "r"(proj), [mv] "r"(mv), [pos] "r"(pos), [ext] "r"(ext),
+              [c] "r"(c), [r] "r"(r)
+            : "memory"
+        );
+        if (!PspGfxColor_IsFinite(c[3])) return RETAINED_FALLBACK;
+        wMin = c[3] - r[3];
+        wMax = c[3] + r[3];
+        if (wMax < -0.001f ||
+            (__builtin_fabsf(c[0]) - r[0]) > (wMax + 0.001f) ||
+            (__builtin_fabsf(c[1]) - r[1]) > (wMax + 0.001f) ||
+            (c[2] + r[2]) < -(wMax + 0.001f) ||
+            (c[2] - r[2]) > (wMax + 0.001f)) {
+            return RETAINED_CULL;
+        }
+        if (wMin > 0.001f) {
+            float sideLim = (sideExtent - 0.0005f) * wMin;
+            float nearLim = (1.0f - 0.0005f) * wMin;
+            if ((__builtin_fabsf(c[0]) + r[0]) < sideLim &&
+                (__builtin_fabsf(c[1]) + r[1]) < sideLim &&
+                (c[2] - r[2]) > -nearLim) {
+                return RETAINED_ADMIT;
+            }
+        }
+    }
+#endif
+    return psp_gfx_dl_retained_classify_bounds_exact(pos, ext, mv, proj, sideExtent);
 }
 
 #define PSP_RETAINED_ENV_CACHE_SIZE 8
@@ -1136,23 +1205,26 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         return RETAINED_REJECT("mesh-cache");
     }
 
-    psp_gfx_dl_prepare_batch_matrices(ctx);
     depthBias = psp_gfx_dl_depth_bias_enabled(ctx);
+    if (!ctx->hasModelview) {
+        psp_gfx_dl_prepare_batch_matrices(ctx);
+        drawModelview = &ctx->alignedMatrices.modelview;
+    } else {
+        drawModelview = (const n64psp_mat4f*) ctx->modelview;
+    }
     if (depthBias) {
-        biasedModelview = ctx->alignedMatrices.modelview;
+        biasedModelview = *drawModelview;
         biasedModelview.m[3][2] += PSP_GFX_DL_DEPTH_BIAS_VIEW;
         drawModelview = &biasedModelview;
-    } else {
-        drawModelview = &ctx->alignedMatrices.modelview;
     }
 
     viewport = psp_gfx_dl_resolve_viewport(ctx, NULL, 0, &ctx->projection[0][0]);
-    // Four times the full world viewport half extent stays inside the GE 0..4096 guard band
+    // Eight times the full world viewport half extent stays inside the GE 0..4096 guard band
     sideClipOk = !psp_gfx_dl_has_subviewport(ctx) && ctx->hudCanvasScaleX == 1.0f &&
         PspGfxBackendGu_MeshSideClipSupported(viewport);
     boundsResult = psp_gfx_dl_retained_classify_bounds(program, drawModelview,
-                                                       &ctx->alignedMatrices.projection,
-                                                       sideClipOk ? 4.0f : 1.0f);
+                                                       (const n64psp_mat4f*) ctx->projection,
+                                                       sideClipOk ? 8.0f : 1.0f);
     if (boundsResult == RETAINED_CULL) {
         psp_gfx_dl_retained_cull_exit(ctx, slot, program, depth, texturePrefix);
         return 1;

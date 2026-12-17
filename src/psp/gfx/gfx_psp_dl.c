@@ -149,8 +149,8 @@ typedef struct {
     s16 objectX;
     s16 objectY;
     s16 objectZ;
-    float modelview[4][4];
-    float projection[4][4];
+    float modelview[4][4] __attribute__((aligned(16)));
+    float projection[4][4] __attribute__((aligned(16)));
     float view[4];
     float clip[4];
     s16 fogMul;

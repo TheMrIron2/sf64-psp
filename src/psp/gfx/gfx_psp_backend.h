@@ -301,6 +301,7 @@ typedef struct {
 typedef struct {
     u32 ambient;
     u32 count;
+    u32 serial;
     int powered;
     PspGfxGuMeshLight lights[4];
 } PspGfxGuMeshLighting;
