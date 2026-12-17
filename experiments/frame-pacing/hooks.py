@@ -14,6 +14,15 @@ HOOKS = {
         gNextGameState = GSTATE_PLAY;
         gNextLevel = fixtureLevel;
         Rand_SetSeed(1234, 5678, 9012);
+#ifdef WORLD_GE_WIDE
+        if (Pace_ActorOptions() & PACE_SEED_CLOCK_RNG) {
+            extern s32 sRandSeed1, sRandSeed2, sRandSeed3;
+
+            sRandSeed1 = 1234;
+            sRandSeed2 = 5678;
+            sRandSeed3 = 9012;
+        }
+#endif
     }
     Game_SetGameState();
     if (gGameState == GSTATE_PLAY && gPlayState == PLAY_UPDATE && gPlayer &&

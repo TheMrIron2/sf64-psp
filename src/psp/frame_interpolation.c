@@ -368,6 +368,18 @@ s32 PspFrameInterpolation_ShouldPresent(SPTask* task) {
     return true;
 }
 
+int PspFrameInterpolation_GetPresentationStamp(u32* outEpoch, u32* outGeneration) {
+    const PspFrameInterpolationPresentation* presentation = &sPresentation;
+    s32 pool = presentation->pool;
+
+    if ((pool < 0) || !presentation->requested || !sPools[pool].valid || !sPools[pool].eligible) {
+        return 0;
+    }
+    *outEpoch = sPools[pool].epoch;
+    *outGeneration = sPools[pool].generation;
+    return 1;
+}
+
 s32 PspFrameInterpolation_ResolveMatrix(const Mtx* currentMatrix, u32 flags, Matrix* result) {
     const PspFrameInterpolationPool* current;
     PspFrameInterpolationPresentation* presentation = &sPresentation;

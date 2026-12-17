@@ -850,6 +850,8 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_stream_span_slow(
     }
 }
 
+#include "src/psp/gfx/gfx_psp_retained_replay.inc.c"
+
 static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     PspGfxDlContext* ctx, u32 slot, u8* stream,
     const PspGfxRetainedProgram* program, const PspGfxGuMeshLighting* lighting,
@@ -873,6 +875,8 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     int baseFlags;
     int hasMeshColor = posUvStatic;
     u32 meshColor = (posUvStatic && !envBlend) ? psp_gfx_dl_primitive_color(ctx) : 0;
+    int replayStream = sRetainedReplayPending;
+    sRetainedReplayPending = 0;
 
     if (!sRetainedFogCache.valid || sRetainedFogCache.requestedFog != requestedFog ||
         sRetainedFogCache.fogMul != ctx->fogMul || sRetainedFogCache.fogOffset != ctx->fogOffset ||
@@ -914,6 +918,9 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
         if (cpuSrc && !possiblePremul) {
             preLitAll = psp_gfx_dl_retained_cpu_lit_fast(ctx, (PspGfxVertex*) stream,
                                                          cpuSrc, sRetainedCache->mesh.stream_count, 0);
+            if (preLitAll && replayStream) {
+                retained_replay_record(ctx, slot);
+            }
         }
     }
 
@@ -985,6 +992,9 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
         if (envBlend) {
             meshColor = (state.textureEnv == PSP_GFX_TEX_MODULATE ? 0x00FFFFFFU : envRgb) |
                         ((u32) ctx->primitiveA << 24);
+        } else if (posUvStatic && possiblePremul) {
+            meshColor = psp_gfx_dl_pack_rgba_u8(ctx->primitiveR, ctx->primitiveG, ctx->primitiveB,
+                                                ctx->primitiveA, state.premultiplied);
         }
 
         if (!stream) {
@@ -1099,10 +1109,6 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
 #endif
     possiblePremul = !unlitEnvBlend && psp_gfx_dl_blend_enabled(ctx) &&
                      (ctx->otherModeL & CVG_DST_SAVE) == CVG_DST_SAVE;
-    if (unlitPrim && possiblePremul) {
-        sRetainedStats.rejects[MESH_REJECT_STATE]++;
-        return RETAINED_REJECT("material-state");
-    }
 
     sRetainedCache = PspGfxRetainedSource_Get(slot);
 
@@ -1147,7 +1153,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
 
     primWhiteOpaque = (ctx->primitiveR & ctx->primitiveG & ctx->primitiveB & ctx->primitiveA) == 255U;
 
-    if ((unlitPrim || unlitEnvBlend) && !possiblePremul) {
+    if (unlitPrim || (unlitEnvBlend && !possiblePremul)) {
         staticVertices = program->posUvVertices ? program->posUvVertices : PspGfxRetainedSource_GetPosUvVertices(slot);
         if (staticVertices && PspGfxBackendGu_BeginStaticMesh(sRetainedCache->mesh.span_count)) {
             posUvStatic = 1;
@@ -1194,11 +1200,20 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         if (!stream) lighting = NULL;
     }
     if (!staticVertices && !stream) {
-        stream = PspGfxBackendGu_AllocateMeshVertices(sRetainedCache->mesh.stream_count,
-            sRetainedCache->mesh.span_count, sizeof(PspGfxVertex));
-        if (!stream) {
-            sRetainedStats.rejects[MESH_REJECT_ALLOCATE]++;
-            return RETAINED_REJECT("list-space");
+        if (sRetainedReplayMode && !possiblePremul && !unlitEnvBlend) {
+            if (sRetainedReplayMode == RETAINED_REPLAY_REPEAT) {
+                staticVertices = retained_replay_lookup(ctx, slot);
+            } else {
+                stream = retained_replay_reserve(ctx);
+            }
+        }
+        if (!staticVertices && !stream) {
+            stream = PspGfxBackendGu_AllocateMeshVertices(sRetainedCache->mesh.stream_count,
+                sRetainedCache->mesh.span_count, sizeof(PspGfxVertex));
+            if (!stream) {
+                sRetainedStats.rejects[MESH_REJECT_ALLOCATE]++;
+                return RETAINED_REJECT("list-space");
+            }
         }
     }
 

@@ -6937,7 +6937,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
                 } else {
                     psp_titania_render_compat(ctx, pc, pool, depth);
                 }
-                pc += PSP_TITANIA_DRAW_ROWS;
+                pc += 1;
             }
             continue;
         }
@@ -7290,6 +7290,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #endif
                 sRetainedContinuations[depth] = noPush ? NULL : (const n64psp_mesh_command*) pc;
                 sRetainedCallerLevels |= 1u << depth;
+                sRetainedReplaySite = cmd;
                 if (!psp_gfx_dl_retained_dispatch(ctx, child, depth + 1, texturePrefix)) {
                     if ((child == aVenomFighter1DL) && psp_gfx_dl_native_fighter_eligible(ctx, depth + 1)) {
                         psp_gfx_dl_native_fighter_run(ctx, depth + 1);
@@ -7881,7 +7882,13 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
         sTitaniaSourceStart = sceKernelGetSystemTimeLow();
     }
 #endif
+#if PSP_GFX_BACKEND_GU
+    retained_replay_begin(dl);
+#endif
     psp_gfx_dl_run_internal(ctx, dl, 0);
+#if PSP_GFX_BACKEND_GU
+    retained_replay_end();
+#endif
 #if PROFILE_HW_COUNTERS
     if (ctx->commandSourceTimingActive) {
         ctx->commandSources[ctx->commandSource].frontendUs +=

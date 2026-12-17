@@ -4065,3 +4065,57 @@ python3 experiments/actor-geometry/report.py \
   build/experiments/frame-pacing/captures/titania-tier1-candidate/D41492 \
   --ticks 3250 3800 --leaves 0
 ```
+
+### Titania Tier 2 and retained lit-vertex replay
+
+Building on Tier 1, four further GU Accurate improvements were implemented and
+measured on the PSP Go at 333/166 MHz, 16:9 at 480 × 272 and Async ME audio:
+
+1. **Single-matrix batched Titania terrain**: `Ground_PublishNativeTerrain`
+   maintains a scroll-continuous world-relative Z offset per ring row and bakes
+   it into `PspTitaniaPool::vertices` on row pack, allowing `Ground_DrawTerrainRows`
+   to emit a single shared modelview matrix and `psp_titania_render` to submit
+   all visible rows in one `sceGuDrawArray` call after a `fullRow` AABB check.
+   This cuts `ground` from 1.60 ms (22.3 draws/frame) to 0.91 ms (1 draw/frame)
+   while keeping producer copies at 0.13 rows/tick.
+2. **`SETUPDL_64` static meshes and Titania dust fast path**:
+   `psp_gfx_dl_retained_dispatch` now admits `unlitPrim && possiblePremul`
+   leaves onto `posUvStatic` by packing premultiplied `meshColor` per span,
+   unlocking persistent static draws for `aCheckpointCenterDL`,
+   `aLandmasterTankTracksDL`, `aLandmasterShadowDL`, `aLandmasterThrusterDL`,
+   `aPlCloudsDL` and `aPlFireSmokeFrame*DL`. `psp_titania_dust` caches its
+   atlas handle, batches runs of 1 or more puffs and restores `SETUPDL_64`
+   directly instead of replaying a software vertex load.
+3. **Generic `Limb` auto-qualification and group expansion**:
+   `native_asset_compile.py` automatically recognises `Limb` struct initialisers
+   without per-leaf manual entries, denies 100%-rejected `G_TEXTURE_GEN` leaves
+   (`aCheckpointArrowDL`, `aItemSilverRingDL`), and expands `automatic_groups`
+   across Titania, Landmaster, Macbeth, Corneria, Aquas and Zoness (630 total
+   qualified leaves, 641 KiB packet budget). On Macbeth (`ticks 540–1099`),
+   this alone raised GU Accurate throughput from 45.67 to 54.74 swaps/s
+   (−3.31 ms Fresh, −3.36 ms Replay).
+4. **Model-space lit-vertex replay cache** (`gfx_psp_retained_replay.inc.c`):
+   An earlier diagnostic trial (`experiments/retained-replay/`) regressed Fresh
+   by +0.67 ms due to per-span metadata copies, dead GE vertex allocations, and
+   a bit-exact `memcmp` on the modelview matrix that missed 99.5% of
+   interpolated Replay frames. Replacing that with a minimal lit-vertex-only
+   cache keyed by `(epoch, generation)` from
+   `PspFrameInterpolation_GetPresentationStamp` and comparing unit model-space
+   light directions (`dot >= 0.995`, where camera motion cancels out
+   mathematically) achieves 100% vertex reuse on Titania (`1,021`–`1,452`
+   vertices/Replay) and Macbeth (`1,137` vertices/Replay) with only +0.07–0.13 ms
+   Fresh cost for −0.28 to −0.51 ms matched Replay savings (up to −0.83 ms in
+   Titania's worst window). Across all matched Replay and forced-midpoint
+   RGB565 captures on both Titania and Macbeth, zero pixels differed by more
+   than one RGB565 LSB, qualifying the optimisation for production GU Accurate.
+
+| Scene and configuration (PSP Go, 16:9, Async ME) | Overall swaps/s | Worst window swaps/s | Fresh / Replay frontend, ms | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: |
+| Titania `3250–3800` Tier 1 (`c24da51e`, GU Accurate) | 59.12 | 52.18 (`3758–3778`) / 50.35 (worst 30) | 12.12 / 11.39 | 13 |
+| Titania `3250–3800` Tier 2 without replay (GU Accurate) | 59.40 | 54.28 (`3758–3778`) / 52.70 (worst 30) | 11.33 / 10.71 | 8 |
+| Titania `3250–3800` Tier 2 + lit-vertex replay (GU Accurate) | 59.46 | 55.11 (`3758–3778`) / 53.19 (worst 30) | 11.41 / 10.36 | 7 |
+| Titania `3250–3800` Tier 2 (GU Fast) | 59.75 | 56.29 (worst 30) | 10.47 / 10.13 | 2 |
+| Titania `3250–3800` Tier 2 (4:3 GU Accurate) | 57.47 | 44.17 (worst 30) | 13.51 / 12.68 | 44 |
+| Macbeth `540–1099` before expansion (GU Accurate) | 45.67 | 37.35 (worst 30) | 19.01 / 18.18 | — |
+| Macbeth `540–1099` Tier 2 without replay (GU Accurate) | 54.74 | 43.83 (worst 30) | 15.70 / 14.82 | 97 |
+| Macbeth `540–1099` Tier 2 + lit-vertex replay (GU Accurate) | 54.92 | 43.61 (worst 30) | 15.85 / 14.47 | 94 |

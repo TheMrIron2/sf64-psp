@@ -2,6 +2,7 @@
 """Summarize actor geometry captures with their matching ELF symbols."""
 
 import argparse
+from array import array
 from collections import Counter, defaultdict
 import csv
 from itertools import pairwise
@@ -59,6 +60,10 @@ def presentations(rows):
             frame["objects"] = (a, b, c, d, e)
         elif event == Event.TITANIA_FIGHTER:
             frame["fighter"] = (a, b, c, d, e)
+        elif event == Event.INTERPOLATION:
+            frame["interpolation"] = (d, e, (b - c) if c and d < 65536 else 0)
+        elif event == Event.RETAINED_REPLAY:
+            frame["retained_replay"] = (a, b, c, d, e)
         elif event in ACTOR_EVENTS:
             frame["actors"].setdefault(a, {}).update(zip(ACTOR_EVENTS[event], (b, c, d, e)))
         elif event == Event.SWAP_END:
@@ -75,6 +80,29 @@ def presentations(rows):
 def milliseconds(values):
     values = list(values)
     return f"{mean(values) / 1000:.3f}" if values else "—"
+
+
+def compare_images(reference_dir, folder, reference, candidate):
+    for image in sorted(reference_dir.glob("ge-view-*.rgb565")):
+        other = folder / image.name
+        if not other.exists():
+            print(f"{image.name} missing from candidate")
+            continue
+        tick = int(image.stem.split("-")[2])
+        key = tick, int(image.stem.endswith("-replay"))
+        left, right = reference.get(key, {}), candidate.get(key, {})
+        if ("signature" not in left or "signature" not in right or left["signature"][2] != right["signature"][2] or
+                left.get("interpolation") != right.get("interpolation")):
+            print(f"{image.name} unmatched interpolation samples {left.get('interpolation')} / {right.get('interpolation')}")
+            continue
+        a, b = [array("H", path.read_bytes())[4800:] for path in (image, other)]
+        if len(a) != len(b):
+            raise ValueError(f"{image.name} mismatched framebuffer sizes")
+        changes = sum(x != y for x, y in zip(a, b))
+        large = sum(any(abs((x >> shift & mask) - (y >> shift & mask)) > 1
+                        for shift, mask in ((0, 31), (5, 63), (11, 31))) for x, y in zip(a, b) if x != y)
+        print(f"{image.name} {changes}/{len(a)} differing below overlay, "
+              f"{large} exceed one RGB565 unit in a channel, sample {left.get('interpolation')}")
 
 
 def show_window(label, frames, rows, rate="swaps"):
@@ -130,6 +158,17 @@ def show_window(label, frames, rows, rate="swaps"):
         if signal_before and signal_after:
             print(f"  PCM blocks with signal +{signal_after[4] - signal_before[4]} across the same samples")
     print("  PCM queue bytes at dispatch", dict(sorted(Counter(frame["signature"][3] for frame in used).items())))
+    recordings = [frame["retained_replay"] for frame in used if frame.get("retained_replay", (0,))[0] == 1]
+    replays = [frame["retained_replay"] for frame in used if frame.get("retained_replay", (0,))[0] == 2]
+    if recordings:
+        print(f"  Fresh records {mean(row[1] for row in recordings):.2f} leaves and "
+              f"{mean(row[2] for row in recordings):.2f} spans/frame, "
+              f"arena peak {max(row[3] for row in recordings):,}/{recordings[0][4]:,} bytes")
+    if replays:
+        print(f"  Native replay {mean(row[1] for row in replays):.2f} leaves and "
+              f"{mean(row[2] for row in replays):.2f} spans/frame, "
+              f"{mean(row[3] for row in replays):.1f} reused and "
+              f"{mean(row[4] for row in replays):.1f} relit vertices/frame")
     faults = [r[2:] for r in window if r[1] == Event.TITANIA_ME_FAULT]
     if faults:
         print("  ME retirement events (error, pending, state, result, job start)", faults)
@@ -253,27 +292,31 @@ def main():
     parser.add_argument("--leaves", type=int, default=12)
     parser.add_argument("--base", type=lambda text: int(text, 0), default=0x08804000)
     parser.add_argument("--compare", action="store_true", help="compare every arm to the first arm")
+    parser.add_argument("--images", action="store_true", help="compare captured framebuffers at matched samples")
     args = parser.parse_args()
+    if args.images and not args.compare:
+        parser.error("--images requires --compare")
     reference = None
     for folder in args.folders:
         meta, rows = read_capture(folder)
         frames = presentations(rows)
-        if args.ticks:
-            frames = [f for f in frames if args.ticks[0] <= f["signature"][0] < args.ticks[1]]
+        selected = frames if not args.ticks else [f for f in frames if args.ticks[0] <= f["signature"][0] < args.ticks[1]]
         print(f"\n{folder}\n{meta}")
         rate = "render returns" if meta.get("backend", "").lower() == "pspgl" else "swaps"
-        show_window("Selected", frames, rows, rate)
-        if len(frames) > 30:
-            worst = max(range(len(frames) - 30), key=lambda i: frames[i + 30]["swap"] - frames[i]["swap"])
-            show_window("Worst 30 intervals", frames[worst:worst + 31], rows, rate)
-            intervals = sorted(b["swap"] - a["swap"] for a, b in pairwise(frames))
+        show_window("Selected", selected, rows, rate)
+        if len(selected) > 30:
+            worst = max(range(len(selected) - 30), key=lambda i: selected[i + 30]["swap"] - selected[i]["swap"])
+            show_window("Worst 30 intervals", selected[worst:worst + 31], rows, rate)
+            intervals = sorted(b["swap"] - a["swap"] for a, b in pairwise(selected))
             print(f"p95/p99/max interval ms {intervals[len(intervals) * 95 // 100] / 1000:.3f} / "
                   f"{intervals[len(intervals) * 99 // 100] / 1000:.3f} / {intervals[-1] / 1000:.3f}")
         leaf_report(folder, args.leaves, args.base)
         if args.compare:
-            signatures = {frame["signature"][:2]: frame for frame in frames}
+            signatures = {frame["signature"][:2]: frame for frame in selected}
+            images = {frame["signature"][:2]: frame for frame in frames}
             if reference is None:
                 reference = signatures
+                image_reference = folder, images
             else:
                 common = signatures.keys() & reference.keys()
                 matched = [key for key in common if signatures[key]["signature"][2] == reference[key]["signature"][2]]
@@ -285,6 +328,11 @@ def main():
                               + milliseconds(b[phase] - a[phase] for a, b in pairs if phase in a and phase in b))
                     print("  Candidate minus control renderer ms " +
                           milliseconds((b["end"] - b["start"]) - (a["end"] - a["start"]) for a, b in pairs))
+                    same_sample = [(a, b) for a, b in pairs if a.get("interpolation") == b.get("interpolation")]
+                    print(f"  Same interpolation sample {len(same_sample)}/{len(pairs)}, frontend delta ms " +
+                          milliseconds(b["frontend"] - a["frontend"] for a, b in same_sample))
+                if args.images:
+                    compare_images(image_reference[0], folder, image_reference[1], images)
 
 
 if __name__ == "__main__":

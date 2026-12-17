@@ -10,8 +10,13 @@ static unsigned sGeImageTicks[] = {540, 925, 1070
 };
 static u16 sGeImages[2][sizeof(sGeImageTicks) / sizeof(sGeImageTicks[0])][272][480];
 static unsigned sGeImageReady[2][sizeof(sGeImageTicks) / sizeof(sGeImageTicks[0])];
+static unsigned sGeImageFrameTicks[2][sizeof(sGeImageTicks) / sizeof(sGeImageTicks[0])];
 
 #ifdef WORLD_GE_WIDE
+unsigned Pace_GeReplay(void) {
+    return sGeReplay;
+}
+
 int ActorAudit_Sample(unsigned* replay) {
     *replay = sGeReplay;
     return Pace_TitaniaAudit() && sGeTick % ACTOR_AUDIT_STRIDE == 0;
@@ -42,13 +47,23 @@ void Pace_GeDispatch(unsigned tick, unsigned replay, unsigned signature) {
 }
 
 static void Pace_GeImage(void) {
+#ifdef WORLD_GE_WIDE
+    int replaySeries = sGeReplay && (Pace_ActorOptions() & PACE_RETAINED_REPLAY_IMAGES);
+
+    if (!gPaceActive || (sGeReplay && !sGeSteer && !replaySeries)) return;
+    if (replaySeries && (sGeTick < sGeImageTicks[1] - 3 || sGeTick >= sGeImageTicks[1] + 30)) return;
+#else
+    const int replaySeries = 0;
+
     if (!gPaceActive || (sGeReplay && !sGeSteer)) return;
+#endif
 
     for (unsigned i = 0; i < sizeof(sGeImageTicks) / sizeof(sGeImageTicks[0]); i++) {
         int stride, format;
         const u16* pixels;
 
-        if (!sGeImageTicks[i] || sGeTick != sGeImageTicks[i] || sGeImageReady[sGeReplay][i]) continue;
+        if (sGeImageReady[sGeReplay][i] ||
+            (!replaySeries && (!sGeImageTicks[i] || sGeTick != sGeImageTicks[i]))) continue;
         pixels = PspGfxDevice_GetOverlayFrameBuffer(&stride, &format);
         if (!pixels || stride < 480 || format != PSP_DISPLAY_PIXEL_FORMAT_565) {
             void* framebuffer = NULL;
@@ -62,6 +77,8 @@ static void Pace_GeImage(void) {
             __builtin_memcpy(sGeImages[sGeReplay][i][y], pixels + y * stride, sizeof(sGeImages[0][i][y]));
         }
         sGeImageReady[sGeReplay][i] = 1;
+        sGeImageFrameTicks[sGeReplay][i] = sGeTick;
+        break;
     }
 }
 
@@ -72,7 +89,8 @@ static void Pace_GeSaveImages(void) {
             FILE* file;
 
             if (!sGeImageReady[replay][i]) continue;
-            snprintf(path, sizeof(path), "host0:/ge-view-%u%s.rgb565", sGeImageTicks[i], replay ? "-replay" : "");
+            snprintf(path, sizeof(path), "host0:/ge-view-%u%s.rgb565",
+                     sGeImageFrameTicks[replay][i], replay ? "-replay" : "");
             file = fopen(path, "wb");
             if (!file) continue;
             fwrite(sGeImages[replay][i], sizeof(sGeImages[0][i]), 1, file);

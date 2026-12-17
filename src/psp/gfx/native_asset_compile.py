@@ -1032,11 +1032,15 @@ def automatic_retained_uses(names):
 
 def automatic_retained(build, config, excluded, skipped):
     candidates = []
-    limb_owners = config.get('automatic_limb_owners', {})
     deny = set(config.get('automatic_deny', []))
+    limb_sites = collections.defaultdict(set)
     for source in automatic_retained_sources(config):
-        header = Path('include/assets') / (Path(source).stem + '.h')
-        snapshot = read_symbols(Path(build) / Path(source).with_suffix('.o'))
+        source_path = Path(source)
+        text = source_path.read_text()
+        for match in re.finditer(r'\bLimb\s+\w+\s*=\s*\{\s*(\w+)\s*,', text):
+            limb_sites[(source_path, match.group(1))].add(text.count('\n', 0, match.start(1)) + 1)
+        header = Path('include/assets') / (source_path.stem + '.h')
+        snapshot = read_symbols(Path(build) / source_path.with_suffix('.o'))
         for name in re.findall(r'extern Gfx (\w+)\[[^\]]*\];', header.read_text()):
             if name in excluded or name in deny:
                 continue
@@ -1055,20 +1059,13 @@ def automatic_retained(build, config, excluded, skipped):
     accepted = []
     for row in candidates:
         name, source = row['name'], Path(row['source'])
-        owner = limb_owners.get(name)
-        limb_site = None
-        if owner:
-            text = source.read_text()
-            match = re.search(r'\bLimb\s+' + re.escape(owner) + r'\s*=\s*\{\s*(' +
-                              re.escape(name) + r')\s*,', text)
-            if match:
-                limb_site = text.count('\n', 0, match.start(1)) + 1
+        sites = limb_sites.get((source, name), ())
         if any(use['kind'] not in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read')
-               and not (path == source and use['kind'] == 'initializer_alias' and use['line'] == limb_site)
+               and not (path == source and use['kind'] == 'initializer_alias' and use['line'] in sites)
                for path, use in uses[name]):
             skipped['automatic command alias or writer'] += 1
             continue
-        if limb_site is None and not any(use['kind'] == 'display_list_read' for _, use in uses[name]):
+        if not sites and not any(use['kind'] == 'display_list_read' for _, use in uses[name]):
             continue
         if any(use['kind'] not in ('definition', 'declaration', 'size_read')
                and not (path.is_relative_to('src/assets') and use['kind'] == 'vertex_read')

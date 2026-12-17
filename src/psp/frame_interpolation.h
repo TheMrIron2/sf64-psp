@@ -24,6 +24,7 @@ void PspFrameInterpolation_EndSimulationFrame(SPTask* task, s32 eligible);
 SPTask* PspFrameInterpolation_PreparePresentation(SPTask* task, u32 presentationVi, u8 presentationVIs);
 s32 PspFrameInterpolation_ResolveMatrix(const Mtx* current, u32 flags, Matrix* result);
 s32 PspFrameInterpolation_ShouldPresent(SPTask* task);
+int PspFrameInterpolation_GetPresentationStamp(u32* outEpoch, u32* outGeneration);
 void PspFrameInterpolation_FinishPresentation(SPTask* task);
 
 #endif

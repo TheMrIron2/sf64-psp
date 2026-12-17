@@ -50,6 +50,14 @@ enum {
     PACE_GE_ACTOR_STATE,
     PACE_GE_ACTOR_PHASES,
     PACE_GE_ACTOR_DRAWS,
+    PACE_RETAINED_REPLAY,
+};
+
+enum {
+    PACE_SEED_CLOCK_RNG = 1u << 15,
+    PACE_RETAINED_REPLAY_ENABLE = 1u << 22,
+    PACE_RETAINED_REPLAY_IMAGES = 1u << 23,
+    PACE_RETAINED_REPLAY_MIDPOINT = 1u << 24,
 };
 
 extern volatile int gPaceActive;
@@ -74,6 +82,7 @@ int Pace_TitaniaAudit(void);
 int Pace_TitaniaCaptureEnding(void);
 int Pace_TitaniaFighterEnabled(void);
 unsigned Pace_ActorOptions(void);
+unsigned Pace_GeReplay(void);
 extern volatile unsigned gPaceTitaniaRuns;
 
 #endif

@@ -70,6 +70,7 @@ class Event(IntEnum):
     GE_ACTOR_STATE = 54
     GE_ACTOR_PHASES = 55
     GE_ACTOR_DRAWS = 56
+    RETAINED_REPLAY = 57
 
 
 ROW = struct.Struct("<7I")

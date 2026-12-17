@@ -3,6 +3,7 @@
 
 extern u8 aTiEffectTiDustFrame1Tex[], aTiEffectTiDustFrame2Tex[], aTiEffectTiDustFrame3Tex[];
 extern u8 aTiEffectTiDustFrame4Tex[], aTiEffectTiDustFrame5Tex[], aTiEffectTiDustFrame6Tex[];
+static int psp_gfx_dl_try_rcp_setup(PspGfxDlContext* ctx, const Gfx* child, u32 depth);
 
 enum {
     TITANIA_DUST_SIDE = 32,
@@ -14,6 +15,9 @@ enum {
 
 static u8 sTitaniaDustAtlas[TITANIA_DUST_WIDTH * TITANIA_DUST_HEIGHT] __attribute__((aligned(16)));
 static int sTitaniaDustAtlasReady;
+static PspGfxTextureHandle sTitaniaDustHandle;
+static u32 sTitaniaDustPrim;
+static u32 sTitaniaDustEnv;
 
 int PspTitaniaDust_Enabled(void) {
     return PspGfxBackend_IsGu();
@@ -41,21 +45,16 @@ static void psp_titania_dust_init(void) {
     sTitaniaDustAtlasReady = 1;
 }
 
-static void psp_titania_dust_restore(PspGfxDlContext* ctx, const Gfx* record, u32 depth, int draw) {
+static void psp_titania_dust_fallback(PspGfxDlContext* ctx, const Gfx* record, u32 depth) {
     const unsigned frame = (record->words.w0 >> 8) & 7;
-    Gfx tail[10], commands[7], *out = commands;
+    Gfx commands[7], *out = commands;
 
     if (frame >= PSP_TITANIA_DUST_FRAMES) return;
-    if (!draw) {
-        // Retain the texture state and four vertex slots from the last puff
-        __builtin_memcpy(tail, sEffectTiDustFrames[frame], 9 * sizeof(Gfx));
-        gSPEndDisplayList(&tail[9]);
-    }
     gSPDisplayList(out++, gRcpSetupDLs[SETUPDL_68]);
     gDPSetPrimColor(out++, 0, 0, 31, 10, 0, record->words.w0 & 255);
     gDPSetEnvColor(out++, 141, 73, 5, 0);
     PSP_RENDERER_DL_MTXF(out++, (const Mtx*)record->words.w1, G_MTX_LOAD | G_MTX_MODELVIEW);
-    gSPDisplayList(out++, draw ? sEffectTiDustFrames[frame] : tail);
+    gSPDisplayList(out++, sEffectTiDustFrames[frame]);
     gSPDisplayList(out++, gRcpSetupDLs[SETUPDL_64]);
     gSPEndDisplayList(out++);
     psp_gfx_dl_run_internal(ctx, commands, depth);
@@ -111,7 +110,7 @@ static const Gfx* __attribute__((noinline)) psp_titania_dust(PspGfxDlContext* ct
         if (next->words.w0 == loadMatrix &&
             (next[1].words.w0 & PSP_TITANIA_DUST_MASK) == PSP_TITANIA_DUST) next++;
     }
-    if (count < 2) goto fallback;
+    if (count < 1) goto fallback;
 
     state.projectionMatrix = &ctx->projection[0][0];
     state.projectionSerial = ctx->projectionSerial;
@@ -132,19 +131,28 @@ static const Gfx* __attribute__((noinline)) psp_titania_dust(PspGfxDlContext* ct
         if (!n64psp_aabb_inside_clip(bounds, (const n64psp_mat4f*)matrix, &ctx->alignedMatrices.projection,
                                     0.0f, 0.001f, 0.0005f)) break;
         if (accepted == 0) {
-            if (!sTitaniaDustAtlasReady) psp_titania_dust_init();
-            request.format = PSP_GFX_TEXTURE_IA8;
-            request.pixels = sTitaniaDustAtlas;
-            request.width = TITANIA_DUST_WIDTH;
-            request.height = TITANIA_DUST_HEIGHT;
-            request.envBlend = 1;
-            request.primitiveColor = psp_gfx_dl_pack_rgba_u8(
+            u32 prim = psp_gfx_dl_pack_rgba_u8(
                 psp_gfx_color_transfer_u8(31), psp_gfx_color_transfer_u8(10), psp_gfx_color_transfer_u8(0), 0, 0);
-            request.environmentColor = psp_gfx_dl_pack_rgba_u8(
+            u32 env = psp_gfx_dl_pack_rgba_u8(
                 psp_gfx_color_transfer_u8(141), psp_gfx_color_transfer_u8(73), psp_gfx_color_transfer_u8(5), 0, 0);
-            if ((!PspGfxBackendGu_FindTexture(&request, &texture) &&
-                 !PspGfxBackendGu_CreateTexture(&request, &texture)) ||
-                !PspGfxBackendGu_ReserveVertices(count * 6, &reservation)) goto fallback;
+
+            if (!PspGfxGuTexture_IsHandleValid(sTitaniaDustHandle) ||
+                prim != sTitaniaDustPrim || env != sTitaniaDustEnv) {
+                if (!sTitaniaDustAtlasReady) psp_titania_dust_init();
+                request.format = PSP_GFX_TEXTURE_IA8;
+                request.pixels = sTitaniaDustAtlas;
+                request.width = TITANIA_DUST_WIDTH;
+                request.height = TITANIA_DUST_HEIGHT;
+                request.envBlend = 1;
+                request.primitiveColor = prim;
+                request.environmentColor = env;
+                if (!PspGfxBackendGu_FindTexture(&request, &texture) &&
+                    !PspGfxBackendGu_CreateTexture(&request, &texture)) goto fallback;
+                sTitaniaDustHandle = texture.handle;
+                sTitaniaDustPrim = prim;
+                sTitaniaDustEnv = env;
+            }
+            if (!PspGfxBackendGu_ReserveVertices(count * 6, &reservation)) goto fallback;
         }
         psp_titania_dust_quad(reservation.vertices + accepted * 6, matrix,
                               (record->words.w0 >> 8) & 7, record->words.w0 & 255);
@@ -153,17 +161,28 @@ static const Gfx* __attribute__((noinline)) psp_titania_dust(PspGfxDlContext* ct
     if (accepted) {
         const Gfx* last = records[accepted - 1];
 
-        state.texture = texture.handle;
+        state.texture = sTitaniaDustHandle;
         state.textureEnv = PSP_GFX_TEX_MODULATE;
         state.wrapS = state.wrapT = PSP_GFX_WRAP_CLAMP;
         state.alphaTest = state.blend = state.depthTest = 1;
         PspGfxBackendGu_DrawReservedTriangles(&reservation, accepted * 6, &state);
-        psp_titania_dust_restore(ctx, last, depth, 0);
+        ctx->primitiveR = psp_gfx_color_transfer_u8(31);
+        ctx->primitiveG = psp_gfx_color_transfer_u8(10);
+        ctx->primitiveB = psp_gfx_color_transfer_u8(0);
+        ctx->primitiveA = last->words.w0 & 255;
+        ctx->environmentR = psp_gfx_color_transfer_u8(141);
+        ctx->environmentG = psp_gfx_color_transfer_u8(73);
+        ctx->environmentB = psp_gfx_color_transfer_u8(5);
+        ctx->environmentA = 0;
+        if (!psp_gfx_dl_try_rcp_setup(ctx, gRcpSetupDLs[SETUPDL_64], depth)) {
+            psp_gfx_dl_run_internal(ctx, gRcpSetupDLs[SETUPDL_64], depth);
+        }
+        psp_gfx_dl_mark_effective_material_dirty(ctx);
         ctx->stats.commandCount += last - first + 1;
         return last + 1;
     }
 
 fallback:
-    psp_titania_dust_restore(ctx, first, depth, 1);
+    psp_titania_dust_fallback(ctx, first, depth);
     return first + 1;
 }

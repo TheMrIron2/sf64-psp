@@ -4,6 +4,12 @@ EXP = "experiments/actor-geometry"
 HEADER = f'#include "{EXP}/audit.h"'
 
 HOOKS = {
+    "src/sys/sys_main.c": [
+        ("PspFrameInterpolation_PreparePresentation(task, currentVi, scheduler.presentationVIs);",
+         "PspFrameInterpolation_PreparePresentation(task,\n"
+         "                    currentVi - (gPaceActive && (Pace_ActorOptions() & PACE_RETAINED_REPLAY_MIDPOINT) ? 1u : 0u),\n"
+         "                    scheduler.presentationVIs);"),
+    ],
     "src/engine/fox_edisplay.c": [
         ('#include "global.h"', '#include "global.h"\n' + HEADER + '''
 #define ACTOR_AUDIT_MARK(id) do { \\

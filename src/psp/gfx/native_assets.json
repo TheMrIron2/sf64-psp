@@ -226,11 +226,25 @@
   ],
   "retained": {
     "version": 1,
-    "automatic_groups": ["ast_7_ti_1", "ast_titania", "ast_common"],
-    "automatic_limb_owners": {
-      "aTi1DesertRoverSkelLimb1DL": "aTi1DesertRoverSkel_limb_1_C8E4",
-      "aTi1DesertRoverSkelLimb3DL": "aTi1DesertRoverSkel_limb_3_C924"
-    },
+    "automatic_groups": [
+      "ast_7_ti_1",
+      "ast_7_ti_2",
+      "ast_8_ti",
+      "ast_9_ti",
+      "ast_A_ti",
+      "ast_titania",
+      "ast_common",
+      "ast_enmy_planet",
+      "ast_landmaster",
+      "ast_macbeth",
+      "ast_corneria",
+      "ast_aquas",
+      "ast_zoness"
+    ],
+    "automatic_deny": [
+      "aCheckpointArrowDL",
+      "aItemSilverRingDL"
+    ],
     "assets": [
       {
         "name": "aGreatFoxIntactDL",

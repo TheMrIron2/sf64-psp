@@ -2,16 +2,6 @@
 
 HEADER = '#include "experiments/actor-geometry/persistent.h"'
 HOOKS = {
-    'src/engine/fox_game.c': [
-        ('        Rand_SetSeed(1234, 5678, 9012);',
-         '        Rand_SetSeed(1234, 5678, 9012);\n'
-         '        if (Pace_ActorOptions() & 32768) {\n'
-         '            extern s32 sRandSeed1, sRandSeed2, sRandSeed3;\n\n'
-         '            sRandSeed1 = 1234;\n'
-         '            sRandSeed2 = 5678;\n'
-         '            sRandSeed3 = 9012;\n'
-         '        }'),
-    ],
     'src/psp/gfx/gfx_psp_dl.c': [
         ('#include "experiments/actor-geometry/audit.inc.c"', '#include "experiments/actor-geometry/audit.inc.c"\n'
          '#include "experiments/actor-geometry/persistent.inc.c"'),

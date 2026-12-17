@@ -34,13 +34,16 @@ typedef struct {
 } PspTitaniaVertex;
 
 typedef struct {
-    PspTitaniaVertex vertices[PSP_TITANIA_VERTICES];
-    PspTitaniaBounds body, groups[PSP_TITANIA_GROUPS], wings[2];
+    PspTitaniaBounds fullRow, body, groups[PSP_TITANIA_GROUPS], wings[2];
+    float offsetZ;
     unsigned version;
+    unsigned wide;
 } PspTitaniaRow;
 
 typedef struct {
+    PspTitaniaVertex vertices[PSP_TITANIA_ROWS * PSP_TITANIA_VERTICES] __attribute__((aligned(16)));
     PspTitaniaRow rows[PSP_TITANIA_ROWS];
+    float baseRowZ;
     unsigned first, wide;
 } PspTitaniaPool;
 
