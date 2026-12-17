@@ -6006,7 +6006,17 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
             }
 #endif
         } else {
-            meLibDelayPipeline();
+            // Back off idle ME polls to reduce 111 MHz DDR bus contention
+            u32 n = 64;
+            __asm__ volatile(
+                "1:\n\t"
+                "addiu %0, %0, -1\n\t"
+                "bnez %0, 1b\n\t"
+                "nop\n\t"
+                : "+r"(n)
+                :
+                : "memory"
+            );
         }
     }
 
