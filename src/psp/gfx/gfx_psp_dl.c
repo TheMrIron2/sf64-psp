@@ -6947,6 +6947,10 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
                 sActiveDynaFloor = (const PspDynaFloorPool*) cmd->words.w1;
                 continue;
             }
+            if (cmd->words.w0 == PSP_BOLSE_ARC_BIND || cmd->words.w0 == PSP_BOLSE_GROUND_DRAW) {
+                pc = psp_bolse_noop_dispatch(ctx, cmd, pc, depth);
+                continue;
+            }
             if (cmd->words.w0 == PSP_HUD_SUBLIST_BEGIN) {
                 pc = psp_hud_sublist_begin(ctx, pc, depth);
                 continue;

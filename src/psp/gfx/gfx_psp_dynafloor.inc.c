@@ -3,10 +3,27 @@
 
 static const PspDynaFloorPool* sActiveDynaFloor;
 static u16* sDynaFloorIndices;
+extern u16 aBoGroundTex1[];
+extern u16 aBoGroundTex2[];
+
+static const u16 sBolseArcIndices[PSP_BOLSE_ARC_INDICES] __attribute__((aligned(64))) = {
+     0,  1,  2,  0,  2,  3,  4,  0,  3,  4,  3,  5,
+     1,  6,  7,  1,  7,  2,  6,  8,  9,  6,  9,  7,
+     8, 10, 11,  8, 11,  9, 10, 12, 13, 10, 13, 11,
+    12, 14, 23, 12, 23, 13, 14, 24, 25, 14, 25, 23,
+    15,  4,  5, 15,  5, 26, 16, 27, 17, 16, 17, 28,
+    17, 18, 29, 17, 29, 28, 18, 19, 30, 18, 30, 29,
+    19, 20, 31, 19, 31, 30, 20, 22, 32, 20, 32, 31,
+    21, 15, 26, 21, 26, 33, 22, 21, 33, 22, 33, 32,
+};
 
 int PspDynaFloor_Enabled(void) {
     return PspGfxBackend_IsGu() && !PSP_ORIGINAL_FOG &&
            PspSettings_GetConfiguredGeLighting() == PSP_GE_LIGHTING_POWERED;
+}
+
+int PspBolseNative_Enabled(void) {
+    return PspGfxBackend_IsGu() && !PSP_ORIGINAL_FOG;
 }
 
 typedef struct {
@@ -187,6 +204,290 @@ static __attribute__((noinline)) int psp_dynafloor_render(PspGfxDlContext* ctx, 
 
     ctx->stats.commandCount += 715;
     return 1;
+}
+
+static __attribute__((noinline)) int psp_bolse_arc_render(PspGfxDlContext* ctx, const PspBolseArcPool* pool,
+                                                          unsigned depth) {
+    Gfx prefix[9];
+    float side[2];
+    n64psp_mat4f clip;
+    PspGfxViewportPolicy viewport;
+    PspGfxDrawState state;
+    PspGfxGuMeshUv uv;
+    int cls;
+    u32 meshColor;
+    u32 envRgb;
+
+    if (!pool || !PspGfxBackend_IsGu() || !ctx->hasProjection || !ctx->textureEnabled ||
+        (ctx->geometryMode & (G_LIGHTING | G_TEXTURE_GEN)) ||
+        ctx->combineMode != PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND) {
+        return 0;
+    }
+    if (depth >= PSP_GFX_DL_MAX_DEPTH) {
+        return 0;
+    }
+    viewport = psp_gfx_dl_resolve_viewport(ctx, NULL, 0, &ctx->projection[0][0]);
+    if (!PspGfxBackendGu_MeshSideClipSupported(viewport) ||
+        !PspGfxBackendGu_TerrainGuardLimits(viewport, side)) {
+        return 0;
+    }
+
+    psp_gfx_dl_prepare_batch_matrices(ctx);
+    n64psp_mat4f_mul(&clip, &ctx->alignedMatrices.projection, &ctx->alignedMatrices.modelview);
+    cls = psp_titania_classify(&pool->bounds, &clip, side);
+    if (cls == TITANIA_CULL) {
+        ctx->stats.commandCount += 49;
+        return 1;
+    }
+    if (cls != TITANIA_NATIVE) {
+        return 0;
+    }
+
+    psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER);
+    // Replay the 8 command texture load prefix to keep tile state exact
+    __builtin_memcpy(prefix, pool->sourceDl, 8 * sizeof(Gfx));
+    prefix[8].words.w0 = ((u32) G_ENDDL) << 24;
+    prefix[8].words.w1 = 0;
+    psp_gfx_dl_run_internal(ctx, prefix, depth + 1);
+    psp_gfx_dl_resolve_effective_material_state(ctx);
+    psp_gfx_dl_update_texture_uv_coefficients(ctx);
+    if (!PspGfxTextureHandle_IsValid(ctx->effectiveMaterial.texture)) {
+        return 0;
+    }
+
+    state.pretransformed = 0;
+    state.depthTest = (ctx->geometryMode & G_ZBUFFER) != 0;
+    state.depthWrite = (ctx->otherModeL & Z_UPD) != 0;
+    state.fog = 0;
+    state.fogColor = NULL;
+    state.fogStart = 0.0f;
+    state.fogEnd = 0.0f;
+    state.projectionMatrix = &ctx->projection[0][0];
+    state.projectionSerial = ctx->projectionSerial;
+    state.viewport = viewport;
+    state.texture = ctx->effectiveMaterial.texture;
+    state.textureEnv = ctx->effectiveMaterial.classification.textureEnv;
+    state.textureEnvColor = ctx->effectiveMaterial.textureEnvColor;
+    state.wrapS = ctx->effectiveMaterial.wrapS;
+    state.wrapT = ctx->effectiveMaterial.wrapT;
+    state.alphaTest = ctx->effectiveMaterial.classification.alphaTest;
+    state.blend = ctx->effectiveMaterial.classification.blend;
+    state.premultiplied = 0;
+    state.pointFilter = ctx->effectiveMaterial.classification.pointFilter;
+    psp_gfx_dl_apply_rsp_viewport(ctx, &state);
+
+    if (!PspGfxBackendGu_BeginStaticMesh(1) ||
+        !PspGfxBackendGu_BeginMeshDraw(&state, &ctx->alignedMatrices.modelview.m[0][0],
+                                       (ctx->geometryMode & G_CULL_FRONT) != 0,
+                                       (ctx->geometryMode & G_CULL_BACK) != 0, NULL)) {
+        return 0;
+    }
+
+    uv = (PspGfxGuMeshUv) {
+        ctx->textureUvMulS, ctx->textureUvMulT, ctx->textureUvAddS, ctx->textureUvAddT,
+    };
+    envRgb = ((u32) ctx->environmentR) | ((u32) ctx->environmentG << 8) | ((u32) ctx->environmentB << 16);
+    meshColor = (state.textureEnv == PSP_GFX_TEX_MODULATE ? 0x00FFFFFFU : envRgb) |
+                ((u32) ctx->primitiveA << 24);
+    PspGfxBackendGu_DrawMeshSpan(pool->vertices, sBolseArcIndices, PSP_BOLSE_ARC_INDICES,
+                                 GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_INDEX_16BIT | GU_TRANSFORM_3D,
+                                 &state, &uv, 1, meshColor);
+    psp_gfx_dl_mark_effective_material_dirty(ctx);
+    ctx->effectiveDepth.dirty = 1;
+    ctx->stats.commandCount += 49;
+    return 1;
+}
+
+static void psp_bolse_ground_load_tex(PspGfxDlContext* ctx, int texId, const Gfx* sourceDl, unsigned depth) {
+    Gfx load[12];
+    Gfx* dst = load;
+
+    if (texId) {
+        gDPLoadTileTexture(dst++, aBoGroundTex2, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32);
+    } else {
+        gDPLoadTileTexture(dst++, aBoGroundTex1, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32);
+    }
+    *dst++ = sourceDl[0];
+    *dst++ = sourceDl[1];
+    *dst++ = sourceDl[2];
+    dst->words.w0 = ((u32) G_ENDDL) << 24;
+    dst->words.w1 = 0;
+    psp_gfx_dl_run_internal(ctx, load, depth + 1);
+}
+
+static __attribute__((noinline)) void psp_bolse_ground_render(PspGfxDlContext* ctx, const PspBolseGroundPool* pool,
+                                                              unsigned depth) {
+    float side[2];
+    float fogColor[4];
+    float fogStart = 0.0f, fogEnd = 0.0f;
+    n64psp_mat4f clip;
+    PspGfxViewportPolicy viewport;
+    PspGfxDrawState state;
+    PspGfxGuMeshUv uv;
+    u16 idx1[PSP_BOLSE_GROUND_INDICES];
+    u16 idx2[PSP_BOLSE_GROUND_INDICES];
+    u8 fallbacks[PSP_BOLSE_GROUND_TILES];
+    u32 count1 = 0, count2 = 0, fbCount = 0;
+    u32 i;
+    u32 meshColor;
+    int cullFront, cullBack;
+    int canGe;
+
+    if (!pool || !ctx->hasProjection || depth + 1 >= PSP_GFX_DL_MAX_DEPTH) return;
+    psp_gfx_dl_prepare_batch_matrices(ctx);
+    viewport = psp_gfx_dl_resolve_viewport(ctx, NULL, 0, &ctx->projection[0][0]);
+    canGe = PspGfxBackend_IsGu() && ctx->textureEnabled && !(ctx->geometryMode & (G_LIGHTING | G_TEXTURE_GEN)) &&
+            PspGfxBackendGu_MeshSideClipSupported(viewport) &&
+            PspGfxBackendGu_TerrainGuardLimits(viewport, side);
+
+    if (canGe) {
+        n64psp_mat4f_mul(&clip, &ctx->alignedMatrices.projection, &ctx->alignedMatrices.modelview);
+        for (i = 0; i < PSP_BOLSE_GROUND_TILES; i++) {
+            int cls = psp_titania_classify(&pool->tileBounds[i], &clip, side);
+
+            if (cls == TITANIA_CULL) continue;
+            if (cls == TITANIA_NATIVE) {
+                u16 base = (u16) (i * 4u);
+                u16* out = pool->tileTex[i] ? (idx2 + count2) : (idx1 + count1);
+
+                out[0] = (u16) (base + 1u);
+                out[1] = (u16) (base + 2u);
+                out[2] = (u16) (base + 3u);
+                out[3] = (u16) (base + 1u);
+                out[4] = (u16) (base + 3u);
+                out[5] = base;
+                if (pool->tileTex[i]) count2 += 6u;
+                else count1 += 6u;
+            } else {
+                fallbacks[fbCount++] = (u8) i;
+            }
+        }
+    } else {
+        for (i = 0; i < PSP_BOLSE_GROUND_TILES; i++) fallbacks[fbCount++] = (u8) i;
+    }
+
+    if (count1 || count2) {
+        u16* geIdx = PspGfxBackendGu_AllocateMeshVertices(count1 + count2, 2, sizeof(u16));
+
+        if (!geIdx) {
+            for (i = 0; i < PSP_BOLSE_GROUND_TILES; i++) fallbacks[i] = (u8) i;
+            fbCount = PSP_BOLSE_GROUND_TILES;
+            count1 = count2 = 0;
+        } else {
+            psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER);
+            if (count1) __builtin_memcpy(geIdx, idx1, count1 * sizeof(u16));
+            if (count2) __builtin_memcpy(geIdx + count1, idx2, count2 * sizeof(u16));
+
+            {
+                PspGfxDlFogProjection fogProjection;
+                int wantFog = (ctx->otherModeL >> 30) == G_BL_CLR_FOG;
+
+                psp_gfx_dl_get_fog_projection(ctx->fogProjection, &fogProjection);
+                psp_gfx_dl_resolve_fog_values(ctx, wantFog, &fogProjection, fogColor, &fogStart, &fogEnd);
+                state.pretransformed = 0;
+                state.depthTest = (ctx->geometryMode & G_ZBUFFER) != 0;
+                state.depthWrite = (ctx->otherModeL & Z_UPD) != 0;
+                state.fog = wantFog && ctx->fogMul != 0 && fogEnd > fogStart;
+                state.fogColor = fogColor;
+                state.fogStart = fogStart;
+                state.fogEnd = fogEnd;
+            }
+            state.projectionMatrix = &ctx->projection[0][0];
+            state.projectionSerial = ctx->projectionSerial;
+            state.viewport = viewport;
+            psp_gfx_dl_apply_rsp_viewport(ctx, &state);
+            cullFront = (ctx->geometryMode & G_CULL_FRONT) != 0;
+            cullBack = (ctx->geometryMode & G_CULL_BACK) != 0;
+            meshColor = (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA ||
+                         ctx->combineMode == PSP_GFX_DL_COMBINE_PRIMITIVE)
+                            ? psp_gfx_dl_primitive_color(ctx)
+                            : 0xFFFFFFFFU;
+
+            if (PspGfxBackendGu_BeginMeshDraw(&state, &ctx->alignedMatrices.modelview.m[0][0],
+                                              cullFront, cullBack, NULL)) {
+                u32 pass;
+
+                for (pass = 0; pass < 2; pass++) {
+                    u32 cnt = pass == 0 ? count1 : count2;
+                    const u16* ptr = pass == 0 ? geIdx : (geIdx + count1);
+
+                    if (!cnt) continue;
+                    psp_bolse_ground_load_tex(ctx, (int) pass, pool->sourceDl, depth);
+                    psp_gfx_dl_resolve_effective_material_state(ctx);
+                    psp_gfx_dl_update_texture_uv_coefficients(ctx);
+                    if (!PspGfxTextureHandle_IsValid(ctx->effectiveMaterial.texture)) continue;
+                    state.texture = ctx->effectiveMaterial.texture;
+                    state.textureEnv = ctx->effectiveMaterial.classification.textureEnv;
+                    state.textureEnvColor = ctx->effectiveMaterial.textureEnvColor;
+                    state.wrapS = ctx->effectiveMaterial.wrapS;
+                    state.wrapT = ctx->effectiveMaterial.wrapT;
+                    state.alphaTest = ctx->effectiveMaterial.classification.alphaTest;
+                    state.blend = ctx->effectiveMaterial.classification.blend;
+                    state.premultiplied = ctx->effectiveMaterial.classification.premultiplied;
+                    state.pointFilter = ctx->effectiveMaterial.classification.pointFilter;
+                    uv = (PspGfxGuMeshUv) {
+                        ctx->textureUvMulS, ctx->textureUvMulT, ctx->textureUvAddS, ctx->textureUvAddT,
+                    };
+                    PspGfxBackendGu_DrawMeshSpan(pool->vertices, ptr, cnt,
+                                                 GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_INDEX_16BIT | GU_TRANSFORM_3D,
+                                                 &state, &uv, 1, meshColor);
+                }
+            }
+            psp_gfx_dl_mark_effective_material_dirty(ctx);
+            ctx->effectiveDepth.dirty = 1;
+        }
+    }
+
+    if (fbCount) {
+        float savedRow3[4];
+        u32 c;
+        int curTex = -1;
+
+        for (c = 0; c < 4; c++) savedRow3[c] = ctx->modelview[3][c];
+        for (i = 0; i < fbCount; i++) {
+            u32 t = fallbacks[i];
+            int texId = pool->tileTex[t];
+            float tx = pool->tileX[t];
+            float tz = pool->tileZ[t];
+
+            if (texId != curTex) {
+                Gfx load[8];
+                Gfx* dst = load;
+                if (texId) {
+                    gDPLoadTileTexture(dst++, aBoGroundTex2, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32);
+                } else {
+                    gDPLoadTileTexture(dst++, aBoGroundTex1, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32);
+                }
+                dst->words.w0 = ((u32) G_ENDDL) << 24;
+                dst->words.w1 = 0;
+                psp_gfx_dl_run_internal(ctx, load, depth + 1);
+                curTex = texId;
+            }
+            for (c = 0; c < 4; c++) {
+                ctx->modelview[3][c] = savedRow3[c] + tx * ctx->modelview[0][c] + tz * ctx->modelview[2][c];
+            }
+            ctx->alignedMatricesValid = 0;
+            psp_gfx_dl_run_internal(ctx, pool->sourceDl, depth + 1);
+        }
+        for (c = 0; c < 4; c++) ctx->modelview[3][c] = savedRow3[c];
+        ctx->alignedMatricesValid = 0;
+    }
+    ctx->stats.commandCount += PSP_BOLSE_GROUND_TILES * 6;
+}
+
+static __attribute__((noinline)) const Gfx* psp_bolse_noop_dispatch(PspGfxDlContext* ctx, const Gfx* cmd,
+                                                                    const Gfx* pc, unsigned depth) {
+    if (cmd->words.w0 == PSP_BOLSE_ARC_BIND) {
+        if (psp_bolse_arc_render(ctx, (const PspBolseArcPool*) cmd->words.w1, depth)) {
+            return pc + 1;
+        }
+        return pc;
+    }
+    if (cmd->words.w0 == PSP_BOLSE_GROUND_DRAW) {
+        psp_bolse_ground_render(ctx, (const PspBolseGroundPool*) cmd->words.w1, depth);
+        return pc;
+    }
+    return pc;
 }
 
 typedef struct {
