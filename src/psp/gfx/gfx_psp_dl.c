@@ -6485,6 +6485,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 
 #if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
 #include "src/psp/gfx/gfx_psp_titania.inc.c"
+#include "src/psp/gfx/gfx_psp_dynafloor.inc.c"
 #endif
 
 #if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
@@ -6924,29 +6925,43 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 #endif
 #if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
-        if (cmd->words.w0 == PSP_TITANIA_BEGIN) {
+        if ((cmd->words.w0 & 0xFFFFFFF0U) == 0x00544900U) {
+            if (cmd->words.w0 == PSP_TITANIA_BEGIN) {
 #ifdef WORLD_GE_WIDE
-            Pace_TitaniaBegin(ctx);
+                Pace_TitaniaBegin(ctx);
 #endif
-            if (cmd->words.w1) {
-                const PspTitaniaPool* pool = (const PspTitaniaPool*)cmd->words.w1;
-                if (psp_titania_render(ctx, pc, pool, depth)) {
+                if (cmd->words.w1) {
+                    const PspTitaniaPool* pool = (const PspTitaniaPool*)cmd->words.w1;
+                    if (psp_titania_render(ctx, pc, pool, depth)) {
 #ifdef WORLD_GE_WIDE
-                    gPaceTitaniaRuns++;
+                        gPaceTitaniaRuns++;
 #endif
-                } else {
-                    psp_titania_render_compat(ctx, pc, pool, depth);
+                    } else {
+                        psp_titania_render_compat(ctx, pc, pool, depth);
+                    }
+                    pc += 1;
                 }
-                pc += 1;
+                continue;
             }
-            continue;
-        }
+            if (cmd->words.w0 == PSP_DYNAFLOOR_BIND) {
+                sActiveDynaFloor = (const PspDynaFloorPool*) cmd->words.w1;
+                continue;
+            }
+            if (cmd->words.w0 == PSP_HUD_SUBLIST_BEGIN) {
+                pc = psp_hud_sublist_begin(ctx, pc, depth);
+                continue;
+            }
+            if (cmd->words.w0 == PSP_HUD_SUBLIST_END) {
+                pc = psp_hud_sublist_end(ctx, pc, depth);
+                continue;
+            }
 #ifdef WORLD_GE_WIDE
-        if (cmd->words.w0 == PSP_TITANIA_END) {
-            Pace_TitaniaEnd(ctx);
-            continue;
-        }
+            if (cmd->words.w0 == PSP_TITANIA_END) {
+                Pace_TitaniaEnd(ctx);
+                continue;
+            }
 #endif
+        }
 #endif
 #if PSP_GFX_BACKEND_GU
         if ((cmd->words.w0 & PSP_EFFECT_BATCH_MASK) == PSP_EFFECT_BATCH_BASE) {
@@ -7210,6 +7225,12 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         if (opcode == PSP_GFX_OP_F3D_DL) {
             const Gfx* child = (const Gfx*) psp_gfx_dl_resolve_ptr(ctx, cmd->words.w1);
             int noPush = ((cmd->words.w0 >> 16) & 0xFF) == G_DL_NOPUSH;
+#if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+            if (!noPush && sActiveDynaFloor && child == sActiveDynaFloor->sourceDl &&
+                psp_dynafloor_render(ctx, sActiveDynaFloor, depth)) {
+                continue;
+            }
+#endif
 #if PROFILE_HW_COUNTERS
             u32 source = ctx->commandSource;
             u32 beforeChildCommands = ctx->stats.commandCount;
@@ -7854,6 +7875,9 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
     PspGfxColor_Init();
 #if PSP_GFX_BACKEND_GU
     sRadioGlyphLookupAttempted = 0;
+#ifndef WORLD_GE_LEGACY
+    sActiveDynaFloor = NULL;
+#endif
     if (PspGfxBackend_IsGu()) PspGfxRetainedSource_Prepare();
 #endif
     psp_gfx_dl_reset_context(ctx);
@@ -7888,6 +7912,9 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
     psp_gfx_dl_run_internal(ctx, dl, 0);
 #if PSP_GFX_BACKEND_GU
     retained_replay_end();
+#ifndef WORLD_GE_LEGACY
+    psp_hud_sublist_reset_frame();
+#endif
 #endif
 #if PROFILE_HW_COUNTERS
     if (ctx->commandSourceTimingActive) {

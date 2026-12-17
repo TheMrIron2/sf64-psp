@@ -1,6 +1,7 @@
 #include "prevent_bss_reordering.h"
 #include "global.h"
 #ifdef TARGET_PSP
+#include <n64psp/trig.h>
 #include "src/psp/frame_interpolation.h"
 #endif
 #include "fox_map.h"
@@ -143,6 +144,18 @@ void Play_UpdateDynaFloor(void) {
 
         spB4[*spB0].n.ob[1] = (s16) *var_s3 + (s16) *var_s0;
 
+#ifdef TARGET_PSP
+        {
+            f32 sn;
+            f32 cs;
+
+            // Rotate 120 0 0 around Z directly without building a matrix
+            n64psp_sincosf(*var_s3 * sp88 * M_DTOR, &sn, &cs);
+            spB4[*spB0].n.n[0] = (s8) (120.0f * cs);
+            spB4[*spB0].n.n[1] = (s8) (120.0f * sn);
+            spB4[*spB0].n.n[2] = 0;
+        }
+#else
         Matrix_RotateZ(gCalcMatrix, *var_s3 * sp88 * M_DTOR, MTXF_NEW);
 
         spC4.x = 120.0f;
@@ -154,6 +167,7 @@ void Play_UpdateDynaFloor(void) {
         spB4[*spB0].n.n[0] = spB8.x;
         spB4[*spB0].n.n[1] = spB8.y;
         spB4[*spB0].n.n[2] = spB8.z;
+#endif
     }
 }
 

@@ -4,6 +4,7 @@
 #include "src/psp/gfx/gfx_psp_backend_impl.h"
 #include "src/psp/gfx/gfx_psp_backend_gu.h"
 #include "src/psp/display.h"
+#include "src/psp/gfx/gfx_psp_gu_device.h"
 #include "src/psp/gfx/gfx_psp_gu_texture.h"
 #include "src/psp/profiler.h"
 #include "macros.h"
@@ -64,6 +65,7 @@ static u32 sPspGfxGuReservationFrame;
 static u32 sPspGfxGuReservationToken;
 static u32 sPspGfxGuReservationNextSlot;
 static int sPspGfxGuReservationFrameActive;
+static u32 sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
 static s16 sPspGfxGuHudAnchorX;
 static s16 sPspGfxGuHudAnchorY;
 static float sPspGfxGuScissorUlx;
@@ -616,9 +618,12 @@ static void* psp_gfx_gu_alloc_vertices(u32 vertexCount, u32 vertexSize) {
     }
 
     listBytes = (u32) checkedListBytes;
-    if ((listBytes > PSP_GFX_GU_LIST_BYTES) ||
-        (bytes > (PSP_GFX_GU_LIST_BYTES - listBytes)) ||
-        (PSP_GFX_GU_LIST_DRAW_RESERVE > (PSP_GFX_GU_LIST_BYTES - listBytes - bytes))) {
+    if ((listBytes > sPspGfxGuListLimitBytes) ||
+        (bytes > (sPspGfxGuListLimitBytes - listBytes)) ||
+        (PSP_GFX_GU_LIST_DRAW_RESERVE > (sPspGfxGuListLimitBytes - listBytes - bytes))) {
+        if (sPspGfxGuListLimitBytes != PSP_GFX_GU_LIST_BYTES) {
+            PspGfxGuDevice_MarkHudOverflow();
+        }
         return NULL;
     }
 
@@ -666,6 +671,7 @@ void PspGfxBackendGu_BeginFrame(void) {
     }
     sPspGfxGuReservationNextSlot = 0;
     sPspGfxGuReservationFrameActive = 1;
+    sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
     sPspGfxGuScissorEnabled = 0;
 }
 
@@ -921,9 +927,10 @@ int PspGfxBackendGu_TerrainGuardLimits(PspGfxViewportPolicy policy, float side[2
 
 static int psp_gfx_gu_begin_mesh(u32 count, u32 draws, u32 vertexSize) {
     int used = sceGuCheckList();
+    u32 limitBytes = sPspGfxGuListLimitBytes;
     u32 available;
-    if (!sPspGfxGuReservationFrameActive || used < 0 || (u32) used > PSP_GFX_GU_LIST_BYTES) return 0;
-    available = PSP_GFX_GU_LIST_BYTES - (u32) used;
+    if (!sPspGfxGuReservationFrameActive || used < 0 || (u32) used > limitBytes) return 0;
+    available = limitBytes - (u32) used;
     if (count > available / vertexSize) return 0;
     available -= count * vertexSize;
     if (available < PSP_GFX_GU_LIST_DRAW_RESERVE || draws > (available - PSP_GFX_GU_LIST_DRAW_RESERVE) / 1024U) return 0;
@@ -1162,6 +1169,23 @@ void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, const u16* indices, 
     psp_gfx_gu_count_reserved_vertex_draw(count);
 }
 
+void PspGfxBackendGu_DrawTerrainTriangles(const void* vertices, const u16* indices, u32 count, const float* modelview,
+                                          int cullBack) {
+    int flags = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_INDEX_16BIT |
+                GU_TRANSFORM_3D;
+
+    psp_gfx_gu_set_capability(GU_CULL_FACE, cullBack, &sPspGfxGuState.cullEnabled);
+    if (cullBack && (!sPspGfxGuState.frontFaceValid || (sPspGfxGuState.frontFace != GU_CCW))) {
+        sceGuFrontFace(GU_CCW);
+        sPspGfxGuState.frontFace = GU_CCW;
+        sPspGfxGuState.frontFaceValid = 1;
+    }
+    if (modelview) sceGuSetMatrix(GU_MODEL, (const ScePspFMatrix4*) modelview);
+    sceGuDrawArray(GU_TRIANGLES, flags, count, indices, vertices);
+    PspProfiler_CountDrawCall(count);
+    psp_gfx_gu_count_reserved_vertex_draw(count);
+}
+
 void PspGfxBackendGu_EndTerrain(int savedScissor) {
     if (savedScissor >= 0) {
         const n64psp_display_config* display = PspDisplay_GetConfig();
@@ -1171,6 +1195,43 @@ void PspGfxBackendGu_EndTerrain(int savedScissor) {
     }
     sceGuTexScale(1.0f, 1.0f);
     sceGuTexOffset(0.0f, 0.0f);
+}
+
+int PspGfxBackendGu_BeginHudSublist(void) {
+    if (sPspGfxGuReplayCapturing || sPspGfxGuReplayActive) {
+        return 0;
+    }
+    if (!PspGfxGuDevice_BeginHudSublist()) {
+        return 0;
+    }
+    sPspGfxGuListLimitBytes = PspGfxGuDevice_ActiveListBytes();
+    // Reset GU state cache so the recorded sublist is self contained
+    psp_gfx_gu_state_invalidate();
+    if (sPspGfxGuScissorEnabled) {
+        PspGfxBackendGu_SetScissor(sPspGfxGuScissorUlx, sPspGfxGuScissorUly, sPspGfxGuScissorLrx, sPspGfxGuScissorLry);
+    } else {
+        PspGfxBackendGu_ClearScissor();
+    }
+    return 1;
+}
+
+int PspGfxBackendGu_EndHudSublist(void) {
+    int ok = PspGfxGuDevice_EndHudSublist();
+
+    sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
+    psp_gfx_gu_state_invalidate();
+    return ok;
+}
+
+void PspGfxBackendGu_AbortHudSublist(void) {
+    PspGfxGuDevice_AbortHudSublist();
+    sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
+    psp_gfx_gu_state_invalidate();
+}
+
+void PspGfxBackendGu_ReplayHudSublist(void) {
+    PspGfxGuDevice_ReplayHudSublist();
+    psp_gfx_gu_state_invalidate();
 }
 #endif
 

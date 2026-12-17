@@ -6,8 +6,13 @@
 #include "src/psp/display.h"
 #include "src/psp/renderer_starfield.h"
 #include "src/psp/zoness_water_rebatch.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_dynafloor.h"
+void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);
+#endif
 // Newlib allocation headers conflict with the game libc types
 void* malloc(size_t size);
+void* memalign(size_t align, size_t size);
 void free(void* pointer);
 #endif
 #include "assets/ast_katina.h"
@@ -1033,6 +1038,99 @@ void Background_dummy_80040CDC(void) {
 }
 
 #ifdef TARGET_PSP
+#if PSP_GFX_BACKEND_GU
+static PspDynaFloorPool* sPspDynaFloorPools;
+
+static void Background_BoundDynaGrid(PspTitaniaBounds* out, const PspTitaniaVertex* verts, unsigned row,
+                                     unsigned colStart, unsigned colEnd) {
+    const PspTitaniaVertex* first = &verts[row * PSP_DYNAFLOOR_GRID + colStart];
+    float lo[3] = { first->x, first->y, first->z };
+    float hi[3] = { first->x, first->y, first->z };
+    unsigned r, c, axis;
+
+    out->zeroNormal = 0;
+    for (r = row; r <= row + 1; r++) {
+        for (c = colStart; c <= colEnd; c++) {
+            const PspTitaniaVertex* v = &verts[r * PSP_DYNAFLOOR_GRID + c];
+            float p[3] = { v->x, v->y, v->z };
+
+            out->zeroNormal |= !(v->nx | v->ny | v->nz);
+            for (axis = 0; axis < 3; axis++) {
+                if (p[axis] < lo[axis]) lo[axis] = p[axis];
+                if (p[axis] > hi[axis]) hi[axis] = p[axis];
+            }
+        }
+    }
+    for (axis = 0; axis < 3; axis++) {
+        out->center[axis] = (lo[axis] + hi[axis]) * 0.5f;
+        out->extent[axis] = (hi[axis] - lo[axis]) * 0.5f;
+    }
+}
+
+static void Background_UnionBounds(PspTitaniaBounds* out, const PspTitaniaBounds* list, unsigned count) {
+    float lo[3], hi[3];
+    unsigned i, axis;
+
+    for (axis = 0; axis < 3; axis++) {
+        lo[axis] = list[0].center[axis] - list[0].extent[axis];
+        hi[axis] = list[0].center[axis] + list[0].extent[axis];
+    }
+    out->zeroNormal = list[0].zeroNormal;
+    for (i = 1; i < count; i++) {
+        out->zeroNormal |= list[i].zeroNormal;
+        for (axis = 0; axis < 3; axis++) {
+            float a = list[i].center[axis] - list[i].extent[axis];
+            float b = list[i].center[axis] + list[i].extent[axis];
+
+            if (a < lo[axis]) lo[axis] = a;
+            if (b > hi[axis]) hi[axis] = b;
+        }
+    }
+    for (axis = 0; axis < 3; axis++) {
+        out->center[axis] = (lo[axis] + hi[axis]) * 0.5f;
+        out->extent[axis] = (hi[axis] - lo[axis]) * 0.5f;
+    }
+}
+
+static const PspDynaFloorPool* Background_PublishDynaFloor(const Vtx* mesh, const u16* indexTable,
+                                                           const void* texture, const Gfx* sourceDl) {
+    PspDynaFloorPool* pool;
+    unsigned i, r, g;
+
+    if (sPspDynaFloorPools == NULL) {
+        sPspDynaFloorPools = (PspDynaFloorPool*) memalign(64, sizeof(PspDynaFloorPool) * GFX_TASK_POOL_COUNT);
+        if (sPspDynaFloorPools == NULL) {
+            return NULL;
+        }
+    }
+    pool = &sPspDynaFloorPools[gGfxPool - gGfxPools];
+
+    for (i = 0; i < PSP_DYNAFLOOR_VERTICES; i++) {
+        const Vtx* v = &mesh[indexTable[i]];
+
+        pool->sourceVtx[i] = *v;
+        pool->vertices[i] = (PspTitaniaVertex) {
+            (float) v->v.tc[0], (float) v->v.tc[1], 0xffffffffu,
+            v->n.n[0], v->n.n[1], v->n.n[2], 0,
+            (float) v->v.ob[0], (float) v->v.ob[1], (float) v->v.ob[2],
+        };
+    }
+    for (r = 0; r < PSP_DYNAFLOOR_CELLS; r++) {
+        for (g = 0; g < PSP_DYNAFLOOR_GROUPS; g++) {
+            unsigned colStart = g * PSP_DYNAFLOOR_GROUP_CELLS;
+            Background_BoundDynaGrid(&pool->groups[r][g], pool->vertices, r, colStart,
+                                     colStart + PSP_DYNAFLOOR_GROUP_CELLS);
+        }
+        Background_UnionBounds(&pool->rows[r], pool->groups[r], PSP_DYNAFLOOR_GROUPS);
+    }
+    Background_UnionBounds(&pool->fullTile, pool->rows, PSP_DYNAFLOOR_CELLS);
+    pool->sourceDl = sourceDl;
+    pool->texture = texture;
+    PspGfxBackendGu_SealMeshData(pool->vertices, sizeof(pool->vertices));
+    return pool;
+}
+#endif
+
 static Gfx sZonessWaterRebatch[2][PSP_WATER_REBATCH_COMMANDS];
 static int sZonessWaterRebatchReady[2];
 static PspWaterRebatchBounds sZonessWaterGroupBounds[2][PSP_WATER_REBATCH_GROUPS];
@@ -1524,16 +1622,58 @@ void Background_DrawGround(void) {
             Matrix_Translate(gGfxMatrix, 0.0f, 0.0f, -2000.0f, MTXF_APPLY);
             Matrix_Scale(gGfxMatrix, 3.0f, 2.0f, 3.0f, MTXF_APPLY);
             Matrix_SetGfxMtx(&gMasterDisp);
-            if ((gGameFrameCount % 2) != 0) {
-                gSPDisplayList(gMasterDisp++, aSoLava1DL);
-            } else {
-                gSPDisplayList(gMasterDisp++, aSoLava2DL);
+            groundDL = (gGameFrameCount % 2) != 0 ? aSoLava1DL : aSoLava2DL;
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+            if (PspDynaFloor_Enabled()) {
+                const Vtx* lavaVtx = (gGameFrameCount % 2) != 0 ? aSoDynaFloorVTX1 : aSoDynaFloorVTX2;
+                const PspDynaFloorPool* pool =
+                    Background_PublishDynaFloor(lavaVtx, aSoDynaFloorIndexes, aSoLavaTex, groundDL);
+
+                if (pool != NULL) {
+                    gMasterDisp->words.w0 = PSP_DYNAFLOOR_BIND;
+                    gMasterDisp->words.w1 = (uintptr_t) pool;
+                    gMasterDisp++;
+                    gSPDisplayList(gMasterDisp++, groundDL);
+                    gMasterDisp->words.w0 = PSP_DYNAFLOOR_BIND;
+                    gMasterDisp->words.w1 = 0;
+                    gMasterDisp++;
+                    break;
+                }
             }
+#endif
+            gSPDisplayList(gMasterDisp++, groundDL);
             break;
 
         case LEVEL_ZONESS:
             RCP_SetupDL_29(gFogRed, gFogGreen, gFogBlue, gFogAlpha, gFogNear, gFogFar);
             groundDL = (gGameFrameCount % 2) != 0 ? aZoWater1DL : aZoWater2DL;
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+            if (PspDynaFloor_Enabled()) {
+                const Vtx* waterVtx = (gGameFrameCount % 2) != 0 ? D_ZO_6009ED0 : D_ZO_600C780;
+                const PspDynaFloorPool* pool =
+                    Background_PublishDynaFloor(waterVtx, D_ZO_602AC50, aZoWaterTex, groundDL);
+
+                if (pool != NULL) {
+                    gMasterDisp->words.w0 = PSP_DYNAFLOOR_BIND;
+                    gMasterDisp->words.w1 = (uintptr_t) pool;
+                    gMasterDisp++;
+                    if (widescreen) {
+                        Background_DrawWideZonessWater(groundDL);
+                    } else {
+                        Matrix_Push(&gGfxMatrix);
+                        Matrix_Translate(gGfxMatrix, 0.0f, 0.0f, -1500.0f, MTXF_APPLY);
+                        Matrix_Scale(gGfxMatrix, 3.0f, 2.0f, 3.0f, MTXF_APPLY);
+                        Matrix_SetGfxMtx(&gMasterDisp);
+                        gSPDisplayList(gMasterDisp++, groundDL);
+                        Matrix_Pop(&gGfxMatrix);
+                    }
+                    gMasterDisp->words.w0 = PSP_DYNAFLOOR_BIND;
+                    gMasterDisp->words.w1 = 0;
+                    gMasterDisp++;
+                    break;
+                }
+            }
+#endif
 #ifdef TARGET_PSP
             groundDL = Background_GetWaterDisplayList(groundDL);
             if (widescreen) {

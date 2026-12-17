@@ -20,5 +20,6 @@ static inline PspGfxTextureHandle PspGfxGuTexture_Resident(const void* pixels, u
 int PspGfxGuTexture_Resolve(PspGfxTextureHandle handle, const void** pixels, u32* width, u32* height,
                             int* psm);
 int PspGfxGuTexture_IsHandleValid(PspGfxTextureHandle handle);
+u32 PspGfxGuTexture_GetEvictEpoch(void);
 
 #endif

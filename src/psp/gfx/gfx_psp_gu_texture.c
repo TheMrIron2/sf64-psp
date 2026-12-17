@@ -78,6 +78,7 @@ static PspGfxGuTextureEntry sPspGfxGuTextureEntries[PSP_GFX_GU_TEXTURE_CACHE_SLO
 static u32 sPspGfxGuTextureFrame;
 static u32 sPspGfxGuTextureAge;
 static u32 sPspGfxGuTextureGeneration;
+static u32 sPspGfxGuTextureEvictEpoch;
 static u32 sPspGfxGuTextureUsedBytes;
 static u32 sPspGfxGuTextureEdramUsedBytes;
 static u32 sPspGfxGuTextureRamUsedBytes;
@@ -481,6 +482,9 @@ static void psp_gfx_gu_texture_release_entry(PspGfxGuTextureEntry* entry) {
     }
     if (entry->valid) {
         sPspGfxGuTextureValidEntries--;
+    }
+    if (entry->data != NULL || entry->valid) {
+        sPspGfxGuTextureEvictEpoch++;
     }
     memset(entry, 0, sizeof(*entry));
 }
@@ -1022,6 +1026,7 @@ int PspGfxGuTexture_Init(void) {
     sPspGfxGuTextureFrame = 1;
     sPspGfxGuTextureAge = 0;
     sPspGfxGuTextureGeneration = 0;
+    sPspGfxGuTextureEvictEpoch++;
     sPspGfxGuTextureUsedBytes = 0;
     sPspGfxGuTextureEdramUsedBytes = 0;
     sPspGfxGuTextureRamUsedBytes = 0;
@@ -1080,6 +1085,7 @@ void PspGfxGuTexture_Shutdown(void) {
     sPspGfxGuTextureFrame = 0;
     sPspGfxGuTextureAge = 0;
     sPspGfxGuTextureGeneration = 0;
+    sPspGfxGuTextureEvictEpoch++;
     sPspGfxGuTextureUsedBytes = 0;
     sPspGfxGuTextureEdramUsedBytes = 0;
     sPspGfxGuTextureRamUsedBytes = 0;
@@ -1405,4 +1411,8 @@ int PspGfxGuTexture_IsHandleValid(PspGfxTextureHandle handle) {
     entry = &sPspGfxGuTextureEntries[index];
     return entry->valid && (entry->generation != 0) && (handle.opaque[1] == entry->generation) &&
            (handle.opaque[2] == ((u32) entry->format + 1)) && (handle.opaque[3] == entry->generation);
+}
+
+u32 PspGfxGuTexture_GetEvictEpoch(void) {
+    return sPspGfxGuTextureEvictEpoch;
 }

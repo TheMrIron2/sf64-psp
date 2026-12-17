@@ -6,6 +6,7 @@
 #include "src/psp/platform.h"
 #include "src/psp/profiler.h"
 
+#include <malloc.h>
 #include <pspdisplay.h>
 #include <pspge.h>
 #include <pspgu.h>
@@ -21,11 +22,19 @@
 #define PSP_GU_EDRAM_ALIGNMENT 64U
 #define PSP_GU_UNCACHED_ALIAS 0x40000000U
 #define PSP_GU_LIST_WORDS 262144
+#define PSP_GU_HUD_SUBLIST_WORDS 24576
+#define PSP_GU_HUD_SUBLIST_GUARD 512
 #define PSP_GU_DEPTH_NEAR 65535
 #define PSP_GU_DEPTH_FAR 0
 #define PSP_GU_CLEAR_COLOR GU_RGBA(0, 0, 0, 255)
 
 static unsigned int sGuList[PSP_GU_LIST_WORDS] __attribute__((aligned(64)));
+static unsigned int* sHudSublist;
+static unsigned int* sHudSavedStart;
+static unsigned int* sHudSavedCurrent;
+static int sHudSavedContext;
+static int sHudCapturing;
+static int sHudOverflow;
 static unsigned int sDrawBufferOffset;
 static unsigned int sDisplayBufferOffset;
 static unsigned int sDepthBufferOffset;
@@ -301,6 +310,9 @@ int PspGfxGuDevice_Submit(void) {
     if (!sReady || !sFrameActive) {
         return 0;
     }
+    if (sHudCapturing) {
+        PspGfxGuDevice_AbortHudSublist();
+    }
 
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_FINISH_SYNC);
     listResult = sceGuFinish();
@@ -335,6 +347,7 @@ int PspGfxGuDevice_Present(void) {
 
 void PspGfxGuDevice_Shutdown(void) {
     if (sGuInitialized) {
+        PspGfxGuDevice_AbortHudSublist();
         if (sFrameActive) {
             if (sceGuFinish() >= 0) {
                 sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
@@ -377,4 +390,81 @@ int PspGfxGuDevice_CanAppendOverlay(u32 bytes) {
     if (!sReady || !sFrameActive) return 0;
     used = sceGuCheckList();
     return used >= 0 && (u32)used <= sizeof(sGuList) && bytes <= sizeof(sGuList) - (u32)used;
+}
+
+u32 PspGfxGuDevice_ActiveListBytes(void) {
+    return sHudCapturing ? (u32) ((PSP_GU_HUD_SUBLIST_WORDS - PSP_GU_HUD_SUBLIST_GUARD) * sizeof(unsigned int))
+                         : (u32) sizeof(sGuList);
+}
+
+__attribute__((noinline)) void PspGfxGuDevice_MarkHudOverflow(void) {
+    if (sHudCapturing) {
+        sHudOverflow = 1;
+    }
+}
+
+int PspGfxGuDevice_BeginHudSublist(void) {
+    unsigned int* base;
+
+    if (!sReady || !sFrameActive || sHudCapturing || (gu_curr_context != GU_DIRECT)) {
+        return 0;
+    }
+    if (sHudSublist == NULL) {
+        sHudSublist = (unsigned int*) memalign(64, PSP_GU_HUD_SUBLIST_WORDS * sizeof(unsigned int));
+        if (sHudSublist == NULL) {
+            return 0;
+        }
+    }
+    sHudSavedStart = gu_list->start;
+    sHudSavedCurrent = gu_list->current;
+    sHudSavedContext = gu_curr_context;
+    base = (unsigned int*) ((uintptr_t) sHudSublist | PSP_GU_UNCACHED_ALIAS);
+    gu_list->start = base;
+    gu_list->current = base;
+    gu_curr_context = GU_CALL;
+    sHudCapturing = 1;
+    sHudOverflow = 0;
+    return 1;
+}
+
+int PspGfxGuDevice_EndHudSublist(void) {
+    unsigned int* base = (unsigned int*) ((uintptr_t) sHudSublist | PSP_GU_UNCACHED_ALIAS);
+    unsigned int* limit = base + PSP_GU_HUD_SUBLIST_WORDS - PSP_GU_HUD_SUBLIST_GUARD;
+    int valid;
+
+    if (!sHudCapturing) {
+        return 0;
+    }
+    valid = !sHudOverflow && (gu_list->current > base) && (gu_list->current < limit);
+    if (valid) {
+        *gu_list->current++ = 0x0B000000U;
+    }
+    gu_list->start = sHudSavedStart;
+    gu_list->current = sHudSavedCurrent;
+    gu_curr_context = sHudSavedContext;
+    sHudCapturing = 0;
+    if (valid) {
+        sceGuCallList(sHudSublist);
+        sDrawsUntilPublication = 1;
+    }
+    return valid;
+}
+
+__attribute__((noinline)) void PspGfxGuDevice_AbortHudSublist(void) {
+    if (!sHudCapturing) {
+        return;
+    }
+    gu_list->start = sHudSavedStart;
+    gu_list->current = sHudSavedCurrent;
+    gu_curr_context = sHudSavedContext;
+    sHudCapturing = 0;
+    sHudOverflow = 1;
+}
+
+void PspGfxGuDevice_ReplayHudSublist(void) {
+    if (!sReady || !sFrameActive || sHudCapturing || (sHudSublist == NULL)) {
+        return;
+    }
+    sceGuCallList(sHudSublist);
+    sDrawsUntilPublication = 1;
 }

@@ -325,6 +325,8 @@ int PspGfxBackendGu_TerrainGuardLimits(PspGfxViewportPolicy policy, float side[2
 int PspGfxBackendGu_BeginTerrain(const PspGfxDrawState* state, const PspGfxGuMeshLighting* lighting,
                                  const PspGfxGuMeshUv* uv, int* savedScissor);
 void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, const u16* indices, u32 count, const float* modelview);
+void PspGfxBackendGu_DrawTerrainTriangles(const void* vertices, const u16* indices, u32 count, const float* modelview,
+                                          int cullBack);
 void PspGfxBackendGu_EndTerrain(int savedScissor);
 int PspGfxBackendGu_MeshSideClipSupported(PspGfxViewportPolicy viewport);
 void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 count,
@@ -335,6 +337,10 @@ int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* mod
 void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 count, int flags,
                                   const PspGfxDrawState* state, const PspGfxGuMeshUv* uv, int hasColor, u32 color);
 void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);
+int PspGfxBackendGu_BeginHudSublist(void);
+int PspGfxBackendGu_EndHudSublist(void);
+void PspGfxBackendGu_AbortHudSublist(void);
+void PspGfxBackendGu_ReplayHudSublist(void);
 #endif
 
 #include "src/psp/gfx/gfx_psp_backend_impl.h"

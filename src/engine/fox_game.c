@@ -9,6 +9,9 @@
 #include "src/psp/renderer.h"
 #include "src/psp/command_source.h"
 #include "src/psp/spectate.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_dynafloor.h"
+#endif
 #endif
 
 #if defined(TARGET_PSP) && defined(PSP_TRACE_ENABLED) && PSP_TRACE_ENABLED
@@ -657,6 +660,11 @@ void Game_Update(void) {
 
         if (gCamCount == 1) {
             PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_HUD);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+            gMasterDisp->words.w0 = PSP_HUD_SUBLIST_BEGIN;
+            gMasterDisp->words.w1 = 0;
+            gMasterDisp++;
+#endif
             Graphics_FillRectangle(&gMasterDisp, 0, 0, SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1, gPlayerGlareReds[0],
                                    gPlayerGlareGreens[0], gPlayerGlareBlues[0], gPlayerGlareAlphas[0]);
             if ((gDrawMode == DRAW_PLAY) || (gDrawMode == DRAW_ENDING)) {
@@ -709,6 +717,13 @@ void Game_Update(void) {
             Graphics_FillRectangle(&gMasterDisp, 0, 0, SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1, gFillScreenRed,
                                    gFillScreenGreen, gFillScreenBlue, gFillScreenAlpha);
         }
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+        if (gCamCount == 1) {
+            gMasterDisp->words.w0 = PSP_HUD_SUBLIST_END;
+            gMasterDisp->words.w1 = 0;
+            gMasterDisp++;
+        }
+#endif
 #ifdef TARGET_PSP
         if (gCamCount == 4 && fullViewSlot < 0) {
             // Keep the original border after full surface clears
