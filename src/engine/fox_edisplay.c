@@ -35,6 +35,9 @@
 #ifdef TARGET_PSP
 #include "src/psp/frame_interpolation.h"
 #include "src/psp/renderer.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_titania.h"
+#endif
 extern int PspSettings_UseFastGraphics(void);
 #endif
 
@@ -1346,6 +1349,37 @@ void Boss_Draw(Boss* this, s32 arg1) {
     }
 }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+static int psp_effect_batch_pass(const Effect* effect) {
+    switch (effect->obj.id) {
+        case OBJ_EFFECT_TANK_TRACKS:
+            return 0;
+        case OBJ_EFFECT_TI_DUST:
+            return 1;
+        case OBJ_EFFECT_FIRE_SMOKE_1:
+        case OBJ_EFFECT_FIRE_SMOKE_2:
+        case OBJ_EFFECT_FIRE_SMOKE_3:
+            return (gLevelType == LEVELTYPE_PLANET && (u32)effect->unk_4C < 21U) ? 2 : 4;
+        case OBJ_EFFECT_360:
+        case OBJ_EFFECT_361:
+        case OBJ_EFFECT_362:
+        case OBJ_EFFECT_365:
+        case OBJ_EFFECT_SMOKE_1:
+            return 2;
+        case OBJ_EFFECT_SMOKE_2:
+            return effect->alpha != 0 ? 2 : 4;
+        case OBJ_EFFECT_CLOUDS:
+            return 3;
+        default:
+            return 4;
+    }
+}
+
+static int psp_effect_is_batched(const Effect* effect) {
+    return PspTitaniaDust_Enabled() && psp_effect_batch_pass(effect) < 4;
+}
+#endif
+
 void Effect_DrawOnRails(Effect* this, s32 arg1) {
     if ((arg1 < 0) && (this->obj.pos.y < 7.0f)) {
         return;
@@ -1355,10 +1389,24 @@ void Effect_DrawOnRails(Effect* this, s32 arg1) {
         ObjSpecial_SetMatrix(&this->obj, this->orient.x, this->orient.y, this->orient.z, 0);
     } else if (this->info.unk_14 == -1) {
         this->obj.pos.y += gCameraShakeY;
-        Object_SetMatrix(&this->obj, 0);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+        if (psp_effect_is_batched(this)) {
+            Boss_SetMatrix(&this->obj, 0);
+        } else
+#endif
+        {
+            Object_SetMatrix(&this->obj, 0);
+        }
         this->obj.pos.y -= gCameraShakeY;
     } else {
-        Object_SetMatrix(&this->obj, 0);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+        if (psp_effect_is_batched(this)) {
+            Boss_SetMatrix(&this->obj, 0);
+        } else
+#endif
+        {
+            Object_SetMatrix(&this->obj, 0);
+        }
     }
 
     if (this->info.draw != NULL) {
@@ -1394,7 +1442,12 @@ void Effect_DrawAllRange(Effect* this) {
                     Matrix_RotateY(gGfxMatrix, this->obj.rot.y * M_DTOR, MTXF_APPLY);
                     Matrix_RotateX(gGfxMatrix, this->obj.rot.x * M_DTOR, MTXF_APPLY);
                     Matrix_RotateZ(gGfxMatrix, this->obj.rot.z * M_DTOR, MTXF_APPLY);
-                    Matrix_SetGfxMtx(&gMasterDisp);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+                    if (!psp_effect_is_batched(this))
+#endif
+                    {
+                        Matrix_SetGfxMtx(&gMasterDisp);
+                    }
                     this->info.draw(&this->obj);
                 }
                 drawn = true;
@@ -1967,6 +2020,51 @@ void Effect_DrawAll(s32 arg0) {
 
     RCP_SetupDL(&gMasterDisp, SETUPDL_64);
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (PspTitaniaDust_Enabled()) {
+        u8 buckets[5][ARRAY_COUNT(gEffects)];
+        u8 counts[5] = { 0, 0, 0, 0, 0 };
+        s32 pass, slot;
+
+        // Bucket batched effects so identical sprites form contiguous runs
+        for (i = 0, effect = &gEffects[0]; i < ARRAY_COUNT(gEffects); i++, effect++) {
+            if (effect->obj.status >= OBJ_ACTIVE) {
+                s32 bucket = psp_effect_batch_pass(effect);
+
+                buckets[bucket][counts[bucket]++] = (u8)i;
+            }
+        }
+        for (pass = 0; pass < 5; pass++) {
+            for (slot = 0; slot < counts[pass]; slot++) {
+                i = buckets[pass][slot];
+                effect = &gEffects[i];
+                PSP_EFFECT_TYPE_MARK(gMasterDisp++, effect->obj.id);
+                PspFrameInterpolation_SetMatrixIdentity(&effect->obj);
+                if (effect->info.unk_14 == 1) {
+                    effect->obj.rot.y = RAD_TO_DEG(-gPlayer[gPlayerNum].camYaw);
+                    effect->obj.rot.x = RAD_TO_DEG(gPlayer[gPlayerNum].camPitch);
+                }
+
+                if (gLevelMode == LEVELMODE_ALL_RANGE) {
+                    Matrix_Push(&gGfxMatrix);
+                    Effect_DrawAllRange(effect);
+                    Matrix_Pop(&gGfxMatrix);
+                } else {
+                    Matrix_Push(&gGfxMatrix);
+                    Effect_DrawOnRails(effect, arg0);
+                    Matrix_Pop(&gGfxMatrix);
+                    Object_UpdateSfxSource(effect->sfxSource);
+                    if (effect->obj.id == OBJ_EFFECT_FLAME_PILLAR) {
+                        Matrix_Push(&gGfxMatrix);
+                        Object_DrawShadow(i, &effect->obj);
+                        Matrix_Pop(&gGfxMatrix);
+                    }
+                }
+                PSP_EFFECT_TYPE_MARK(gMasterDisp++, PSP_EFFECT_TYPE_END);
+            }
+        }
+    } else
+#endif
     for (i = 0, effect = &gEffects[0]; i < ARRAY_COUNT(gEffects); i++, effect++) {
         if (effect->obj.status >= OBJ_ACTIVE) {
             PSP_EFFECT_TYPE_MARK(gMasterDisp++, effect->obj.id);

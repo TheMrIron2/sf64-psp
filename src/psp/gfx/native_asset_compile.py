@@ -649,7 +649,8 @@ def source_uses(text, names, writer_arguments):
         raise ValueError('unbalanced source delimiters')
     reads = {'gSPDisplayList': 1, 'gSPBranchList': 1, 'gsSPDisplayList': 0, 'gsSPBranchList': 0}
     texture_reads = {'gsDPSetTextureImage': 3, 'gsDPLoadTextureBlock': 0, 'gsDPLoadTextureBlock_4b': 0,
-                     'gsDPLoadTLUT_pal256': 0, 'gsDPLoadTLUT_pal16': 1}
+                     'gsDPLoadTLUT_pal256': 0, 'gsDPLoadTLUT_pal16': 1,
+                     'gDPSetTextureImage': 4, 'gDPLoadTextureBlock': 1, 'gDPLoadTextureBlock_4b': 1}
     controls = {'if', 'for', 'while', 'switch'}
     result = []
     for i, ancestors in matches:
@@ -1009,7 +1010,7 @@ def automatic_retained_sources(config):
     return [f'src/assets/{group}/{group}.c' for group in config.get('automatic_groups', [])]
 
 
-def automatic_retained_uses(names):
+def automatic_retained_uses(names, build=None):
     uses = collections.defaultdict(list)
     pattern = re.compile(r'\b(?:' + '|'.join(map(re.escape, sorted(names))) + r')\b')
     paths = [*Path('src/assets').glob('*/*.c'), *Path('include').rglob('*.h')]
@@ -1017,6 +1018,7 @@ def automatic_retained_uses(names):
     for folder in Path('src').iterdir():
         if folder.is_dir() and folder.name != 'assets':
             paths.extend(path for path in folder.rglob('*') if path.suffix in ('.c', '.h', '.s', '.S'))
+    has_flags = build is not None and (Path(build) / 'compile-flags.stamp').exists()
     for path in sorted(paths):
         source = path.read_text()
         if not pattern.search(source):
@@ -1024,21 +1026,85 @@ def automatic_retained_uses(names):
         try:
             records = source_uses(source, names, {})
         except ValueError:
-            records = [dict(name=name, kind='unknown') for name in set(pattern.findall(source))]
+            records = None
+            if has_flags and path.suffix == '.c':
+                try:
+                    records = source_uses(active_source(path, build), names, {})
+                except ValueError:
+                    records = None
+            if records is None:
+                records = [dict(name=name, kind='unknown') for name in set(pattern.findall(source))]
         for row in records:
             uses[row['name']].append((path, row))
     return uses
 
 
+def automatic_readonly_table_sites():
+    sites = collections.defaultdict(set)
+    # Collect Limb definitions across all asset sources
+    for path in sorted(Path('src/assets').glob('*/*.c')):
+        if path.stem != path.parent.name:
+            continue
+        text = path.read_text()
+        for match in re.finditer(r'\bLimb\s+\w+\s*=\s*\{\s*(\w+)\s*,', text):
+            sites[(path, match.group(1))].add(text.count('\n', 0, match.start(1)) + 1)
+    # Collect display list entries from verified read-only lookup tables
+    tables = (
+        (Path('src/engine/fox_edata_info.c'), r'\bObjectInfo\s+(gObjectInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
+        (Path('src/engine/fox_enmy2.c'), r'\bEventActorInfo\s+(sEventActorInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
+        (Path('src/overlays/ovl_i5/fox_ti.c'), r'\bGfx\s*\*\s*(gTi\w+DebrisDLs)\s*\[\s*\d*\s*\]\s*=\s*\{'),
+    )
+    table_entries = []
+    for path, header_re in tables:
+        if not path.exists():
+            continue
+        text = path.read_text()
+        for match in re.finditer(header_re, text):
+            depth, pos = 1, match.end()
+            while pos < len(text) and depth > 0:
+                if text[pos] == '{':
+                    depth += 1
+                elif text[pos] == '}':
+                    depth -= 1
+                pos += 1
+            if depth == 0:
+                table_entries.append((path, match.group(1), match.end(), pos - 1, text))
+    if not table_entries:
+        return sites
+    table_names = {entry[1] for entry in table_entries}
+    write_re = re.compile(r'\b(' + '|'.join(map(re.escape, sorted(table_names))) + r')\b'
+                          r'(?:\s*\[[^\]]*\])?(?:\s*(?:\.|->)\s*\w+)*\s*(?:=(?!=)|\+=|-=|\+\+|--)')
+    addr_re = re.compile(r'&\s*(' + '|'.join(map(re.escape, sorted(table_names))) + r')\b')
+    mutated = set()
+    for folder in ('src/engine', 'src/overlays', 'src/psp'):
+        root = Path(folder)
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob('*')):
+            if path.suffix not in ('.c', '.h', '.s', '.S'):
+                continue
+            cleaned = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', ' ', path.read_text(), flags=re.S)
+            for match in write_re.finditer(cleaned):
+                if path not in {e[0] for e in table_entries if e[1] == match.group(1)} or not re.search(
+                        r'\b' + re.escape(match.group(1)) + r'\s*\[[^\]]*\]\s*=\s*\{', cleaned[max(0, match.start() - 32):match.end() + 4]):
+                    mutated.add(match.group(1))
+            for match in addr_re.finditer(cleaned):
+                mutated.add(match.group(1))
+    for path, table_name, start, end, text in table_entries:
+        if table_name in mutated:
+            continue
+        body = text[start:end]
+        base_line = text.count('\n', 0, start) + 1
+        for ident in re.finditer(r'\b(?:a|D_)\w+DL\b|\bD_[A-Z0-9]+_[0-9A-Fa-f]+\b', body):
+            sites[(path, ident.group(0))].add(base_line + body.count('\n', 0, ident.start()))
+    return sites
+
+
 def automatic_retained(build, config, excluded, skipped):
     candidates = []
     deny = set(config.get('automatic_deny', []))
-    limb_sites = collections.defaultdict(set)
     for source in automatic_retained_sources(config):
         source_path = Path(source)
-        text = source_path.read_text()
-        for match in re.finditer(r'\bLimb\s+\w+\s*=\s*\{\s*(\w+)\s*,', text):
-            limb_sites[(source_path, match.group(1))].add(text.count('\n', 0, match.start(1)) + 1)
         header = Path('include/assets') / (source_path.stem + '.h')
         snapshot = read_symbols(Path(build) / source_path.with_suffix('.o'))
         for name in re.findall(r'extern Gfx (\w+)\[[^\]]*\];', header.read_text()):
@@ -1055,25 +1121,32 @@ def automatic_retained(build, config, excluded, skipped):
              (row['name'], *row['vertex_sha256'], *row['cost']['texture_symbols'])}
     if not names:
         return []
-    uses = automatic_retained_uses(names)
+    init_sites = automatic_readonly_table_sites()
+    uses = automatic_retained_uses(names, build)
     accepted = []
     for row in candidates:
-        name, source = row['name'], Path(row['source'])
-        sites = limb_sites.get((source, name), ())
-        if any(use['kind'] not in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read')
-               and not (path == source and use['kind'] == 'initializer_alias' and use['line'] in sites)
-               for path, use in uses[name]):
+        name = row['name']
+        has_init_site = False
+        blocked = False
+        for path, use in uses[name]:
+            if use['kind'] in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read'):
+                continue
+            if use['kind'] == 'initializer_alias' and use['line'] in init_sites.get((path, name), ()):
+                has_init_site = True
+                continue
+            blocked = True
+            break
+        if blocked:
             skipped['automatic command alias or writer'] += 1
             continue
-        if not sites and not any(use['kind'] == 'display_list_read' for _, use in uses[name]):
+        if not has_init_site and not any(use['kind'] == 'display_list_read' for _, use in uses[name]):
             continue
         if any(use['kind'] not in ('definition', 'declaration', 'size_read')
                and not (path.is_relative_to('src/assets') and use['kind'] == 'vertex_read')
                for vertex in row['vertex_sha256'] for path, use in uses[vertex]):
             skipped['automatic vertex alias or writer'] += 1
             continue
-        if any(use['kind'] not in ('definition', 'declaration', 'size_read')
-               and not (path.is_relative_to('src/assets') and use['kind'] == 'texture_read')
+        if any(use['kind'] not in ('definition', 'declaration', 'size_read', 'texture_read')
                for image in row['cost']['texture_symbols'] for path, use in uses[image]):
             skipped['automatic texture alias or writer'] += 1
             continue

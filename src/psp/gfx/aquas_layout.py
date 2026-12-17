@@ -36,6 +36,8 @@ for index, chunk in enumerate(plan['chunks']):
                 if not remaining:
                     break
                 donor = plan['chunks'][donor_index]
+                if donor['address'] + donor['slot'] < plan['chunks'][donor_index + 1]['address']:
+                    break
                 if not donor['functions']:
                     continue
                 used = max(f['offset'] + f['size'] for f in donor['functions'])

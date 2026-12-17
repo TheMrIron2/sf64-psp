@@ -388,6 +388,17 @@ void Effect_TorpedoTrail_Draw(EffectTorpedoTrail* this) {
 }
 
 void Effect_Clouds_Draw(EffectClouds* this) {
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (PspTitaniaDust_Enabled()) {
+        Gfx* record = gMasterDisp;
+
+        Matrix_Scale(gGfxMatrix, this->scale2, this->scale2, this->scale2, MTXF_APPLY);
+        Matrix_RotateX(gGfxMatrix, M_PI / 2, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        record->words.w0 = PSP_EFFECT_CLOUDS | (u8)this->unk_46;
+        return;
+    }
+#endif
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, this->unk_46);
     Graphics_SetScaleMtx(this->scale2);
     Matrix_RotateX(gGfxMatrix, M_PI / 2, MTXF_APPLY);
@@ -1550,6 +1561,16 @@ void Effect_Effect360_Update(Effect360* this) {
 }
 
 void Effect_Effect360_361_362_Draw(Effect* this) {
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (PspTitaniaDust_Enabled()) {
+        Gfx* record = gMasterDisp;
+
+        Matrix_Scale(gGfxMatrix, this->scale2, this->scale2, this->scale2, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        record->words.w0 = PSP_EFFECT_SMOKE14 | (u8)this->unk_4A;
+        return;
+    }
+#endif
     Graphics_SetScaleMtx(this->scale2);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, this->unk_4A);
     gSPDisplayList(gMasterDisp++, aPlFireSmokeFrame14DL);
@@ -1822,6 +1843,17 @@ void Effect_Smoke2_Update(EffectSmoke2* this) {
 }
 
 void Effect_Smoke2_Draw(EffectSmoke2* this) {
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (this->alpha != 0 && PspTitaniaDust_Enabled()) {
+        Gfx* record = gMasterDisp;
+        f32 scale = this->scale2 * 1.5f;
+
+        Matrix_Scale(gGfxMatrix, scale, scale, scale, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        record->words.w0 = PSP_EFFECT_SMOKE10 | (u8)this->unk_4A;
+        return;
+    }
+#endif
     Graphics_SetScaleMtx(this->scale2);
     if (this->alpha == 0) {
         gDPSetPrimColor(gMasterDisp++, 0, 0, 0, 0, 0, this->unk_4A);
@@ -2103,6 +2135,17 @@ Gfx* sSpaceFireSmokeFrameDLs[] = {
 void Effect_FireSmoke_Draw(EffectFireSmoke* this) {
     f32 scale;
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (gLevelType == LEVELTYPE_PLANET && (u32)this->unk_4C < 21U && PspTitaniaDust_Enabled()) {
+        Gfx* record = gMasterDisp;
+        f32 xyScale = this->scale2 * (sFireSmokeScales[this->unk_4C] - 0.5f);
+
+        Matrix_Scale(gGfxMatrix, xyScale, xyScale, this->scale2, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        record->words.w0 = PSP_EFFECT_FIRESMOKE | (u8)this->unk_4C;
+        return;
+    }
+#endif
     Graphics_SetScaleMtx(this->scale2);
 
     if (gLevelType == LEVELTYPE_PLANET) {
@@ -2354,6 +2397,16 @@ void Effect_Smoke1_Update(EffectSmoke1* this) {
 }
 
 void Effect_Smoke1_Draw(EffectSmoke1* this) {
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (PspTitaniaDust_Enabled()) {
+        Gfx* record = gMasterDisp;
+
+        Matrix_Scale(gGfxMatrix, this->scale2, this->scale2, this->scale2, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        record->words.w0 = (this->alpha == 0 ? PSP_EFFECT_SMOKE14_BLK : PSP_EFFECT_SMOKE14) | (u8)this->unk_4A;
+        return;
+    }
+#endif
     Graphics_SetScaleMtx(this->scale2);
     if (this->alpha == 0) {
         gDPSetPrimColor(gMasterDisp++, 0, 0, 0, 0, 0, this->unk_4A);
@@ -2410,6 +2463,16 @@ void Effect_Effect365_Update(Effect365* this) {
 }
 
 void Effect_Effect365_Draw(Effect365* this) {
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (PspTitaniaDust_Enabled()) {
+        Gfx* record = gMasterDisp;
+
+        Matrix_Scale(gGfxMatrix, this->scale2, this->scale2, this->scale2, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        record->words.w0 = PSP_EFFECT_SMOKE14 | (u8)this->alpha;
+        return;
+    }
+#endif
     Graphics_SetScaleMtx(this->scale2);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, this->alpha);
     gSPDisplayList(gMasterDisp++, aPlFireSmokeFrame14DL);

@@ -113,6 +113,10 @@ typedef struct {
 #if PSP_GFX_BACKEND_GU
     int meshLightingValid;
     PspGfxGuMeshLighting meshLighting;
+    int meshStateValid;
+    int meshCullFront;
+    int meshCullBack;
+    int meshFogEnabled;
 #endif
     int cullEnabled;
     int frontFaceValid;
@@ -709,6 +713,9 @@ static int psp_gfx_gu_prepare_colored_draw_with_model(const PspGfxDrawState* sta
                                                      int lighting) {
     int textured;
 
+#if PSP_GFX_BACKEND_GU
+    sPspGfxGuState.meshStateValid = 0;
+#endif
     if ((state == NULL) || !psp_gfx_gu_select_viewport(state->viewport)) {
         return 0;
     }
@@ -998,12 +1005,12 @@ void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 coun
     psp_gfx_gu_count_reserved_vertex_draw(count);
 }
 
-int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,
-                                  const PspGfxGuMeshLighting* lighting) {
+static __attribute__((noinline)) int psp_gfx_gu_begin_mesh_draw_slow(const PspGfxDrawState* state,
+                                                                     const float* modelview, int cullFront,
+                                                                     int cullBack,
+                                                                     const PspGfxGuMeshLighting* lighting) {
     int frontFace;
 
-    if (!modelview || !state || (cullFront && cullBack)) return 0;
-    if (sPspGfxGuReplayCapturing) psp_gfx_gu_replay_capture_failed();
     if (!(sPspGfxGuState.viewportValid && sPspGfxGuState.viewportPolicyValid &&
           (sPspGfxGuState.viewportPolicy == state->viewport) &&
           (state->viewport == PSP_GFX_VIEWPORT_FULL))) {
@@ -1043,7 +1050,43 @@ int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* mod
         sPspGfxGuState.shadeModel = GU_SMOOTH;
     }
     sPspGfxGuState.valid = 1;
+    sPspGfxGuState.meshCullFront = cullFront;
+    sPspGfxGuState.meshCullBack = cullBack;
+    sPspGfxGuState.meshFogEnabled = sPspGfxGuState.fogEnabled;
+    sPspGfxGuState.meshStateValid = !state->pretransformed && (state->projectionMatrix != NULL) &&
+                                    (state->viewport == PSP_GFX_VIEWPORT_FULL);
     return 1;
+}
+
+int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,
+                                  const PspGfxGuMeshLighting* lighting) {
+    if (!modelview || !state || (cullFront && cullBack)) return 0;
+    if (sPspGfxGuReplayCapturing) psp_gfx_gu_replay_capture_failed();
+    // Skip redundant GU state checks across consecutive retained mesh draws
+    if (sPspGfxGuState.meshStateValid && !state->pretransformed &&
+        state->viewport == PSP_GFX_VIEWPORT_FULL &&
+        sPspGfxGuState.projectionMatrix == state->projectionMatrix &&
+        sPspGfxGuState.projectionSerial == state->projectionSerial &&
+        sPspGfxGuState.depthTestEnabled == state->depthTest &&
+        sPspGfxGuState.depthWrite == state->depthWrite &&
+        sPspGfxGuState.lightingEnabled == (lighting != NULL) &&
+        sPspGfxGuState.meshCullFront == cullFront &&
+        sPspGfxGuState.meshCullBack == cullBack) {
+        int fogEnabled = state->fog && (state->fogColor != NULL) && (state->fogEnd > state->fogStart);
+
+        if (fogEnabled == sPspGfxGuState.meshFogEnabled &&
+            (!fogEnabled || (sPspGfxGuState.fogStart == state->fogStart &&
+                             sPspGfxGuState.fogEnd == state->fogEnd &&
+                             sPspGfxGuState.fogColorF[0] == state->fogColor[0] &&
+                             sPspGfxGuState.fogColorF[1] == state->fogColor[1] &&
+                             sPspGfxGuState.fogColorF[2] == state->fogColor[2] &&
+                             sPspGfxGuState.fogColorF[3] == state->fogColor[3]))) {
+            sceGuSetMatrix(GU_MODEL, (const ScePspFMatrix4*)modelview);
+            if (lighting) psp_gfx_gu_set_mesh_lighting(lighting);
+            return 1;
+        }
+    }
+    return psp_gfx_gu_begin_mesh_draw_slow(state, modelview, cullFront, cullBack, lighting);
 }
 
 void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 count, int flags,

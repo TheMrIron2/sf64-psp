@@ -4119,3 +4119,27 @@ measured on the PSP Go at 333/166 MHz, 16:9 at 480 × 272 and Async ME audio:
 | Macbeth `540–1099` before expansion (GU Accurate) | 45.67 | 37.35 (worst 30) | 19.01 / 18.18 | — |
 | Macbeth `540–1099` Tier 2 without replay (GU Accurate) | 54.74 | 43.83 (worst 30) | 15.70 / 14.82 | 97 |
 | Macbeth `540–1099` Tier 2 + lit-vertex replay (GU Accurate) | 54.92 | 43.61 (worst 30) | 15.85 / 14.47 | 94 |
+
+### Phase 2A and 2B: Native batched effects, guard-band clipping, and retained expansion
+
+Follow-up work addressed the remaining `effects+shots` wall on Titania and `objects` wall on Macbeth (measured on the same PSP Go at 333/166 MHz, 16:9 at 480 × 272 and Async ME audio):
+
+1. **Native batched planet effects with affine GE guard-band clipping** (`gfx_psp_titania_dust.inc.c`, `fox_edisplay.c`, `fox_effect.c`, `fox_ti.c`):
+   - `Effect_DrawAll` buckets active effects into five passes in one scan (Pass 0: `OBJ_EFFECT_TANK_TRACKS`, Pass 1: `OBJ_EFFECT_TI_DUST`, Pass 2: planet `OBJ_EFFECT_FIRE_SMOKE_1..3` + `OBJ_EFFECT_360/361/362/365` + `OBJ_EFFECT_SMOKE_1` + `OBJ_EFFECT_SMOKE_2`, Pass 3: `OBJ_EFFECT_CLOUDS`, Pass 4: all other effects in slot order) and skips redundant intermediate `Matrix_SetGfxMtx` calls so each batched effect records a single final matrix.
+   - All 18 planet fire/smoke frames (`aPlFireSmokeFrame1..13Tex` RGBA32 + `14..18` IA16 expanded to RGBA32) are packed once into a 256×128 padded `PSP_GFX_TEXTURE_RGBA32` atlas with `request.premultiply = 1`, enabling `Effect_FireSmoke`, `Effect_Effect360_361_362`, `Effect_Effect365`, `Effect_Smoke1`, and `Effect_Smoke2` (`alpha != 0`) to submit in a single GU draw call alongside cached single-draw paths for tank tracks and clouds.
+   - Replacing the strict `[-1, +1]` 8-corner `n64psp_aabb_inside_clip` test with `n64psp_aabb_inside_clip_affine_sides` bounded by `PspGfxBackendGu_TerrainGuardLimits` (when `PspGfxBackendGu_MeshSideClipSupported` confirms full-frame scissor protection) proved decisive: edge-touching tank tracks and explosions near the Landmaster no longer break batches into software Fast3D clipping. On Titania `3250–3800`, `effects+shots` fell from `2.35 ms` to `0.60 ms` (−74%; `3.55 → 0.84 ms` in the worst 30 intervals), while 4:3 pillarbox captures verified zero non-black pixels outside the viewport.
+2. **Read-only table qualification and Macbeth/Titania retained expansion** (`native_asset_compile.py`, `native_assets.json`, `fox_bg.c`):
+   - `automatic_retained` now collects `Limb` definitions across all `src/assets/*/*.c` sources (unlocking cross-segment Goras limbs), verifies zero writers on read-only lookup tables (`gObjectInfo`, `sEventActorInfo`, `gTi*DebrisDLs`), recognises `gDPLoadTextureBlock`/`gDPSetTextureImage` reads (removing the local `groundTex` alias in `fox_bg.c`), and falls back to `active_source` on `#if`-split files. Removing `"trial_only": true` from `aMaBoulderCarFullDL` promoted the remaining boulder-car mesh.
+   - Total qualified retained leaves grew from 630 to 728 (722 KiB packet budget), unlocking all remaining immutable Macbeth buildings, walls, floors, carts, and boulders plus Titania Desert Crawler, Rasco, and Goras limbs. On Macbeth `540–1100`, `objects` fell from `10.32 ms` to `7.95 ms` (−2.37 ms).
+3. **Sticky GU mesh state and Titania horizon row** (`gfx_psp_backend_gu.c`, `gfx_psp_titania.inc.c`, `aquas_layout.py`):
+   - Outlining the cold path of `PspGfxBackendGu_BeginMeshDraw` shrank the hot entry from 740 to 504 bytes and fast-paths consecutive retained draws sharing viewport, projection, depth, fog, lighting mode, and cull state directly to `sceGuSetMatrix(GU_MODEL, modelview)`. Preserving reserved relocation gaps in `aquas_layout.py` and `probe_layout.py` kept `math_scalar.o` undisturbed at `0x1d0c`.
+   - Folding the final horizon row (`i = 25`) into Titania's single native `DrawTerrainStrip` eliminated the unconditional 17-cell software Fast3D fallback pass, cutting Titania `ground` from `0.91 ms` to `0.67 ms` (−26%).
+
+| Scene and configuration (PSP Go, 16:9 unless noted, Async ME) | Overall swaps/s | Worst 30 intervals swaps/s | Fresh / Replay frontend, ms | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: |
+| Titania `3250–3800` Tier 2 baseline (GU Accurate) | 59.46 | 53.19 | 11.41 / 10.36 | 7 |
+| Titania `3250–3800` Phase 2A+2B (GU Accurate) | **59.90** | **58.10** | **9.17 / 8.25** | **0** |
+| Titania `3250–3800` Phase 2A+2B (GU Fast) | **59.90** | **57.91** | **8.29 / 8.00** | **0** |
+| Titania `3250–3800` Phase 2A+2B (4:3 GU Accurate) | **58.15** | **46.68** | **13.51 / 12.46** | **31** |
+| Macbeth `540–1100` Tier 2 baseline (GU Accurate) | 54.92 | 43.61 | 15.85 / 14.47 | 94 |
+| Macbeth `540–1100` Phase 2A+2B (GU Accurate) | **59.18** | **50.96** | **13.81 / 11.68** | **14** |

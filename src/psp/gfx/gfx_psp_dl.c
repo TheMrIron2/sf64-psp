@@ -6949,8 +6949,8 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #endif
 #endif
 #if PSP_GFX_BACKEND_GU
-        if ((cmd->words.w0 & PSP_TITANIA_DUST_MASK) == PSP_TITANIA_DUST) {
-            pc = psp_titania_dust(ctx, cmd, depth);
+        if ((cmd->words.w0 & PSP_EFFECT_BATCH_MASK) == PSP_EFFECT_BATCH_BASE) {
+            pc = psp_effect_batch_dispatch(ctx, cmd, depth);
             continue;
         }
 #endif

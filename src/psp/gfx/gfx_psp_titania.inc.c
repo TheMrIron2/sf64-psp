@@ -172,7 +172,7 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
     PspTitaniaFallback fallbacks[PSP_TITANIA_DRAW_ROWS * (PSP_TITANIA_GROUPS + 2)];
     unsigned fallbackCount = 0;
     PspTitaniaStrip strip;
-    unsigned row, lastRow, i;
+    unsigned row, i;
     u16* indices;
     int savedScissor, bound;
 
@@ -200,7 +200,7 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
     if (!PspGfxTextureHandle_IsValid(ctx->effectiveMaterial.texture) || ctx->textureMirrorFallback ||
         ctx->effectiveMaterial.classification.blend ||
         ctx->effectiveMaterial.classification.premultiplied) return psp_titania_reject(5);
-    indices = PspGfxBackendGu_AllocateMeshVertices((PSP_TITANIA_DRAW_ROWS - 1) * TITANIA_ROW_INDICES,
+    indices = PspGfxBackendGu_AllocateMeshVertices(PSP_TITANIA_DRAW_ROWS * TITANIA_ROW_INDICES,
               2, sizeof(*indices));
     if (!indices) {
         return psp_titania_reject(6);
@@ -234,7 +234,7 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
 
     strip = (PspTitaniaStrip) { indices, 0, 0 };
     row = pool->first;
-    for (i = 0; i < PSP_TITANIA_DRAW_ROWS - 1; i++) {
+    for (i = 0; i < PSP_TITANIA_DRAW_ROWS; i++) {
         const PspTitaniaRow* packed = &pool->rows[row];
         unsigned baseVertex = row * PSP_TITANIA_VERTICES;
         int full = psp_titania_classify(&packed->fullRow, &transform, side);
@@ -287,7 +287,6 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
         }
         row = (row + PSP_TITANIA_ROWS - 1) % PSP_TITANIA_ROWS;
     }
-    lastRow = row;
 
     if (strip.count) psp_titania_draw_strip(pool->vertices, &strip, &baseMv[0][0]);
     PspGfxBackendGu_EndTerrain(savedScissor);
@@ -312,11 +311,6 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
             TITANIA_COUNT(fallback, fb->end - fb->start);
         }
     }
-
-    // The last row restores the outgoing Fast3D slots
-    psp_titania_shift_modelview(ctx, baseMv, pool->rows[lastRow].offsetZ);
-    psp_gfx_dl_run_internal(ctx, D_i5_801C2528[lastRow], depth + 1);
-    TITANIA_COUNT(fallback, PSP_TITANIA_CELLS + 2 * pool->wide);
 
     psp_gfx_dl_handle_pop_mtx(ctx);
     return 1;

@@ -1100,7 +1100,6 @@ void Background_DrawGround(void) {
     s32 i;
     u32 xScroll;
     u32 yScroll;
-    u16* groundTex;
     Gfx* groundDL;
 #ifdef TARGET_PSP
     bool widescreen;
@@ -1287,21 +1286,20 @@ void Background_DrawGround(void) {
             RCP_SetupDL_29(gFogRed, gFogGreen, gFogBlue, gFogAlpha, gFogNear, gFogFar);
             switch (gCurrentLevel) {
                 case LEVEL_VENOM_1:
-                    groundTex = aVe1GroundTex;
                     groundDL = aVe1GroundDL;
-                    gDPLoadTextureBlock(gMasterDisp++, groundTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
+                    gDPLoadTextureBlock(gMasterDisp++, aVe1GroundTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
                                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, 5, 5, G_TX_NOLOD,
                                         G_TX_NOLOD);
+                    gDPSetTextureImage(gMasterDisp++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, aVe1GroundTex);
                     break;
                 case LEVEL_MACBETH:
-                    groundTex = aMaGroundTex;
                     groundDL = aMaGroundDL;
-                    gDPLoadTextureBlock(gMasterDisp++, groundTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
+                    gDPLoadTextureBlock(gMasterDisp++, aMaGroundTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
                                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, 5, 5, G_TX_NOLOD,
                                         G_TX_NOLOD);
+                    gDPSetTextureImage(gMasterDisp++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, aMaGroundTex);
                     break;
             }
-            gDPSetTextureImage(gMasterDisp++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, groundTex);
             yScroll = fabsf(Math_ModF(2.0f * (gPathTexScroll * 0.2133333f), 128.0f));
             xScroll = Math_ModF((10000.0f - gPlayer[gPlayerNum].xPath) * 0.32f, 128.0f);
             gDPSetupTile(gMasterDisp++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, xScroll, yScroll,
