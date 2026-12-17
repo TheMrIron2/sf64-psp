@@ -14,6 +14,15 @@ $(BUILD_DIR)/retained_assets.h $(BUILD_DIR)/retained_assets.inc.c: $(ACTOR)/figh
     $(BUILD_DIR)/src/assets/ast_enmy_planet/ast_enmy_planet.o
 endif
 
+ifeq ($(PSP_GFX_GU_SCRATCHPAD),1)
+act_sources := $(filter-out src/psp/gfx/gfx_psp_dl src/psp/gfx/gfx_psp_backend_gu,$(act_sources))
+SCRATCHPAD_BACKEND_SRC := $(ACTOR_GEN)/gfx_psp_backend_gu.c
+SCRATCHPAD_DL_SRC := $(ACTOR_GEN)/gfx_psp_dl.c
+SCRATCHPAD_EXTRA_CFLAGS := -std=gnu99 -DWORLD_GE_WIDE
+$(eval $(call scratchpad_object,$(SCRATCHPAD_BACKEND),$(SCRATCHPAD_BACKEND_SRC),backend))
+$(eval $(call scratchpad_object,$(SCRATCHPAD_DL),$(SCRATCHPAD_DL_SRC),dl))
+endif
+
 define actor_hook
 $(BUILD_DIR)/$(1).o: $(ACTOR_GEN)/$(notdir $(1)).c $(PACE)/trace.h $(ACTOR)/audit.h Makefile $(COMPILE_FLAGS_STAMP)
 	@mkdir -p $$(@D)
