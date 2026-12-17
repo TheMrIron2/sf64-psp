@@ -4143,3 +4143,33 @@ Follow-up work addressed the remaining `effects+shots` wall on Titania and `obje
 | Titania `3250–3800` Phase 2A+2B (4:3 GU Accurate) | **58.15** | **46.68** | **13.51 / 12.46** | **31** |
 | Macbeth `540–1100` Tier 2 baseline (GU Accurate) | 54.92 | 43.61 | 15.85 / 14.47 | 94 |
 | Macbeth `540–1100` Phase 2A+2B (GU Accurate) | **59.18** | **50.96** | **13.81 / 11.68** | **14** |
+
+### Phase 2C Pillar 1: Game-wide retained expansion and zero-tax static GE dispatch
+
+To push every stage below 10 ms in GU Fast at 333 MHz (the foundation for 60 FPS at 222 MHz) while keeping non-compromising gains in GU Accurate, Pillar 1 replaced stage-by-stage manual qualification with game-wide automatic retained coverage and removed redundant per-draw bookkeeping:
+
+1. **All 37 gameplay asset groups qualified automatically** (`native_asset_compile.py`, `native_assets.json`):
+   - `automatic_readonly_table_sites` now scans all `src/engine/*.c` and `src/overlays/*/*.c` sources for read-only `Gfx* <name>[] = { ... }` lookup tables in addition to `gObjectInfo`, `sEventActorInfo`, and cross-file `Limb` initialisers, verifying zero writers or address-takers across engine, overlay, and PSP code.
+   - Expanding `automatic_groups` from 13 to all 37 gameplay/3D asset groups (`ast_allies`, `ast_andross`, `ast_area_6`, `ast_arwing`, `ast_blue_marine`, `ast_bolse`, `ast_enmy_space`, `ast_fortuna`, `ast_great_fox`, `ast_katina`, `ast_meteo`, `ast_sector_x`, `ast_sector_y`, `ast_sector_z`, `ast_solar`, `ast_star_wolf`, `ast_training`, `ast_ve1_boss`, `ast_venom_1`, `ast_venom_2`, `ast_versus`, `ast_warp_zone`, and planetary backdrops) increased qualified retained leaves from 728 to **1,187**.
+2. **Lazy static GE/color vertex pools and 256-entry lookup cache** (`gfx_psp_retained_sources.h`, `gfx_psp_retained_sources.c`, `gfx_psp_retained_mesh.inc.c`):
+   - Removed the eager startup preparation loop and its hardcoded 512 KiB `geVertices` ceiling (which previously starved 166 of 728 leaves). `PspGfxRetainedSource_GetGeVertices(slot, opaqueAlpha)` and `PspGfxRetainedSource_GetColorVertices(slot)` now build static GE lit, opaque-alpha, and unlit vertex-colour streams on first draw per active stage, keeping PSP-1000 memory bounded to active-stage geometry.
+   - Expanded `sRetainedFindCache` from 64 to 256 entries to prevent cache thrashing on 60-object scenes.
+3. **Skip dead deferred vertex-slot capture on standalone draws** (`gfx_psp_retained_mesh.inc.c`):
+   - Auditing all 49 `src/assets/*/*.c` files confirmed zero display lists emit triangles before their first `gsSPVertex`, and inline callers in `src/engine/` and `src/overlays/` always load vertices before emitting triangles.
+   - `psp_gfx_dl_retained_skip_deferred(depth)` inspects the caller's continuation opcode and skips `psp_gfx_dl_deferred_record(ctx, slot)` unless the caller immediately follows with `G_TRI1`, `G_TRI2`, or `0xB5` (`G_LINE3D`/quad), removing 60+ per-frame matrix/light/mask copies and eliminating `sDeferredPool[16]` overflow software materialisations.
+
+Measured on the PSP Go at 333/166 MHz, 16:9 at 480 × 272 and Async ME audio (all five GU Fast captures plus Titania GU Accurate regression check):
+
+| Scene and mode (PSP Go, 16:9, Async ME) | Swaps/s (Before → After) | Worst 30 swaps/s (Before → After) | Fresh / Replay frontend, ms | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: |
+| Titania `3250–3800` (GU Fast) | 59.90 → **59.90** | 57.91 → **58.02** | 8.29/8.00 → **7.86 / 7.61** | 0 → **0** |
+| Titania `3250–3800` (GU Accurate) | 59.90 → **59.90** | 58.10 → **57.94** | 9.17/8.25 → **8.86 / 8.39** | 0 → **0** |
+| Bolse `600–900` (GU Fast) | 58.38 → **59.31** | 44.21 → **53.42** | 8.32/7.53 → **7.91 / 7.45** | 14 → **5** |
+| Macbeth `540–1100` (GU Fast) | 59.60 → **59.76** | 53.69 → **54.91** | 12.12/11.51 → **11.08 / 10.69** | 6 → **3** |
+| Zoness `520–1080` (GU Fast) | 50.37 → **59.87** | 39.96 → **57.13** | 16.73/15.74 → **12.21 / 11.67** | 178 → **1** |
+| Aquas `3740–3891` (GU Fast) | 38.12 → **54.17** | 29.98 → **44.80** | 21.83/19.40 → **13.99 / 12.65** | 165 → **44** |
+
+Across the five-stage sweep, GE wait stayed at 0.05–0.09 ms while the remaining CPU hotspots above the 10 ms GU Fast ceiling isolated cleanly for the next pillars:
+- **Pillar 2 (GE-first work removal)**: Native GE animated water/lava strip for Zoness (`ground` is 4.77 ms via three-tile software Fast3D rebatching in `Background_DrawWideZonessWater`) and Solar; HUD Replay Cache + single-draw `GU_SPRITES` radar (`backdrop+HUD` is 1.54–3.07 ms across all stages); and Macbeth/Aquas remaining actor sub-part and boss lighting audit (`objects` 6.51 ms / 7.63 ms).
+- **Pillar 3 (Media Engine dual-core parallelism)**: ME audio occupies only ~5.5 ms per 33.3 ms tick (~83% idle). Two architectures fit the PSP without sacrificing Allegrex fallback: (a) overlapping `Sim(N+1)` on Allegrex with `Render(N)` on ME (OOT-PSP pattern, removing 3.1–8.7 ms simulation from the Fresh critical path once static GE vertices minimise VFPU usage) or (b) split-frame `sceGuCallList` where ME builds the retained-object GE sublist concurrently with Allegrex main-list work (accelerating both Fresh and Replay frames), optionally adopting MIST's DMACPLUS-injected ME lifecycle for sleep/XMB resilience.
+- **Pillar 4 (VME streaming arithmetic pipelines)**: Per `docs/VME.md` timing (~10 µs program/restore + ~24–80 µs DMA vs ~1.4 µs compute), per-object lighting belongs on the GE (Fast) or scalar/VFPU, whereas contiguous 1,024–4,096 word streaming workloads (bulk texture conversion/swizzling or single-kick frame-wide wave/lighting streams prototyped with `vme2-next-level`) are viable VME targets.

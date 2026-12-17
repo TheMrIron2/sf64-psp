@@ -27,10 +27,10 @@ typedef struct {
     u16 count;
 } PspGfxRetainedFindCache;
 
-static PspGfxRetainedFindCache sRetainedFindCache[64];
+static PspGfxRetainedFindCache sRetainedFindCache[256];
 
 u32 PspGfxRetainedSource_Find(const Gfx* commands, u32* count) {
-    u32 key = (((uintptr_t) commands >> 3) ^ ((uintptr_t) commands >> 9)) & 63U;
+    u32 key = (((uintptr_t) commands >> 3) ^ ((uintptr_t) commands >> 11)) & 255U;
     PspGfxRetainedFindCache* entry = &sRetainedFindCache[key];
     u32 first = 0, last = PSP_RETAINED_CACHE_SLOTS;
 
@@ -204,10 +204,8 @@ static void psp_gfx_retained_program_build(u32 slot, const PspGfxDlRetainedCache
         program->boundsExtent[i] = (cache->bounds[1][i] - cache->bounds[0][i]) * 0.5f + 1.0f;
     }
     program->geVertices = NULL;
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
-    program->colorVertices = NULL;
     program->opaqueGeVertices = NULL;
-#endif
+    program->colorVertices = NULL;
     program->hasZeroNormal = 0;
     program->hasVertexAlpha = 0;
     for (i = 0; i < mesh->stream_count; i++) {
@@ -360,99 +358,88 @@ static int psp_gfx_dl_retained_build(const Gfx* child, u32 commandsCount, u32 sl
 const n64psp_mesh_command* sRetainedContinuations[32];
 u32 sRetainedCallerLevels;
 
-static void psp_gfx_retained_prepare_ge_vertices(void) {
-    u32 slot, remaining = 512 * 1024;
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
-    u32 opaqueRemaining = 64 * 1024;
-#endif
-    for (slot = 0; slot < PSP_RETAINED_CACHE_SLOTS; slot++) {
-        const PspGfxDlRetainedCache* cache = sRetainedCaches[slot];
-        PspGfxRetainedProgram* program = sRetainedPrograms[slot];
-        PspGfxGuLitVertex* vertices;
-        u32 i, bytes;
+const PspGfxGuLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaqueAlpha) {
+    PspGfxRetainedProgram* program;
+    const PspGfxDlRetainedCache* cache;
+    PspGfxGuLitVertex* vertices;
+    u32 i, count, bytes;
 
-        if (!program || program->hasZeroNormal) continue;
-        bytes = cache->mesh.stream_count * sizeof(*vertices);
-        if (bytes > remaining) continue;
+    if (slot >= PSP_RETAINED_CACHE_SLOTS) return NULL;
+    program = sRetainedPrograms[slot];
+    cache = sRetainedCaches[slot];
+    if (!program || !cache || program->hasZeroNormal) return NULL;
+    if (opaqueAlpha && program->hasVertexAlpha && !sRetainedPersistentActors[slot]) {
+        if (program->opaqueGeVertices || program->opaqueGeAttempted) return program->opaqueGeVertices;
+        program->opaqueGeAttempted = 1;
+        count = cache->mesh.stream_count;
+        bytes = count * sizeof(*vertices);
         vertices = PspGfxRetainedSource_Allocate(bytes);
-        if (!vertices) continue;
-        for (i = 0; i < cache->mesh.stream_count; i++) {
+        if (!vertices) return NULL;
+        for (i = 0; i < count; i++) {
             const n64psp_mesh_vertex* vertex = &cache->mesh.vertices[i];
             vertices[i] = (PspGfxGuLitVertex) {
-                vertex->uv[0], vertex->uv[1], ((u32) vertex->color[3] << 24) | 0xFFFFFFU,
+                vertex->uv[0], vertex->uv[1], 0xFFFFFFFFU,
                 (s8) vertex->color[0], (s8) vertex->color[1], (s8) vertex->color[2], 0,
                 vertex->position[0], vertex->position[1], vertex->position[2],
             };
-            if (sRetainedPersistentActors[slot]) vertices[i].color |= 0xFF000000U;
-        }
-        PspGfxBackendGu_SealMeshData(vertices, bytes);
-        program->geVertices = vertices;
-        remaining -= bytes;
-    }
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
-    for (slot = 0; slot < PSP_RETAINED_CACHE_SLOTS; slot++) {
-        PspGfxRetainedProgram* program = sRetainedPrograms[slot];
-        PspGfxGuLitVertex* vertices;
-        u32 i, count, bytes;
-
-        if (!sRetainedExperimentNames[slot] || !program || !program->geVertices || !program->hasVertexAlpha) continue;
-        count = sRetainedCaches[slot]->mesh.stream_count;
-        bytes = count * sizeof(*vertices);
-        if (bytes > opaqueRemaining) continue;
-        vertices = PspGfxRetainedSource_Allocate(bytes);
-        if (!vertices) continue;
-        for (i = 0; i < count; i++) {
-            vertices[i] = program->geVertices[i];
-            vertices[i].color |= 0xFF000000U;
         }
         PspGfxBackendGu_SealMeshData(vertices, bytes);
         program->opaqueGeVertices = vertices;
-        opaqueRemaining -= bytes;
+        return vertices;
     }
-
-    for (slot = 0; slot < PSP_RETAINED_CACHE_SLOTS; slot++) {
-        const PspGfxDlRetainedCache* cache = sRetainedCaches[slot];
-        PspGfxRetainedProgram* program = sRetainedPrograms[slot];
-        PspGfxVertex* vertices;
-        u32 i, bytes;
-
-        if (!sRetainedExperimentNames[slot] || !program) continue;
-        bytes = cache->mesh.stream_count * sizeof(*vertices);
-        if (bytes > remaining) continue;
-        vertices = PspGfxRetainedSource_Allocate(bytes);
-        if (!vertices) continue;
-        for (i = 0; i < cache->mesh.stream_count; i++) {
-            const n64psp_mesh_vertex* vertex = &cache->mesh.vertices[i];
-            const u8* color = vertex->color;
-            vertices[i] = (PspGfxVertex) {
-                vertex->uv[0], vertex->uv[1],
-                (u32) psp_gfx_color_transfer_u8(color[0]) |
-                    ((u32) psp_gfx_color_transfer_u8(color[1]) << 8) |
-                    ((u32) psp_gfx_color_transfer_u8(color[2]) << 16) | ((u32) color[3] << 24),
-                vertex->position[0], vertex->position[1], vertex->position[2],
-            };
-        }
-        PspGfxBackendGu_SealMeshData(vertices, bytes);
-        program->colorVertices = vertices;
-        remaining -= bytes;
+    if (program->geVertices || program->geAttempted) return program->geVertices;
+    program->geAttempted = 1;
+    count = cache->mesh.stream_count;
+    bytes = count * sizeof(*vertices);
+    vertices = PspGfxRetainedSource_Allocate(bytes);
+    if (!vertices) return NULL;
+    for (i = 0; i < count; i++) {
+        const n64psp_mesh_vertex* vertex = &cache->mesh.vertices[i];
+        u32 alpha = sRetainedPersistentActors[slot] ? 255U : (u32) vertex->color[3];
+        vertices[i] = (PspGfxGuLitVertex) {
+            vertex->uv[0], vertex->uv[1], (alpha << 24) | 0xFFFFFFU,
+            (s8) vertex->color[0], (s8) vertex->color[1], (s8) vertex->color[2], 0,
+            vertex->position[0], vertex->position[1], vertex->position[2],
+        };
     }
-#endif
+    PspGfxBackendGu_SealMeshData(vertices, bytes);
+    program->geVertices = vertices;
+    return vertices;
+}
+
+const PspGfxVertex* PspGfxRetainedSource_GetColorVertices(u32 slot) {
+    PspGfxRetainedProgram* program;
+    const PspGfxDlRetainedCache* cache;
+    PspGfxVertex* vertices;
+    u32 i, count, bytes;
+
+    if (slot >= PSP_RETAINED_CACHE_SLOTS) return NULL;
+    program = sRetainedPrograms[slot];
+    cache = sRetainedCaches[slot];
+    if (!program || !cache) return NULL;
+    if (program->colorVertices || program->colorAttempted) return program->colorVertices;
+    program->colorAttempted = 1;
+    count = cache->mesh.stream_count;
+    bytes = count * sizeof(*vertices);
+    vertices = PspGfxRetainedSource_Allocate(bytes);
+    if (!vertices) return NULL;
+    for (i = 0; i < count; i++) {
+        const n64psp_mesh_vertex* vertex = &cache->mesh.vertices[i];
+        const u8* color = vertex->color;
+        vertices[i] = (PspGfxVertex) {
+            vertex->uv[0], vertex->uv[1],
+            (u32) psp_gfx_color_transfer_u8(color[0]) |
+                ((u32) psp_gfx_color_transfer_u8(color[1]) << 8) |
+                ((u32) psp_gfx_color_transfer_u8(color[2]) << 16) | ((u32) color[3] << 24),
+            vertex->position[0], vertex->position[1], vertex->position[2],
+        };
+    }
+    PspGfxBackendGu_SealMeshData(vertices, bytes);
+    program->colorVertices = vertices;
+    return vertices;
 }
 
 void PspGfxRetainedSource_Prepare(void) {
-    static int prepared;
-    static int geVerticesPrepared;
-    u32 slot;
-    if (!prepared) {
-        for (slot = 0; slot < PSP_RETAINED_CACHE_SLOTS; slot++) {
-            PspGfxRetainedSource_Get(slot);
-        }
-        prepared = 1;
-    }
-    if (!geVerticesPrepared && PspSettings_PrepareGePersistentVertices()) {
-        psp_gfx_retained_prepare_ge_vertices();
-        geVerticesPrepared = 1;
-    }
     sRetainedCallerLevels = 0;
     sRetainedStats = (PspGfxDlRetainedStats) { 0 };
 }

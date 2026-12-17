@@ -1049,11 +1049,17 @@ def automatic_readonly_table_sites():
         for match in re.finditer(r'\bLimb\s+\w+\s*=\s*\{\s*(\w+)\s*,', text):
             sites[(path, match.group(1))].add(text.count('\n', 0, match.start(1)) + 1)
     # Collect display list entries from verified read-only lookup tables
-    tables = (
+    tables = [
         (Path('src/engine/fox_edata_info.c'), r'\bObjectInfo\s+(gObjectInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
         (Path('src/engine/fox_enmy2.c'), r'\bEventActorInfo\s+(sEventActorInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
-        (Path('src/overlays/ovl_i5/fox_ti.c'), r'\bGfx\s*\*\s*(gTi\w+DebrisDLs)\s*\[\s*\d*\s*\]\s*=\s*\{'),
-    )
+    ]
+    gfx_table_re = r'\bGfx\s*\*\s*(\w+)\s*\[\s*\d*\s*\]\s*=\s*\{'
+    for folder in ('src/engine', 'src/overlays'):
+        root = Path(folder)
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob('*.c')):
+            tables.append((path, gfx_table_re))
     table_entries = []
     for path, header_re in tables:
         if not path.exists():
@@ -1095,7 +1101,7 @@ def automatic_readonly_table_sites():
             continue
         body = text[start:end]
         base_line = text.count('\n', 0, start) + 1
-        for ident in re.finditer(r'\b(?:a|D_)\w+DL\b|\bD_[A-Z0-9]+_[0-9A-Fa-f]+\b', body):
+        for ident in re.finditer(r'\b(?:a|D_|ast_)\w+\b', body):
             sites[(path, ident.group(0))].add(base_line + body.count('\n', 0, ident.start()))
     return sites
 

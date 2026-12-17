@@ -788,6 +788,20 @@ static __attribute__((noinline)) const PspGfxGuMeshUv* psp_gfx_dl_retained_span_
     return uvTransform;
 }
 
+static int psp_gfx_dl_retained_skip_deferred(u32 depth) {
+    const n64psp_mesh_command* next;
+    u32 op;
+
+    if (depth == 0 || depth > 32) return 0;
+    next = sRetainedContinuations[depth - 1];
+    if (!next) return depth == 1;
+    op = next->w0 >> 24;
+    // Skip deferred slot capture unless caller follows directly with triangles
+    return op != G_TRI1 && op != G_TRI2 && op != 0xB5u &&
+           (depth == 1 || op == G_ENDDL || op == G_POPMTX || op == G_MTX ||
+            op == PSP_GFX_OP_PORT_MTXF || op == G_VTX || op == G_DL);
+}
+
 static __attribute__((noinline)) void psp_gfx_dl_retained_cull_exit(
     PspGfxDlContext* ctx, u32 slot, const PspGfxRetainedProgram* program, u32 depth, u32 texturePrefix) {
     if (texturePrefix && (program->count != 2 || program->spans[1].material.flags ||
@@ -798,7 +812,9 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_cull_exit(
     if (!texturePrefix && program->hasExitMaterial) {
         psp_gfx_dl_retained_material(ctx, &program->exitMaterial);
     }
-    psp_gfx_dl_deferred_record(ctx, slot);
+    if (!psp_gfx_dl_retained_skip_deferred(depth)) {
+        psp_gfx_dl_deferred_record(ctx, slot);
+    }
     ctx->stats.commandCount += sRetainedCache->mesh.command_count - texturePrefix;
     sRetainedStats.fallbacks--;
     sRetainedStats.hits++;
@@ -856,7 +872,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     PspGfxDlContext* ctx, u32 slot, u8* stream,
     const PspGfxRetainedProgram* program, const PspGfxGuMeshLighting* lighting,
     const void* staticVertices, int posUvStatic, int possiblePremul, u32 texturePrefix,
-    const n64psp_mat4f* modelview, PspGfxViewportPolicy viewport) {
+    const n64psp_mat4f* modelview, PspGfxViewportPolicy viewport, u32 depth) {
     u32 i;
     PspGfxDrawState state;
     int requestedFog = (ctx->otherModeL >> 30) == G_BL_CLR_FOG;
@@ -1027,7 +1043,9 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
         psp_gfx_dl_retained_material(ctx, &program->exitMaterial);
     }
 
-    psp_gfx_dl_deferred_record(ctx, slot);
+    if (!psp_gfx_dl_retained_skip_deferred(depth)) {
+        psp_gfx_dl_deferred_record(ctx, slot);
+    }
     psp_gfx_dl_mark_effective_material_dirty(ctx);
     ctx->effectiveDepth.dirty = 1;
     ctx->effectiveFog.dirty = 1;
@@ -1176,15 +1194,16 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
                       (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA ||
                        (shadePrim && primWhiteOpaque));
         if (!possiblePremul && lighting) {
-            staticVertices = (opaqueAlpha && !sRetainedPersistentActors[slot]) ? NULL : program->geVertices;
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
-            if (experiment && opaqueAlpha) staticVertices = program->opaqueGeVertices;
-#endif
+            staticVertices = (opaqueAlpha && program->hasVertexAlpha && !sRetainedPersistentActors[slot])
+                                 ? (program->opaqueGeVertices ? program->opaqueGeVertices
+                                                              : PspGfxRetainedSource_GetGeVertices(slot, 1))
+                                 : (program->geVertices ? program->geVertices
+                                                        : PspGfxRetainedSource_GetGeVertices(slot, 0));
         }
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
-        if (experiment && !possiblePremul && !opaqueAlpha && !extraDecal && !(ctx->geometryMode & G_LIGHTING))
-            staticVertices = program->colorVertices;
-#endif
+        if (!staticVertices && !possiblePremul && !opaqueAlpha && !extraDecal && !(ctx->geometryMode & G_LIGHTING)) {
+            staticVertices = program->colorVertices ? program->colorVertices
+                                                    : PspGfxRetainedSource_GetColorVertices(slot);
+        }
         if (staticVertices && !PspGfxBackendGu_BeginStaticMesh(sRetainedCache->mesh.span_count)) {
             staticVertices = NULL;
         }
@@ -1227,7 +1246,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
 
     if (discard) sRetainedStats.skipped += sRetainedWrites[slot].count;
     psp_gfx_dl_retained_draw(ctx, slot, stream, program, lighting, staticVertices, posUvStatic,
-                             possiblePremul, texturePrefix, drawModelview, viewport);
+                             possiblePremul, texturePrefix, drawModelview, viewport, depth);
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
     if (ctx->worldRegion) {
         if (staticVertices) gWorldStats.nativeLeaves++;

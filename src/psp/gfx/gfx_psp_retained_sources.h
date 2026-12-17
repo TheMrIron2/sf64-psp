@@ -52,6 +52,8 @@ typedef struct {
 
 typedef struct {
     const PspGfxGuLitVertex* geVertices;
+    const PspGfxGuLitVertex* opaqueGeVertices;
+    const PspGfxVertex* colorVertices;
     const PspGfxRetainedCpuVertex* cpuVertices;
     const PspGfxGuPosUvVertex* posUvVertices;
     const PspGfxVertex* decalVertices;
@@ -59,18 +61,17 @@ typedef struct {
     n64psp_mesh_material exitMaterial;
     float boundsCenter[3];
     float boundsExtent[3];
-#ifdef PSP_NATIVE_WORLD_EXPERIMENT
-    const PspGfxVertex* colorVertices;
-    const PspGfxGuLitVertex* opaqueGeVertices;
-#endif
     u16 count;
     u8 support, palette;
     u8 hasZeroNormal, hasVertexAlpha;
     u8 hasExitMaterial;
+    u8 geAttempted, opaqueGeAttempted, colorAttempted;
     u8 cpuAttempted, posUvAttempted, decalAttempted;
     n64psp_mesh_span spans[];
 } PspGfxRetainedProgram;
 extern PspGfxRetainedProgram* sRetainedPrograms[PSP_RETAINED_CACHE_SLOTS];
+const PspGfxGuLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaqueAlpha);
+const PspGfxVertex* PspGfxRetainedSource_GetColorVertices(u32 slot);
 const PspGfxRetainedCpuVertex* PspGfxRetainedSource_GetCpuVertices(u32 slot);
 const PspGfxGuPosUvVertex* PspGfxRetainedSource_GetPosUvVertices(u32 slot);
 const PspGfxVertex* PspGfxRetainedSource_GetDecalVertices(u32 slot);
