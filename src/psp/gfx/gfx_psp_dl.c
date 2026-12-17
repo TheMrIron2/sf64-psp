@@ -149,8 +149,8 @@ typedef struct {
     s16 objectX;
     s16 objectY;
     s16 objectZ;
-    float modelview[4][4] __attribute__((aligned(16)));
-    float projection[4][4] __attribute__((aligned(16)));
+    float modelview[4][4];
+    float projection[4][4];
     float view[4];
     float clip[4];
     s16 fogMul;
@@ -385,8 +385,8 @@ typedef struct {
 #endif
     u32 segments[16];
     PspGfxDlVertex vertices[PSP_GFX_DL_MAX_VERTICES];
-    float modelview[4][4];
-    float projection[4][4];
+    float modelview[4][4] __attribute__((aligned(16)));
+    float projection[4][4] __attribute__((aligned(16)));
     /* The GE projection is depth adapted while N64 fog retains the original depth mapping */
     float fogProjection[4][4];
     PspGfxDlProjectionSnapshot projectionSnapshots[PSP_GFX_DL_PROJECTION_SNAPSHOTS];
@@ -7366,6 +7366,12 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 
         if (opcode == PSP_GFX_OP_PORT_INVALIDATE_RGBA16) {
             const u16* pixels = psp_gfx_dl_resolve_ptr(ctx, cmd->words.w1);
+
+#if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+            if (psp_hud_skip_invalidate_rgba16()) {
+                continue;
+            }
+#endif
 
             psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
             PspGfxBackend_InvalidateRgba16Texture(pixels);

@@ -884,6 +884,83 @@ static void psp_gfx_gu_texture_decode_ia8(const PspGfxTextureRequest* request, u
     }
 }
 
+static __attribute__((noinline)) void psp_gfx_gu_texture_decode_ci8_5551(
+    const PspGfxTextureRequest* request, u32 uploadWidth, u32 uploadHeight, u16* output) {
+    u16 lut[256];
+    u16 srcXMap[PSP_GFX_GU_TEXTURE_MAX_DIMENSION];
+    const u8* pixels = (const u8*) request->pixels;
+    u32 reqW = request->width;
+    u32 reqH = request->height;
+    u32 i, x, y;
+
+    // Preconvert palette once to avoid per pixel lookup and pack work
+    for (i = 0; i < 256U; i++) {
+        lut[i] = psp_gfx_gu_texture_pack_rgba16_5551(
+            psp_gfx_gu_texture_read_u16(request->palette, i), 0);
+    }
+    for (x = 0; x < uploadWidth; x++) {
+        srcXMap[x] = (u16) psp_gfx_gu_texture_mirror_source_coord(x, reqW, request->mirrorS);
+    }
+    if (uploadWidth <= 8U) {
+        for (y = 0; y < uploadHeight; y++) {
+            const u8* row = pixels + psp_gfx_gu_texture_mirror_source_coord(y, reqH, request->mirrorT) * reqW;
+            u16* dst = output + y * uploadWidth;
+
+            for (x = 0; x < uploadWidth; x++) {
+                dst[x] = lut[row[srcXMap[x]]];
+            }
+        }
+        return;
+    }
+    {
+        u32 tilesX = uploadWidth >> 3;
+        u32 ty, ry, tx;
+
+        for (ty = 0; ty < (uploadHeight >> 3); ty++) {
+            u32 tileRowBase = (ty * tilesX) << 6;
+
+            for (ry = 0; ry < 8U; ry++) {
+                u32 sy = psp_gfx_gu_texture_mirror_source_coord((ty << 3) | ry, reqH, request->mirrorT);
+                const u8* row = pixels + sy * reqW;
+                u32 rowOff = tileRowBase | (ry << 3);
+
+                for (tx = 0; tx < tilesX; tx++) {
+                    u16* dst = output + rowOff + (tx << 6);
+                    const u16* sx = srcXMap + (tx << 3);
+
+                    dst[0] = lut[row[sx[0]]];
+                    dst[1] = lut[row[sx[1]]];
+                    dst[2] = lut[row[sx[2]]];
+                    dst[3] = lut[row[sx[3]]];
+                    dst[4] = lut[row[sx[4]]];
+                    dst[5] = lut[row[sx[5]]];
+                    dst[6] = lut[row[sx[6]]];
+                    dst[7] = lut[row[sx[7]]];
+                }
+            }
+        }
+        for (y = uploadHeight & ~7U; y < uploadHeight; y++) {
+            u32 sy = psp_gfx_gu_texture_mirror_source_coord(y, reqH, request->mirrorT);
+            const u8* row = pixels + sy * reqW;
+            u32 rowOff = (((y >> 3) * tilesX) << 6) | ((y & 7U) << 3);
+
+            for (tx = 0; tx < tilesX; tx++) {
+                u16* dst = output + rowOff + (tx << 6);
+                const u16* sx = srcXMap + (tx << 3);
+
+                dst[0] = lut[row[sx[0]]];
+                dst[1] = lut[row[sx[1]]];
+                dst[2] = lut[row[sx[2]]];
+                dst[3] = lut[row[sx[3]]];
+                dst[4] = lut[row[sx[4]]];
+                dst[5] = lut[row[sx[5]]];
+                dst[6] = lut[row[sx[6]]];
+                dst[7] = lut[row[sx[7]]];
+            }
+        }
+    }
+}
+
 static void psp_gfx_gu_texture_decode(const PspGfxTextureRequest* request, u32 uploadWidth, u32 uploadHeight,
                                       int psm,
                                       int softenAlpha, u8* output) {
@@ -893,6 +970,10 @@ static void psp_gfx_gu_texture_decode(const PspGfxTextureRequest* request, u32 u
 
     if (request->format == PSP_GFX_TEXTURE_IA8) {
         psp_gfx_gu_texture_decode_ia8(request, uploadWidth, uploadHeight, output);
+        return;
+    }
+    if ((psm == GU_PSM_5551) && (request->format == PSP_GFX_TEXTURE_CI8)) {
+        psp_gfx_gu_texture_decode_ci8_5551(request, uploadWidth, uploadHeight, (u16*) output);
         return;
     }
     outputBytesPerPixel = (psm == GU_PSM_5551) ? 2U : 4U;
@@ -1350,9 +1431,11 @@ void PspGfxGuTexture_InvalidateRgba16(const u16* pixels) {
     for (i = 0; i < PSP_GFX_GU_TEXTURE_CACHE_SLOTS; i++) {
         PspGfxGuTextureEntry* entry = &sPspGfxGuTextureEntries[i];
 
-        if (entry->valid && (entry->format == PSP_GFX_TEXTURE_RGBA16) && (entry->pixels == pixels)) {
+        if (entry->valid && (entry->pixels == (const void*) pixels)) {
             psp_gfx_gu_texture_note_retirement(entry, PSP_HW_TEXTURE_INVALIDATE);
-            entry->mutableRetired = (entry->uploadWidth == 32U) &&
+            entry->mutableRetired = ((entry->format == PSP_GFX_TEXTURE_RGBA16) ||
+                                     (entry->format == PSP_GFX_TEXTURE_CI8)) &&
+                                    (entry->uploadWidth == 32U) &&
                                     (entry->uploadHeight == 32U) && (entry->dataBytes == 2048U);
             entry->valid = 0;
             entry->retired = 1;

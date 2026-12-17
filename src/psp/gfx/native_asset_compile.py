@@ -650,7 +650,10 @@ def source_uses(text, names, writer_arguments):
     reads = {'gSPDisplayList': 1, 'gSPBranchList': 1, 'gsSPDisplayList': 0, 'gsSPBranchList': 0}
     texture_reads = {'gsDPSetTextureImage': 3, 'gsDPLoadTextureBlock': 0, 'gsDPLoadTextureBlock_4b': 0,
                      'gsDPLoadTLUT_pal256': 0, 'gsDPLoadTLUT_pal16': 1,
-                     'gDPSetTextureImage': 4, 'gDPLoadTextureBlock': 1, 'gDPLoadTextureBlock_4b': 1}
+                     'gDPSetTextureImage': 4, 'gDPLoadTextureBlock': 1, 'gDPLoadTextureBlock_4b': 1,
+                     'gDPLoadTileTexture': 1,
+                     'Lib_Texture_Scroll': 0, 'Macbeth_Texture_Scroll': 0,
+                     'Macbeth_Texture_Scroll2': 0, 'Macbeth_Texture_RotateZ': 0}
     controls = {'if', 'for', 'while', 'switch'}
     result = []
     for i, ancestors in matches:

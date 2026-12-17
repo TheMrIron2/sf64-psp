@@ -508,12 +508,34 @@ typedef struct {
 } PspHudSublistState;
 
 static PspHudSublistState sHudSublistState;
+static u32 sInvDoneEpoch;
+static u32 sInvDoneGen;
+static int sInvDoneValid;
+
+static __attribute__((noinline)) int psp_hud_skip_invalidate_rgba16(void) {
+    u32 epoch, gen;
+
+    if (sInvDoneValid && PspFrameInterpolation_GetPresentationStamp(&epoch, &gen) &&
+        epoch == sInvDoneEpoch && gen == sInvDoneGen) {
+        return 1;
+    }
+    return 0;
+}
 
 static __attribute__((noinline)) void psp_hud_sublist_reset_frame(void) {
+    u32 epoch, gen;
+
     if (sHudSublistState.capturing) {
         PspGfxBackendGu_AbortHudSublist();
         sHudSublistState.capturing = 0;
         sHudSublistState.valid = 0;
+    }
+    if (PspFrameInterpolation_GetPresentationStamp(&epoch, &gen)) {
+        sInvDoneEpoch = epoch;
+        sInvDoneGen = gen;
+        sInvDoneValid = 1;
+    } else {
+        sInvDoneValid = 0;
     }
 }
 

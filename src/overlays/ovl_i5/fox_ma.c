@@ -10,6 +10,9 @@
 #include "assets/ast_landmaster.h"
 #include "assets/ast_enmy_planet.h"
 #include "src/psp/renderer.h"
+#ifdef TARGET_PSP
+#include <n64psp/trig.h>
+#endif
 // #include "prevent_bss_reordering2.h"
 
 typedef struct {
@@ -402,6 +405,30 @@ void Macbeth_Texture_RotateZ(u8* destTex, u8* srcTex, f32 angle) {
     s32 j;
     s32 xDest;
     s32 yDest;
+#ifdef TARGET_PSP
+    f32 sn;
+    f32 cs;
+
+    destTex = SEGMENTED_TO_VIRTUAL(destTex);
+    srcTex = SEGMENTED_TO_VIRTUAL(srcTex);
+    // Rotate 32x32 wheel texture directly without 1024 matrix multiplies
+    n64psp_sincosf(M_DTOR * angle, &sn, &cs);
+
+    for (i = 0; i < 32; i++) {
+        f32 sy = (f32) i - 16.0f;
+        f32 ySn = sy * sn;
+        f32 yCs = sy * cs;
+        for (j = 0; j < 32; j++) {
+            f32 sx = (f32) j - 16.0f;
+            xDest = (s32) (sx * cs - ySn + 16.0f);
+            yDest = (s32) (sx * sn + yCs + 16.0f);
+            if ((xDest >= 0) && (xDest < 32) && (yDest >= 0) && (yDest < 32)) {
+                destTex[xDest + (yDest << 5)] = srcTex[(i << 5) + j];
+            }
+        }
+    }
+    PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, (const u16*) destTex);
+#else
     Vec3f var_fs0;
     Vec3f dest;
     Vec3f src;
@@ -431,6 +458,7 @@ void Macbeth_Texture_RotateZ(u8* destTex, u8* srcTex, f32 angle) {
         }
     }
     Matrix_Pop(&gCalcMatrix);
+#endif
 }
 
 void Macbeth_Texture_Scroll(u8* tex, s32 arg1, s32 arg2, s32 arg3, s32 arg4) {
@@ -452,6 +480,7 @@ void Macbeth_Texture_Scroll(u8* tex, s32 arg1, s32 arg2, s32 arg3, s32 arg4) {
         texPtr[((arg2 - 2) * arg1) + i] = b;
         texPtr[((arg2 - 1) * arg1) + i] = a;
     }
+    PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, (const u16*) texPtr);
 }
 
 void Macbeth_Texture_Scroll2(u16* tex, s32 arg1, s32 arg2) {

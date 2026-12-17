@@ -380,6 +380,10 @@ int PspFrameInterpolation_GetPresentationStamp(u32* outEpoch, u32* outGeneration
     return 1;
 }
 
+int PspFrameInterpolation_IsExactPresentation(void) {
+    return (sPresentation.pool >= 0) && sPresentation.requested && sPresentation.exact && !sPresentation.interpolated;
+}
+
 s32 PspFrameInterpolation_ResolveMatrix(const Mtx* currentMatrix, u32 flags, Matrix* result) {
     const PspFrameInterpolationPool* current;
     PspFrameInterpolationPresentation* presentation = &sPresentation;
