@@ -80,7 +80,7 @@ int Pace_TitaniaFixture(void) {
 }
 
 int Pace_TitaniaAudit(void) {
-    return gPaceActive && Pace_TitaniaFixture() && (sPaceOptions & 512);
+    return gPaceActive && (Pace_TitaniaFixture() || sPaceMode == 'B' || sPaceMode == 'Z') && (sPaceOptions & 512);
 }
 
 int Pace_TitaniaFighterEnabled(void) {
@@ -235,7 +235,11 @@ int Pace_BootLevel(void) {
         default:
             return -1;
     }
-    scePowerSetClockFrequency(333, 333, 166);
+    if (options & 16777216) {
+        scePowerSetClockFrequency(222, 222, 111);
+    } else {
+        scePowerSetClockFrequency(333, 333, 166);
+    }
 #ifdef WORLD_GE_WIDE
     PspSettings_SetDisplayMode(options & 8 ? N64PSP_DISPLAY_PSP_320X240 :
                                options & 4 ? N64PSP_DISPLAY_PSP_362X272 : N64PSP_DISPLAY_PSP_480X272);
@@ -284,7 +288,7 @@ static void Pace_Save(void) {
     Pace_GeSaveImages();
 #endif
 #ifdef WORLD_GE_WIDE
-    if (Pace_TitaniaFixture() && (sPaceOptions & 512)) ActorAudit_Save();
+    if ((Pace_TitaniaFixture() || sPaceMode == 'B' || sPaceMode == 'Z') && (sPaceOptions & 512)) ActorAudit_Save();
 #endif
     file = fopen("host0:/frame-pacing.done", "w");
     if (file == NULL) return;

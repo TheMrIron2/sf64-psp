@@ -43,7 +43,7 @@ for mode in "$@"; do
         M|O|H) wait_seconds=120 ;;
         A) wait_seconds=250 ;;
         D|J|K) wait_seconds=${PACE_TIMEOUT:-240} ;;
-        B|T|I|S|G|R|X|W|Y|Z|C) wait_seconds=75 ;;
+        B|T|I|S|G|R|X|W|Y|Z|C) wait_seconds=${PACE_TIMEOUT:-120} ;;
         *) printf 'Unknown fixture %s\n' "$mode" >&2; exit 2 ;;
     esac
     if [[ $scene == D || $scene == J || $scene == K ]]; then
