@@ -192,6 +192,7 @@ static __attribute__((noinline)) int psp_dynafloor_render(PspGfxDlContext* ctx, 
 typedef struct {
     int valid;
     int capturing;
+    int overflowValid;
     u32 epoch;
     u32 generation;
     u32 texEpoch;
@@ -201,6 +202,8 @@ typedef struct {
     const Gfx* endPc;
     u32 startCommands;
     u32 replayCommands;
+    u32 overflowEpoch;
+    u32 overflowGeneration;
 } PspHudSublistState;
 
 static PspHudSublistState sHudSublistState;
@@ -242,6 +245,11 @@ static __attribute__((noinline)) const Gfx* psp_hud_sublist_begin(PspGfxDlContex
         return sHudSublistState.endPc;
     }
     sHudSublistState.valid = 0;
+    if (sHudSublistState.overflowValid && sHudSublistState.overflowEpoch == epoch &&
+        sHudSublistState.overflowGeneration == generation) {
+        return pc;
+    }
+    sHudSublistState.overflowValid = 0;
     if (PspGfxBackendGu_BeginHudSublist()) {
         sHudSublistState.capturing = 1;
         sHudSublistState.epoch = epoch;
@@ -270,7 +278,10 @@ static __attribute__((noinline)) const Gfx* psp_hud_sublist_end(PspGfxDlContext*
         }
         return pc;
     }
-    // Rewind to direct rendering if the HUD sublist exceeded capacity
+    // Overflow spilled cleanly to direct rendering mid-HUD
     sHudSublistState.valid = 0;
-    return sHudSublistState.startPc;
+    sHudSublistState.overflowValid = 1;
+    sHudSublistState.overflowEpoch = sHudSublistState.epoch;
+    sHudSublistState.overflowGeneration = sHudSublistState.generation;
+    return pc;
 }

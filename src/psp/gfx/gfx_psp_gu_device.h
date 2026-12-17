@@ -13,10 +13,18 @@ void PspGfxGuDevice_Shutdown(void);
 void* PspGfxGuDevice_GetOverlayFrameBuffer(int* stride, int* pixelFormat);
 int PspGfxGuDevice_GetTextureEdramArena(void** base, u32* bytes);
 u32 PspGfxGuDevice_ActiveListBytes(void);
-void PspGfxGuDevice_MarkHudOverflow(void);
-int PspGfxGuDevice_BeginHudSublist(void);
+int PspGfxGuDevice_CheckHudCapacity(u32 reserveBytes);
+void PspGfxGuDevice_SpillHudSublist(void);
+int PspGfxGuDevice_BeginHudSublist(void (*onSpill)(void));
 int PspGfxGuDevice_EndHudSublist(void);
 void PspGfxGuDevice_AbortHudSublist(void);
 void PspGfxGuDevice_ReplayHudSublist(void);
+int PspGfxGuDevice_BeginSublist(u32* cachedBase, u32 maxWords, void (*onSpill)(void));
+int PspGfxGuDevice_EndSublist(u32* outWordsWritten);
+void PspGfxGuDevice_CallSublist(const void* cachedBase);
+int PspGfxGuDevice_IsSublistCapturing(void);
+u32 PspGfxGuDevice_LastSpillWords(void);
+u32* PspGfxGuDevice_WriteModelMatrix(const float* modelview);
+void PspGfxGuDevice_PatchModelMatrix(u32* words, const float* modelview, float depthBiasZ);
 
 #endif

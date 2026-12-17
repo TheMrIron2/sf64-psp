@@ -22,7 +22,9 @@
 #define PSP_GU_EDRAM_ALIGNMENT 64U
 #define PSP_GU_UNCACHED_ALIAS 0x40000000U
 #define PSP_GU_LIST_WORDS 262144
+#ifndef PSP_GU_HUD_SUBLIST_WORDS
 #define PSP_GU_HUD_SUBLIST_WORDS 24576
+#endif
 #define PSP_GU_HUD_SUBLIST_GUARD 512
 #define PSP_GU_DEPTH_NEAR 65535
 #define PSP_GU_DEPTH_FAR 0
@@ -30,11 +32,15 @@
 
 static unsigned int sGuList[PSP_GU_LIST_WORDS] __attribute__((aligned(64)));
 static unsigned int* sHudSublist;
+static unsigned int* sSublistBase;
+static u32 sSublistWords;
 static unsigned int* sHudSavedStart;
 static unsigned int* sHudSavedCurrent;
 static int sHudSavedContext;
 static int sHudCapturing;
 static int sHudOverflow;
+static u32 sSublistLastSpillWords;
+static void (*sHudOnSpill)(void);
 static unsigned int sDrawBufferOffset;
 static unsigned int sDisplayBufferOffset;
 static unsigned int sDepthBufferOffset;
@@ -89,9 +95,13 @@ void sceGuDrawArray(int prim, int vtype, int count, const void* indices, const v
     }
     psp_gfx_gu_draw_command(0x04, ((u32) prim << 16) | (u32) count);
 
-    if ((gu_curr_context == GU_DIRECT) && !gu_object_stack_depth && (--sDrawsUntilPublication == 0)) {
-        sceGeListUpdateStallAddr(ge_list_executed[0], gu_list->current);
-        sDrawsUntilPublication = 8;
+    if (gu_curr_context == GU_DIRECT) {
+        if (!gu_object_stack_depth && (--sDrawsUntilPublication == 0)) {
+            sceGeListUpdateStallAddr(ge_list_executed[0], gu_list->current);
+            sDrawsUntilPublication = 8;
+        }
+    } else if (sHudCapturing) {
+        PspGfxGuDevice_CheckHudCapacity(0);
     }
 }
 
@@ -393,61 +403,205 @@ int PspGfxGuDevice_CanAppendOverlay(u32 bytes) {
 }
 
 u32 PspGfxGuDevice_ActiveListBytes(void) {
-    return sHudCapturing ? (u32) ((PSP_GU_HUD_SUBLIST_WORDS - PSP_GU_HUD_SUBLIST_GUARD) * sizeof(unsigned int))
-                         : (u32) sizeof(sGuList);
+    if (!sHudCapturing) {
+        return (u32) sizeof(sGuList);
+    }
+    return sSublistWords > PSP_GU_HUD_SUBLIST_GUARD
+               ? (u32) ((sSublistWords - PSP_GU_HUD_SUBLIST_GUARD) * sizeof(unsigned int))
+               : 0U;
 }
 
-__attribute__((noinline)) void PspGfxGuDevice_MarkHudOverflow(void) {
-    if (sHudCapturing) {
-        sHudOverflow = 1;
+__attribute__((noinline)) void PspGfxGuDevice_SpillHudSublist(void) {
+    unsigned int* base;
+    unsigned int* cached;
+    int hasCommands;
+    void (*onSpill)(void);
+
+    if (!sHudCapturing) {
+        return;
+    }
+    cached = sSublistBase;
+    base = (unsigned int*) ((uintptr_t) cached | PSP_GU_UNCACHED_ALIAS);
+    hasCommands = (gu_list->current > base);
+    if (hasCommands) {
+        *gu_list->current++ = 0x0B000000U;
+    }
+    sSublistLastSpillWords = (u32) (gu_list->current - base);
+    gu_list->start = sHudSavedStart;
+    gu_list->current = sHudSavedCurrent;
+    gu_curr_context = sHudSavedContext;
+    sHudCapturing = 0;
+    sHudOverflow = 1;
+    sSublistBase = NULL;
+    sSublistWords = 0;
+    onSpill = sHudOnSpill;
+    sHudOnSpill = NULL;
+    if (hasCommands) {
+        sceGuCallList(cached);
+        sDrawsUntilPublication = 1;
+    }
+    if (onSpill != NULL) {
+        onSpill();
     }
 }
 
-int PspGfxGuDevice_BeginHudSublist(void) {
+__attribute__((noinline)) int PspGfxGuDevice_CheckHudCapacity(u32 reserveBytes) {
     unsigned int* base;
+    unsigned int* limit;
+    u32 reserveWords;
 
-    if (!sReady || !sFrameActive || sHudCapturing || (gu_curr_context != GU_DIRECT)) {
+    if (!sHudCapturing) {
+        return 1;
+    }
+    base = (unsigned int*) ((uintptr_t) sSublistBase | PSP_GU_UNCACHED_ALIAS);
+    reserveWords = (reserveBytes + 3U) >> 2;
+    if (reserveWords < PSP_GU_HUD_SUBLIST_GUARD) {
+        reserveWords = PSP_GU_HUD_SUBLIST_GUARD;
+    }
+    if (reserveWords >= sSublistWords) {
+        PspGfxGuDevice_SpillHudSublist();
         return 0;
     }
+    limit = base + sSublistWords - reserveWords;
+    if (gu_list->current >= limit) {
+        PspGfxGuDevice_SpillHudSublist();
+        return 0;
+    }
+    return 1;
+}
+
+int PspGfxGuDevice_BeginSublist(u32* cachedBase, u32 maxWords, void (*onSpill)(void)) {
+    unsigned int* base;
+
+    if (!sReady || !sFrameActive || sHudCapturing || (gu_curr_context != GU_DIRECT) ||
+        (cachedBase == NULL) || (maxWords <= PSP_GU_HUD_SUBLIST_GUARD + 16)) {
+        return 0;
+    }
+    sSublistBase = (unsigned int*) cachedBase;
+    sSublistWords = maxWords;
+    sHudSavedStart = gu_list->start;
+    sHudSavedCurrent = gu_list->current;
+    sHudSavedContext = gu_curr_context;
+    sHudOnSpill = onSpill;
+    base = (unsigned int*) ((uintptr_t) cachedBase | PSP_GU_UNCACHED_ALIAS);
+    gu_list->start = base;
+    gu_list->current = base;
+    gu_curr_context = GU_CALL;
+    sHudCapturing = 1;
+    sHudOverflow = 0;
+    sSublistLastSpillWords = 0;
+    return 1;
+}
+
+int PspGfxGuDevice_EndSublist(u32* outWordsWritten) {
+    unsigned int* cached = sSublistBase;
+    unsigned int* base = (unsigned int*) ((uintptr_t) cached | PSP_GU_UNCACHED_ALIAS);
+    unsigned int* limit = base + sSublistWords - 1;
+    u32 words = 0;
+    int valid;
+
+    if (!sHudCapturing) {
+        if (outWordsWritten) *outWordsWritten = 0;
+        return 0;
+    }
+    valid = !sHudOverflow && (gu_list->current > base) && (gu_list->current < limit);
+    if (valid) {
+        *gu_list->current++ = 0x0B000000U;
+        words = (u32) (gu_list->current - base);
+    }
+    gu_list->start = sHudSavedStart;
+    gu_list->current = sHudSavedCurrent;
+    gu_curr_context = sHudSavedContext;
+    sHudCapturing = 0;
+    sSublistBase = NULL;
+    sSublistWords = 0;
+    sHudOnSpill = NULL;
+    if (valid) {
+        sceGuCallList(cached);
+        sDrawsUntilPublication = 1;
+    }
+    if (outWordsWritten) *outWordsWritten = words;
+    return valid;
+}
+
+void PspGfxGuDevice_CallSublist(const void* cachedBase) {
+    if (!sReady || !sFrameActive || sHudCapturing || (cachedBase == NULL)) {
+        return;
+    }
+    sceGuCallList(cachedBase);
+    sDrawsUntilPublication = 1;
+}
+
+int PspGfxGuDevice_IsSublistCapturing(void) {
+    return sHudCapturing;
+}
+
+u32 PspGfxGuDevice_LastSpillWords(void) {
+    return sSublistLastSpillWords;
+}
+
+u32* PspGfxGuDevice_WriteModelMatrix(const float* modelview) {
+    const u32* src = (const u32*) modelview;
+    u32* dst = (u32*) gu_list->current;
+    u32* words = dst + 1;
+
+    dst[0] = 0x3A000000U;
+    dst[1] = 0x3B000000U | (src[0] >> 8);
+    dst[2] = 0x3B000000U | (src[1] >> 8);
+    dst[3] = 0x3B000000U | (src[2] >> 8);
+    dst[4] = 0x3B000000U | (src[4] >> 8);
+    dst[5] = 0x3B000000U | (src[5] >> 8);
+    dst[6] = 0x3B000000U | (src[6] >> 8);
+    dst[7] = 0x3B000000U | (src[8] >> 8);
+    dst[8] = 0x3B000000U | (src[9] >> 8);
+    dst[9] = 0x3B000000U | (src[10] >> 8);
+    dst[10] = 0x3B000000U | (src[12] >> 8);
+    dst[11] = 0x3B000000U | (src[13] >> 8);
+    dst[12] = 0x3B000000U | (src[14] >> 8);
+    gu_list->current = (unsigned int*) (dst + 13);
+    return words;
+}
+
+void PspGfxGuDevice_PatchModelMatrix(u32* words, const float* modelview, float depthBiasZ) {
+    const u32* src = (const u32*) modelview;
+    u32 w11;
+
+    words[0] = 0x3B000000U | (src[0] >> 8);
+    words[1] = 0x3B000000U | (src[1] >> 8);
+    words[2] = 0x3B000000U | (src[2] >> 8);
+    words[3] = 0x3B000000U | (src[4] >> 8);
+    words[4] = 0x3B000000U | (src[5] >> 8);
+    words[5] = 0x3B000000U | (src[6] >> 8);
+    words[6] = 0x3B000000U | (src[8] >> 8);
+    words[7] = 0x3B000000U | (src[9] >> 8);
+    words[8] = 0x3B000000U | (src[10] >> 8);
+    words[9] = 0x3B000000U | (src[12] >> 8);
+    words[10] = 0x3B000000U | (src[13] >> 8);
+    if (depthBiasZ != 0.0f) {
+        union {
+            float f;
+            u32 u;
+        } z;
+        z.f = modelview[14] + depthBiasZ;
+        w11 = 0x3B000000U | (z.u >> 8);
+    } else {
+        w11 = 0x3B000000U | (src[14] >> 8);
+    }
+    words[11] = w11;
+}
+
+int PspGfxGuDevice_BeginHudSublist(void (*onSpill)(void)) {
     if (sHudSublist == NULL) {
         sHudSublist = (unsigned int*) memalign(64, PSP_GU_HUD_SUBLIST_WORDS * sizeof(unsigned int));
         if (sHudSublist == NULL) {
             return 0;
         }
     }
-    sHudSavedStart = gu_list->start;
-    sHudSavedCurrent = gu_list->current;
-    sHudSavedContext = gu_curr_context;
-    base = (unsigned int*) ((uintptr_t) sHudSublist | PSP_GU_UNCACHED_ALIAS);
-    gu_list->start = base;
-    gu_list->current = base;
-    gu_curr_context = GU_CALL;
-    sHudCapturing = 1;
-    sHudOverflow = 0;
-    return 1;
+    return PspGfxGuDevice_BeginSublist((u32*) sHudSublist, PSP_GU_HUD_SUBLIST_WORDS, onSpill);
 }
 
 int PspGfxGuDevice_EndHudSublist(void) {
-    unsigned int* base = (unsigned int*) ((uintptr_t) sHudSublist | PSP_GU_UNCACHED_ALIAS);
-    unsigned int* limit = base + PSP_GU_HUD_SUBLIST_WORDS - PSP_GU_HUD_SUBLIST_GUARD;
-    int valid;
-
-    if (!sHudCapturing) {
-        return 0;
-    }
-    valid = !sHudOverflow && (gu_list->current > base) && (gu_list->current < limit);
-    if (valid) {
-        *gu_list->current++ = 0x0B000000U;
-    }
-    gu_list->start = sHudSavedStart;
-    gu_list->current = sHudSavedCurrent;
-    gu_curr_context = sHudSavedContext;
-    sHudCapturing = 0;
-    if (valid) {
-        sceGuCallList(sHudSublist);
-        sDrawsUntilPublication = 1;
-    }
-    return valid;
+    return PspGfxGuDevice_EndSublist(NULL);
 }
 
 __attribute__((noinline)) void PspGfxGuDevice_AbortHudSublist(void) {
@@ -459,6 +613,9 @@ __attribute__((noinline)) void PspGfxGuDevice_AbortHudSublist(void) {
     gu_curr_context = sHudSavedContext;
     sHudCapturing = 0;
     sHudOverflow = 1;
+    sSublistBase = NULL;
+    sSublistWords = 0;
+    sHudOnSpill = NULL;
 }
 
 void PspGfxGuDevice_ReplayHudSublist(void) {
