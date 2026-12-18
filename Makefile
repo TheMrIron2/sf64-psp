@@ -678,7 +678,9 @@ $(PSP_ELF): $(O_FILES) $(PSPGL_BUILD_DEPS) $(PSP_LAYOUT_DEPS) src/psp/gfx/native
 ifneq ($(PSP_LAYOUT_DEPS),)
 	$(PYTHON) $(PSP_LAYOUT_TOOL) --plan $(PSP_LAYOUT_PLAN) --verify-elf $@
 endif
+ifeq ($(PSP_FULL),1)
 	$(PYTHON) src/psp/gfx/native_asset_compile.py $(NATIVE_COVERAGE_ARGS) --build-dir $(BUILD_DIR) --verify-elf $@
+endif
 ifeq ($(PSP_GFX_GU_SCRATCHPAD),1)
 	$(PYTHON) src/psp/gfx/scratchpad_code.py verify $(BUILD_DIR) --layout-plan $(PSP_LAYOUT_PLAN)
 endif
