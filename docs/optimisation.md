@@ -3628,6 +3628,31 @@ This isolates a placement effect for the synthetic workload. The
 records the tested address range and a copy-backed mixer trial for measuring
 the effect with cached audio and real GE submission.
 
+The [copy-backed mixer trial](memory-architecture.md#copy-backed-mixer-trial-on-bolse)
+keeps DDR as the production placement. Six Bolse pairs at 222/111 recovered
+about 0.054 ms in the interpreter and spent 0.165 ms on the two state copies.
+Mean ME service grew by 0.118 ms and presentation deadline misses held at
+21 per run. A separate 38-job replay matched mixer state, history, reverb and
+PCM byte for byte.
+
+The [persistent mixer diagnostic](memory-architecture.md#persistent-residency-results)
+removed routine state copies and writeback. It saved 0.185 ms of mean ME
+service versus copy-backed eDRAM and 0.031 ms versus cached DDR at 222/111.
+Missed presentation deadlines held at 22 in all three arms. The
+[hierarchy sweep](memory-architecture.md#me-memory-hierarchy-and-persistent-mixer)
+found the same cached hit cost for this mixer-sized working set in either
+memory tier, with faster eDRAM refills in larger working sets.
+
+With the mixer resident, [independent PCM and reverb placement trials](memory-architecture.md#fixed-placement-on-psp-go)
+verified a 128 KiB guarded payload and matched DDR output byte for byte.
+Over three Bolse blocks, the 130,816-byte PCM mirror added 0.090–0.114 ms
+per ME job and the 24 KiB reverb rings added 0.035–0.060 ms. Each run missed
+22 presentation deadlines. The PCM mirror was filled once and both trials
+kept routine transfers out of the measured window. In a separate control,
+the PCM address lookup added 0.170 ms/job and local backing recovered
+0.031 ms/job with the lookup held fixed. Skipping routine cache maintenance
+for immutable PCM in DDR saved 0.094 ms/job in that single block.
+
 ### Combined audio acceptance
 
 The [combined assessment](ME.md#combined-capacity-and-acceptance) records

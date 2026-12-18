@@ -317,6 +317,346 @@ See the [build and PSPLink commands](../experiments/me-local/README.md). The
 accepted PRX SHA-256 is
 `3384b01881f37cf9ba566bc7b67684fbf341a06d819fbc1a9d452a4ae839fc9f`.
 
+### Copy-backed mixer trial on Bolse
+
+The [gameplay diagnostic](../experiments/me-mixer/README.md) runs the same
+state-explicit interpreter, VME envelope and scalar rollback in both arms.
+The local arm reserves a 7,424-byte mixer with adjacent guard words. Each job
+imports the canonical DDR state, interprets from the local object, validates
+the guards, copies back and uses the existing writeback and completion
+protocol. The resample table, command operands and output queue remain in DDR
+in both arms. Sync on Allegrex still uses the canonical state. The same worker
+frame is reserved in both arms and the local branch checks the T2 witness and
+stack range.
+
+Both arms used one diagnostic PRX on the PSP Go, GU Fast, Async, 222/111 MHz
+and wide 480 × 272 output. Primary timing used seeded Bolse ticks [600,900),
+with matched motion signatures, interpolation and list sizes for heavy
+Fresh [870,900). Arm order was balanced across six reset A/B blocks. A separate
+A/A block measured run-to-run variation with the DDR mixer. ME service is Count
+from before input invalidation through output writeback. The copy bracket
+contains the two cached transfers. Cache writeback remains in the service
+bracket. Conversion uses 220.87 Count ticks/µs from the standalone register
+control. Timing captures exclude all digest and duplicate-execution work.
+
+The timing PRX SHA-256 is
+`b4cf9714d3c19ea52a4a580c7b60b969392fcdd97f4a9fab4563237997109038`.
+The linked worker frame is 19,248 bytes, including the envelope allocation.
+The local state address was `0x803fe240` and sampled SP in the execution
+wrapper was `0x803fb490`. The interpreter and envelope entry frames add
+336 and 72 bytes respectively in disassembly. The runtime sample does not
+cover the deepest interpreter, replay or interrupt frame.
+
+| Local minus DDR | Mean paired difference | 95% resampled interval |
+|---|---:|---:|
+| ME service | +0.118 ms | +0.108 to +0.128 ms |
+| Heavy Fresh frontend | +0.458 ms | +0.165 to +0.769 ms |
+| Swap interval p99 | +0.199 ms | +0.105 to +0.304 ms |
+| Worst 30 swap intervals | +4.151 ms | +1.377 to +7.016 ms |
+| Presentation deadline misses | 0 | 0 |
+
+The table resamples whole reset pairs and measures software presentation.
+All 180 heavy Fresh comparisons matched on tick, motion signature,
+interpolation and GU list size. Every arm hit 21 presentation deadline misses,
+with zero simulation misses and zero failed submits. Both placements delivered
+about 57.7 swaps/s. The minimum PCM queue observed at reservation was two
+blocks throughout the timing matrix. There were 3,647 observed ME completions
+and zero reported starvation, output or worker errors. The DDR A/A block
+differed by 0.000 ms in mean ME service, −0.077 ms in heavy Fresh and
++0.221 ms in swap interval p99.
+
+The cached copies cost 0.165 ms per job. Interpreter time fell by about
+0.054 ms on average, while total ME service rose in every pair. The cached
+copy-in can alter which lines are hot at interpreter entry. Its measured
+interpreter time cannot stand in for a persistent state design. **Keep the
+mixer in DDR for this worker.** The copy-backed layout neither reduced
+deadline misses nor shortened the slow presentation burst.
+
+The cross-reset digest audit found zero common starting inputs and state
+among 304 jobs per arm. The verification PRX instead ran two passes through
+the same job every eighth submission. It backed up all declared mutable
+operands, restored them and the starting mixer after the DDR pass, then
+published the local pass. All 38 comparisons matched byte for byte in the
+mixer state, decoder history, reverb outputs and final PCM, with the same VME
+group and voice counts. Each snapshot covered 15,360–16,896 bytes of output
+ranges, including duplicate references. This build ran the two placements
+back to back within one ownership grant. Its timing stays outside the A/B
+table. Verification PRX SHA-256
+`9d085cac05ca786272ec909d539ff1805b7a0f8299b1d62a7a760b70ab1c32ed`.
+
+The 4:3 local run kept Async audio active, played 303 blocks and reported zero
+starvations or output errors. In both transition arms, Off applied at tick 661,
+Sync at 711 and Async at 761. Both played 256 blocks and recorded two
+starvations. Both had an empty queue at Fresh dispatch from tick 664 until
+refill at 713, around the deliberate Off interval. There were zero reported
+ME or output errors. The same-job check covers the verified T2 image on this
+PSP Go. Listening, suspend and different core images remain outside the
+hardware evidence.
+
+[Timing summaries](../build/experiments/me-mixer/timing.txt) and
+[exact replay](../build/experiments/me-mixer/exact.txt) link to capture labels
+under `build/experiments/frame-pacing/captures/`.
+
+## ME memory hierarchy and persistent mixer
+
+The [hierarchy probe](../experiments/me-hierarchy/README.md) measured cached
+and uncached kernel aliases using the same scalar loops, 64-byte-aligned
+windows and 1–32 KiB working sets. The eDRAM window was a guarded stack object
+at `0x803f7ec0`. Allegrex slept during the timed kernels. Two PSP Go resets at
+222/111 and one at 333/166 produced 672 complete samples with zero checksum or
+guard errors. This isolates ME access costs without GE or VME traffic.
+
+| ME operation at 222/111 | Working set | Cached DDR | Cached eDRAM | Uncached DDR | Uncached eDRAM |
+|---|---:|---:|---:|---:|---:|
+| Warm dependent chase, ticks/load | 8 KiB | 8.00 | 8.00 | 60.71 | 52.03 |
+| Warm dependent chase, ticks/load | 16 KiB | 8.01 | 8.01 | 60.78 | 52.03 |
+| Warm dependent chase, ticks/load | 32 KiB | 70.19 | 53.78 | 60.92 | 52.03 |
+| Warm sequential read, ticks/word | 8 KiB | 4.26 | 4.26 | 41.60 | 20.55 |
+| Cold sequential read, ticks/word | 8 KiB | 7.49 | 5.88 | 41.31 | 20.57 |
+| Warm sequential read, ticks/word | 32 KiB | 7.40 | 5.83 | 41.52 | 20.54 |
+| Update and flush, ticks/line | 8 KiB | 37.12 | 38.62 | 50.20 | 30.96 |
+| Update and flush, ticks/line | 32 KiB | 108.07 | 90.83 | 49.94 | 30.69 |
+
+Each cell is the median of eight loops in the first 222/111 reset. The
+second reset and 333/166 run had the same cached working-set transition
+between 16 and 24 KiB. See the [complete hierarchy table](../build/experiments/me-hierarchy/summary.txt).
+The timings include the loop and address-generation instructions. The update
+changes one word per line. Its cached result includes dirty evictions and a
+final range writeback/invalidate. That pattern favors uncached stores above
+the working-set boundary. Sequential reads still favor the cached alias at
+32 KiB. The dependent chase gives a higher cost than the sequential average
+and shows the whole-line refill cost once its working set spills. The sweep
+establishes effective capacity for these layouts at the tested alignments.
+Exact cache associativity still needs conflict probes.
+
+Cached hits of this mixer-sized working set cost about the same in either
+backing store. The benefit of local residency can come from cheaper
+refills, reduced shared DDR traffic and omitting routine state writeback.
+The earlier copy-backed arm still imported and exported 14,848 bytes of
+mixer state per job. That arm measured placement with a recurring transfer
+cost. It did not estimate the cost of continuous ME ownership.
+
+### Resident ownership diagnostic
+
+The [resident gameplay build](../experiments/me-mixer/README.md#persistent-residency)
+adds a third placement to the same diagnostic interpreter. During Async the
+worker imports the mixer once and marks the DDR copy stale before making
+local changes. Each resident job uses the same guarded cached eDRAM object.
+The existing command, history, reverb, PCM and VME envelope paths continue
+to publish their ordinary outputs. The worker skips mixer writeback during
+resident jobs.
+
+At release Allegrex waits for the pending job, then publishes an export
+ticket. The worker validates the local guards, exports and writes back the
+state, synchronizes, and acknowledges the ticket. Allegrex requires the
+matching ticket, a successful export and a current DDR copy before invalidating
+and returning the state to Sync. The
+diagnostic requests Sync after the recorded Bolse window to bound the grant.
+A worker error while DDR is stale prevents scalar fallback. The verification
+build can refuse the final export to exercise this branch. Retail suspend,
+worker restart and older core images remain outside the experiment.
+
+### Persistent residency results
+
+The PSP Go ran GU Fast Async at 480 × 272 and 222/111 MHz in seeded Bolse
+ticks [600,900). The first three reset blocks each ran all three arms in
+rotated order. Three additional DDR/resident pairs balanced the order across
+the six comparisons to cached DDR. Every timing arm ran the same PRX. The
+report compares heavy Fresh [870,900) at matching ticks, motion signatures,
+interpolation and GU list size.
+
+| Resident minus comparator | ME service mean | Heavy Fresh frontend mean | Swap interval p99 | Presentation misses |
+|---|---:|---:|---:|---:|
+| Cached DDR, six pairs | −0.031 ms | −0.120 ms | +0.162 ms | 0 |
+| Copy-backed eDRAM, three pairs | −0.185 ms | +0.099 ms | −0.025 ms | 0 |
+
+Across the six DDR pairs, the whole-pair resampled 95% interval was
+−0.043 to −0.019 ms for ME service, −0.268 to +0.043 ms for heavy Fresh,
+and −0.037 to +0.342 ms for software swap p99. All 180 heavy Fresh comparisons
+matched the recorded work signatures. All timing arms missed 22 presentation
+deadlines and produced about 57.6 swaps/s, with zero simulation misses,
+failed submits, worker faults, starvation or output errors in 4,560 observed
+ME completions. See the [DDR comparison](../build/experiments/me-resident/vs-ddr.txt)
+and [copy-backed comparison](../build/experiments/me-resident/vs-copy.txt).
+
+Each uninterrupted resident run imported once before capture, copied zero
+mixer states across 304 observed jobs, and exported once after capture.
+Import averaged about 80 µs and export about 105 µs including writeback.
+Residency removed the recurring cost seen in the copy-backed arm and produced
+a small ME service gain over cached DDR. The isolated mixer did not improve
+presentation cadence in this workload. Keep the resident path as a
+diagnostic baseline for assessing larger parts of the pipeline.
+
+In the verification build, all 26 sampled jobs matched mixer state, decoder
+history, reverb outputs, PCM, and VME group and voice counts against their
+same-job DDR shadow. The Async → Off → Sync → Async run recorded two imports
+and two successful exports including the final release. There were two
+reported starvations in this transition run, matching the count in both
+earlier transition controls. The post-capture rejected-export test recorded
+one request and acknowledgement, zero exports, stale DDR, and error −3.
+Active mode stayed Async while the diagnostic withheld Sync. See the
+[exact replay](../build/experiments/me-resident/exact.txt) and
+[fault capture summary](../build/experiments/me-resident/fault.txt).
+The 4:3 resident regression played 303 blocks with zero reported worker
+errors, starvation or output errors. Its 304 observed ME jobs included zero
+mixer copies and the final handover exported once.
+
+The timing PRX SHA-256 is
+`4cc6e5e671724aa2d3c0d7f662573af89bbdfeb3d0d2db59189c1903ca5cf5aa`.
+The verification PRX SHA-256 is
+`3b3273659687b1e084c28b49b3730ef3e017849968f576fee177ee222ac793b8`.
+The standalone hierarchy PRX SHA-256 is
+`b3e4395277b8629087456d936e51b1684065d009d1b4ed1c872e265f56e685a3`.
+
+### Separate pipeline extensions
+
+The resident mixer and VME staging coexist in eDRAM, but their hot lines
+compete with command, PCM and history traffic for the same data cache.
+The hierarchy measurements make the refill cost of a larger local pipeline
+plausible. They do not predict how often each stage misses in gameplay.
+
+Measure local PCM with a small immutable mirror chosen from observed reuse.
+Keep DDR addresses in shared commands and translate complete ranges at the ME
+load site. Price initial fill, lookup and any avoided input maintenance
+separately. Preserve the existing DDR tier and Sync fallback for every sample
+outside the mirror.
+
+Measure local reverb as a separate arm using a proven ME-owned full-rate
+ring. Validate load/save coverage, wraparound, initialization and export on
+handoff before combining it with PCM. CPU downsampling and rings shared with
+other code need their own ownership proof. Compare each arm with the same
+resident mixer baseline and unchanged VME work. Combination tests can then
+measure changes in cache pressure and transfer demand across the pipeline.
+
+## Fixed local PCM and reverb
+
+The [audio data fixture](../experiments/me-audio-data/README.md) holds mixer
+residency fixed and varies only the selected audio data class. The timing PRX
+reserves one 128 KiB payload in the verified T2 stack mapping. The compiler
+places the payload in its own aligned object with a lower and upper guard.
+The probe verifies all 32,768 words through the cached and uncached aliases.
+Command addresses stay in the shared DDR namespace. The interpreter resolves
+covered operands against the worker's own map.
+
+### Select the static PCM mirror
+
+The census identifies actual prepared `A_LOADBUFF` requests within immutable
+DDR allocations. It counts bytes and requests on the original operand spans
+including the preceding history frame and padding. It observed a 5,673,376-byte
+DDR pool with 116 entries and no requests crossing entry bounds. Only Bolse
+training data enters the selection. The solver maximizes requested bytes
+within the 128 KiB aligned budget using complete entries.
+
+| Capture | Observed jobs | Prepared load requests | Requests covered | Prepared bytes requested | Bytes covered |
+|---|---:|---:|---:|---:|---:|
+| Bolse training [600,900) | 304 | 38,368 | 13,866 | 13,568,800 | 6,267,808 (46.19%) |
+| Zoness holdout [520,1080) | 566 | 52,732 | 23,231 | 19,096,800 | 11,348,832 (59.43%) |
+
+The three selected offsets are `0x29390`, `0x1f4020` and `0x67d370`.
+They occupy 130,816 bytes including 64-byte alignment. The ME fills the mirror
+from DDR once before the measured window. The original allocation and the
+command addresses stay in DDR. The local mirror persists across audio mode
+changes and has no export step.
+Its page directory points into complete, bounded spans. The placement
+comparison retains the existing ME and Allegrex scans for prepared PCM.
+The census reports requested bytes rather than cache misses or DDR traffic.
+See the [generated plan](../build/experiments/me-audio-data/plan/pcm-plan.json).
+
+### Keep full-rate reverb feedback local
+
+The reverb arm qualifies the two full-rate Bolse stereo rings. Allegrex still
+owns the cursors, slice lengths and effect settings. The renderer and DAC never
+receive a local pointer. The ME translates only fully covered ring loads and
+saves. It rejects partial overlap and skips its normal DDR cache operations
+for the redirected operands. The CPU's existing command-publication scan
+stays in place.
+
+On acquisition the ME imports the four rings from DDR. On release it exports
+them and writes them back before the mixer ownership acknowledgement.
+Allegrex invalidates the exported ranges before Sync may consume them. The
+heap-reset boundary joins and releases any local ring state before reallocating
+the audio session pools. Rate and ownership checks keep downsampled or
+unqualified rings in DDR. The same-job verifier runs reverb's reference pass
+against DDR shadows of the actual local feedback state, then compares the
+complete rings, history, mixer state and PCM after the resident pass. Exact
+feedback is expected because only storage changes.
+
+### Fixed placement on PSP Go
+
+Three reset blocks rotated baseline, PCM and reverb at 480 × 272, GU Fast,
+222/111 MHz. Each arm ran 304 ME jobs in Bolse ticks [600,900). Differences
+are candidate minus the persistent-mixer baseline. The one-time PCM fill
+and reverb ownership transfers took place outside the measured window.
+
+| Resident data | Median change in mean ME service | Range across blocks | Median change in heavy Fresh interval | Presentation deadline misses |
+|---|---:|---:|---:|---:|
+| Prepared PCM | +0.112 ms/job | +0.090 to +0.114 ms/job | +0.039 ms | 22 in every run |
+| Full-rate reverb | +0.059 ms/job | +0.035 to +0.060 ms/job | +0.053 ms | 22 in every run |
+
+Heavy Fresh covers the 30 matched presentation-producing ticks at [870,900).
+Presentation cadence ranged from 57.59 to 57.63 swaps/s. All nine steady-state
+runs had a minimum audio lead of two blocks, zero audio starvations and zero
+simulation deadline misses or failed submissions. The arena began at
+`0x803df7c0`, with the payload at `0x803df800`. The resident mixer began at
+`0x803dd9c0` and the timing run sampled SP at `0x803dac10`. These
+are observed addresses for the fixture's stack layout. The guards and alias
+check establish this allocation's bounds on the tested unit.
+
+The same fixed PCM plan covered 59.43% of requested bytes in the separate
+Zoness census. In one holdout pair, mean ME service rose from 8.006 to
+8.112 ms/job. Heavy Fresh fell by 0.055 ms over 20 of 21 matched ticks,
+and presentation deadline misses moved from 37 to 36. Both runs played
+566 blocks with zero starvations. The greater coverage reproduced the
+service regression and the cadence difference remains a single-pair result.
+
+Independent audit runs matched all 26 sampled jobs per placement. The PCM
+run redirected 1,158 loads, filled 130,816 bytes once and retained the mirror
+through Off, Sync and Async. The reverb run redirected 668 loads and 668
+saves, and completed two imports and two exports of its 24,576 bytes of
+feedback across ownership changes. Both audits matched complete feedback,
+mixer state, decoder history and final PCM byte for byte. Each had two audio
+starvations during the deliberate Off transition, as in the earlier mixer
+transition tests. The captures cover audio-mode changes and final release on
+one warmed PSP Go. The fixture includes a reverb heap-reset guard. Spec
+reentry and sleep/wake remain outside this hardware qualification.
+
+Both 4:3 smoke runs passed the arena and ownership checks. PCM played 304
+blocks and reverb played 303, with no audio errors or starvations. Both
+returned to Sync at capture completion.
+
+### PCM lookup and cache maintenance controls
+
+A separate same-PRX Bolse block held the baseline mix constant and ran these
+five arms. The lookup-only arm filled the mirror and used the same directory
+and span checks while returning the original DDR addresses. The immutable
+arms skipped Allegrex writeback and ME invalidation for `A_LOADBUFF` reads
+wholly within the prepared pool. The startup path already publishes that
+cache-line-aligned pool and the samples stay immutable.
+
+| Prepared PCM access | Mean ME service | Presentation deadline misses |
+|---|---:|---:|
+| DDR with ordinary maintenance | 9.610 ms/job | 22 |
+| DDR through the local lookup with ordinary maintenance | 9.781 ms/job | 23 |
+| Local mirror with ordinary maintenance | 9.750 ms/job | 23 |
+| DDR with immutable reads excluded from maintenance | 9.516 ms/job | 23 |
+| Local mirror with immutable reads excluded from maintenance | 9.647 ms/job | 22 |
+
+The lookup added 0.170 ms/job. Switching the same lookup to local backing
+recovered 0.031 ms/job. Omitting steady maintenance for the immutable DDR
+pool saved 0.094 ms/job, and adding the mirror to that arm cost 0.131 ms/job.
+This isolates the cost of the current translation path from the effect of
+backing placement. The maintenance bypass is a single-block timing result
+and was outside the exact replay. All five arms ran 304 ME jobs with the
+same VME group and voice counts, zero starvations and a minimum lead of two
+blocks. The results leave PCM plus reverb residency and larger arenas
+unmeasured.
+
+Reports and raw captures are stored locally under
+`build/experiments/me-audio-data/` and
+`build/experiments/frame-pacing/captures/audio-data-*/`.
+The [fixture README](../experiments/me-audio-data/README.md#build-and-capture)
+records the build, replay and report commands.
+
 ## Experiments and decision rules
 
 These are proposed engineering thresholds. They are separate from the measurements above. Begin at 222/111. Use 333/166 to explain scaling, never a lower target.
