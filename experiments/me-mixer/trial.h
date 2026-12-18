@@ -1,0 +1,13 @@
+#ifndef PSP_ME_MIXER_TRIAL_H
+#define PSP_ME_MIXER_TRIAL_H
+
+enum {
+    MIXER_TRIAL_LOCAL = 1u << 27,
+    MIXER_TRIAL_AUDIT = 1u << 28,
+    MIXER_TRIAL_TRANSITIONS = 1u << 29,
+    MIXER_TRIAL_JOB = 31,
+    MIXER_TRIAL_DIGEST = 32,
+    MIXER_TRIAL_MODE = 36,
+};
+
+#endif
