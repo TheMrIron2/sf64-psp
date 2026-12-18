@@ -1,15 +1,16 @@
 Rules for optimising PSP code for Star Fox 64.
 
-## Optional scratchpad execution
+## Measuring 222 MHz presentation
 
-Scratchpad execution is disabled by default while instability and build
-complications remain unresolved. Use `make SCRATCHPAD=1 psp` to enable the
-preserved implementation, or `make SCRATCHPAD=0 psp` to disable it explicitly.
-It remains limited to full GU/unified builds with the production pinned layout;
-profiling and diagnostic configurations that disable that layout still use RAM.
-Disabled builds omit scratchpad sources, assembly rewriting, linker wrappers,
-image generation and verification. The compile flags stamp rebuilds affected
-objects when switching settings in the same build directory.
+See the [memory and latency investigation](memory-architecture.md) before
+comparing captures. The actor fixture uses bit 24 for both 222 MHz and a
+one-VI interpolation shift. Separate these controls and keep framebuffer
+copies out of timing runs. Report VBlank observations alongside swaps.
+
+Since `75a4c28c`, full GU and unified builds use scratchpad execution
+automatically with the pinned layout. The old `SCRATCHPAD` flag is gone.
+Configurations that disable pinning use RAM. Check the packed image and
+the live targets when switching instrumentation.
 
 ## Graphics quality policy
 
@@ -3618,6 +3619,15 @@ including table clearing and publication. Keep the range overflow fallback.
 Synthesis still dominates CPU preparation. The larger ME saving is useful
 for bounded concurrent work even where presentation throughput is unchanged.
 
+A standalone PSPLink probe verified a guarded 32 KiB ME stack allocation on
+the PSP Go with VME startup. At 222/111, overlapping shared DDR bursts added
+153–156 µs to a fixed Allegrex uncached read versus ME-local bursts. Delaying
+the bursts until after the read brought the paired difference close to zero.
+This isolates a placement effect for the synthetic workload. The
+[memory follow-up](memory-architecture.md#bounded-local-memory-follow-up)
+records the tested address range and a copy-backed mixer trial for measuring
+the effect with cached audio and real GE submission.
+
 ### Combined audio acceptance
 
 The [combined assessment](ME.md#combined-capacity-and-acceptance) records
@@ -3662,12 +3672,13 @@ before choosing a generated execution wrapper.
 **Accepted for the tested physical profile.** The
 [alternating integrated check](ME.md#integrated-acceptance) gives the
 production decision. Aquas mean service fell 17.9% and Bolse 16.9%
-with similar mean command counts. Both tails improved. Use the compact
-path on the qualified T2 ME at 333/166 with firmware 06060110, retain
-scalar everywhere else. The original compact worker prebuilt three register
+with similar mean command counts. Both tails improved. The initial
+qualification covered the T2 ME at 333/166 with firmware 06060110.
+The [222 MHz follow-up](memory-architecture.md) supersedes this profile
+restriction. The original compact worker prebuilt three register
 images and defers publication until all four outputs are validated.
 No graphics concurrency or resampling change. Prioritise longer
-campaign transitions and suspend checks before broadening that gate.
+campaign transitions and suspend checks on each supported core.
 The diagnostic-free compact reference is staged in
 `build/psp/audio-compact`. Keep `build/psp/audio-optimisation` as the
 scalar reference.

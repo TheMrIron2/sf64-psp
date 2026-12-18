@@ -4,7 +4,8 @@ See [ME](ME.md) for the worker and scheduling contract. Distinguish reverse
 engineering, implementation examples, historical hardware tests and new
 measurements. PSP_VME and PSP_AUDIO_VME both remain zero in ordinary builds.
 These flags select historical probes. The [compact envelope path](#production-implementation-and-limits)
-runs independently on the qualified ME profile. The Stage 7 production claim in the local historical
+runs independently on supported ME cores with the required mappings.
+The Stage 7 production claim in the local historical
 notebook predates this configuration.
 
 ## Evidence map
@@ -517,7 +518,7 @@ clock changes during issue. Never replay a complete job after the ME
 itself faults during interpretation since preceding groups, history
 and saves may already have been committed.
 
-**Integration gate.** Test the normal interpreter with optional ME
+**Historical integration gate.** Test the normal interpreter with optional ME
 envelope storage, prebuilt per-worker descriptors and replay in the
 worker. Restrict issue to the measured T2 core, devkit 06060110 and
 333/166 clocks. Capture counts and compare periodic scalar replays
@@ -531,13 +532,15 @@ This section records the compact reference at 9f7b2228. See the [two-pass update
 The ordinary ME worker now uses [audio_envelope.h](../src/psp/audio_envelope.h).
 It retains the existing scalar ABI and supplies optional per-worker
 storage to the interpreter. Off, Sync, isolated mixer state, unavailable
-ME, unsupported device profiles and incompatible commands do not issue
+ME, incomplete core mappings and incompatible commands do not issue
 VME work. The old PSP_VME flag still selects historical diagnostics.
 It is zero in the quiet package. It no longer describes use of the
-compact path. The current capability gate is deliberately narrow.
-Require the tested firmware version, CPU/bus pair and T2 boot result,
-then the ME-side witness. Check clocks on submission. Switch clocks
-only at a completed handover. No competing client may use these rings.
+compact path. The production worker now initialises on its first job
+with either supported core image if the clock enable, copy and cache
+functions are mapped. There is no firmware version or clock filter.
+See the [222 MHz hardware checks](memory-architecture.md) for coverage.
+Switch clocks only at a completed handover. No competing client may
+use these rings.
 
 The production scan uses ABI names and admits two through 24 compatible
 176-sample voices at a time. Split longer runs at that cap. Only
