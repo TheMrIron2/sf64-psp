@@ -18,7 +18,7 @@
 #define PSP_GU_FRAMEBUFFER_WIDTH 512
 #define PSP_GU_BYTES_PER_PIXEL 2
 #define PSP_GU_FRAMEBUFFER_BYTES (PSP_GU_FRAMEBUFFER_WIDTH * PSP_GU_SCREEN_HEIGHT * PSP_GU_BYTES_PER_PIXEL)
-#define PSP_GU_REQUIRED_VRAM (PSP_GU_FRAMEBUFFER_BYTES * 3)
+#define PSP_GU_REQUIRED_VRAM (PSP_GU_FRAMEBUFFER_BYTES * 4)
 #define PSP_GU_EDRAM_ALIGNMENT 64U
 #define PSP_GU_UNCACHED_ALIAS 0x40000000U
 #define PSP_GU_LIST_WORDS 262144
@@ -43,6 +43,8 @@ static u32 sSublistLastSpillWords;
 static void (*sHudOnSpill)(void);
 static unsigned int sDrawBufferOffset;
 static unsigned int sDisplayBufferOffset;
+static unsigned int sSpareBufferOffset;
+static unsigned int sDisplayRequestVi;
 static unsigned int sDepthBufferOffset;
 static void* sTextureEdramBase;
 static unsigned int sTextureEdramBytes;
@@ -134,6 +136,8 @@ static void psp_gfx_gu_device_log_failure(const char* line) {
 static void psp_gfx_gu_device_reset_state(void) {
     sDrawBufferOffset = 0;
     sDisplayBufferOffset = 0;
+    sSpareBufferOffset = 0;
+    sDisplayRequestVi = 0;
     sDepthBufferOffset = 0;
     sTextureEdramBase = NULL;
     sTextureEdramBytes = 0;
@@ -186,6 +190,45 @@ static void psp_gfx_gu_device_clear_display_borders(const n64psp_display_config*
     }
 }
 
+static int psp_gfx_gu_wait_for_display(void* expected) {
+    int waits;
+    int stride;
+    int format;
+    void* current;
+
+    for (waits = 0; waits <= 2; waits++) {
+        if (sceDisplayGetFrameBuf(&current, &stride, &format, PSP_DISPLAY_SETBUF_IMMEDIATE) < 0) return 0;
+        if (current == expected && stride == PSP_GU_FRAMEBUFFER_WIDTH && format == PSP_DISPLAY_PIXEL_FORMAT_565 &&
+            sceDisplayGetVcount() != sDisplayRequestVi) {
+            return 1;
+        }
+        if (waits == 2) break;
+        if (waits == 1) {
+            // Restore a request lost across a display takeover
+            sDisplayRequestVi = sceDisplayGetVcount();
+            if (sceDisplaySetFrameBuf(expected, PSP_GU_FRAMEBUFFER_WIDTH, PSP_DISPLAY_PIXEL_FORMAT_565,
+                                      PSP_DISPLAY_SETBUF_NEXTFRAME) < 0) return 0;
+        }
+        if (sceDisplayWaitVblankStart() < 0) return 0;
+    }
+    return 0;
+}
+
+static int psp_gfx_gu_queue_frame(void) {
+    uintptr_t base = (uintptr_t) sceGeEdramGetAddr();
+    unsigned int previous = sDisplayBufferOffset;
+
+    // Keep the scanned buffer and the queued buffer out of the next draw
+    if (!psp_gfx_gu_wait_for_display((void*) (base + previous))) return 0;
+    sDisplayRequestVi = sceDisplayGetVcount();
+    if (sceDisplaySetFrameBuf((void*) (base + sDrawBufferOffset), PSP_GU_FRAMEBUFFER_WIDTH,
+                              PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME) < 0) return 0;
+    sDisplayBufferOffset = sDrawBufferOffset;
+    sDrawBufferOffset = sSpareBufferOffset;
+    sSpareBufferOffset = previous;
+    return 1;
+}
+
 int PspGfxGuDevice_Init(void) {
     unsigned int vramSize;
     int listResult;
@@ -206,6 +249,7 @@ int PspGfxGuDevice_Init(void) {
     sDrawBufferOffset = 0;
     sDisplayBufferOffset = PSP_GU_FRAMEBUFFER_BYTES;
     sDepthBufferOffset = PSP_GU_FRAMEBUFFER_BYTES * 2;
+    sSpareBufferOffset = PSP_GU_FRAMEBUFFER_BYTES * 3;
     sTextureEdramBase = (void*) (((uintptr_t) sceGeEdramGetAddr() + PSP_GU_REQUIRED_VRAM) |
                                  PSP_GU_UNCACHED_ALIAS);
     sTextureEdramBytes = (vramSize - PSP_GU_REQUIRED_VRAM) & ~(PSP_GU_EDRAM_ALIGNMENT - 1U);
@@ -216,7 +260,6 @@ int PspGfxGuDevice_Init(void) {
         return 0;
     }
     sGuInitialized = 1;
-    guSwapBuffersBehaviour(PSP_DISPLAY_SETBUF_IMMEDIATE);
 
     if (sceGuStart(GU_DIRECT, sGuList) < 0) {
         psp_gfx_gu_device_log_failure("[gu] setup list start failed");
@@ -256,11 +299,12 @@ int PspGfxGuDevice_Init(void) {
         goto fail;
     }
 
-    if (sceDisplayWaitVblankStart() < 0) {
+    sDisplayRequestVi = sceDisplayGetVcount();
+    sceGuDisplay(GU_DISPLAY_ON);
+    if (!psp_gfx_gu_wait_for_display((void*) ((uintptr_t) sceGeEdramGetAddr() + sDisplayBufferOffset))) {
         psp_gfx_gu_device_log_failure("[gu] initial vblank wait failed");
         goto fail;
     }
-    sceGuDisplay(GU_DISPLAY_ON);
 
     sReady = 1;
     return 1;
@@ -287,6 +331,7 @@ int PspGfxGuDevice_BeginFrame(void) {
         return 0;
     }
 
+    sceGuDrawBufferList(GU_PSM_5650, (void*) sDrawBufferOffset, PSP_GU_FRAMEBUFFER_WIDTH);
     sFrameActive = 1;
     sFrameSubmitted = 0;
     display = PspDisplay_GetConfig();
@@ -350,9 +395,8 @@ int PspGfxGuDevice_Present(void) {
         return 0;
     }
 
-    sDrawBufferOffset = (unsigned int) sceGuSwapBuffers();
     sFrameSubmitted = 0;
-    return 1;
+    return psp_gfx_gu_queue_frame();
 }
 
 void PspGfxGuDevice_Shutdown(void) {

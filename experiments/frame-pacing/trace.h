@@ -51,18 +51,27 @@ enum {
     PACE_GE_ACTOR_PHASES,
     PACE_GE_ACTOR_DRAWS,
     PACE_RETAINED_REPLAY,
+    PACE_SPIKE,
 };
 
 enum {
     PACE_SEED_CLOCK_RNG = 1u << 15,
     PACE_RETAINED_REPLAY_ENABLE = 1u << 22,
     PACE_RETAINED_REPLAY_IMAGES = 1u << 23,
-    PACE_RETAINED_REPLAY_MIDPOINT = 1u << 24,
+    PACE_CLOCK_222 = 1u << 24,
+    PACE_RETAINED_REPLAY_MIDPOINT = 1u << 25,
+    PACE_DIRECT_VI = 1u << 27,
+    PACE_COARSE_GE = 1u << 28,
+    PACE_IMMEDIATE = 1u << 29,
+    PACE_TIMING_ONLY = 1u << 30,
+    PACE_CPU_OVERLAY = 1u << 31,
 };
 
 extern volatile int gPaceActive;
 extern volatile int gPaceVsync;
-int Pace_AcquireDrawBuffer(void);
+extern volatile int gPaceDirectVi;
+extern unsigned gPaceGeBatch;
+void Pace_PostGraphicsVi(void);
 
 #define PACE_EVENT(event, a, b, c, d, e) \
     do { \

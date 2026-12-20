@@ -71,6 +71,7 @@ class Event(IntEnum):
     GE_ACTOR_PHASES = 55
     GE_ACTOR_DRAWS = 56
     RETAINED_REPLAY = 57
+    SPIKE = 58
 
 
 ROW = struct.Struct("<7I")
@@ -288,7 +289,8 @@ def report(meta, rows):
             elif row[1] == Event.ACQUIRE_END and acquire:
                 _, _, waits, success, current, _, vcount = row
                 _, _, expected, draw, request_vcount, _, _ = acquire
-                if success and (current != expected or current == draw or (waits < 2 and vcount == request_vcount)):
+                early = int(meta["swap_sync"]) and waits < 2 and vcount == request_vcount
+                if success and (current != expected or current == draw or early):
                     issues += 1
                 acquire = None
         print(f"Successful acquires failing ownership checks: {issues}")

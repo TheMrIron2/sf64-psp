@@ -34,10 +34,25 @@ HOOKS = {
     ],
     'src/sys/sys_main.c': [
         ('#include "global.h"', '#include "global.h"\n' + TRACE),
-        ('    MQ_WAIT_FOR_MESG(&gControllerMesgQueue, NULL);\n    PspInput_FilterGameInput(sNextController);',
+        ('void* sGfxVImsgBuff[4];', '''void* sGfxVImsgBuff[4];
+void Pace_PostGraphicsVi(void) {
+    osSendMesg(&gGfxVImesgQueue, (OSMesg) EVENT_MESG_VI, OS_MESG_NOBLOCK);
+}'''),
+        ('                osSendMesg(&gGfxVImesgQueue, (OSMesg) EVENT_MESG_VI, OS_MESG_NOBLOCK);',
+         '                if (!gPaceDirectVi) Pace_PostGraphicsVi();'),
+        ('void SerialInterface_ThreadEntry(void* arg0) {',
+         '''static volatile u32 sPacePollAt, sPaceReadAt;
+void SerialInterface_ThreadEntry(void* arg0) {'''),
+        ('                Controller_ReadData();',
+         '''                sPaceReadAt = sPacePollAt;
+                Controller_ReadData();'''),
+        ('        PspInput_Update();', '''        PspInput_Update();
+        sPacePollAt = sceKernelGetSystemTimeLow();'''),
+        ('    osSendMesg(&gSerialThreadMesgQueue, (OSMesg) SI_READ_CONTROLLER, OS_MESG_BLOCK);',
          '''    PACE_EVENT(PACE_CONTROLLER_BEGIN, 0, 0, 0, 0, 0);
-    MQ_WAIT_FOR_MESG(&gControllerMesgQueue, NULL);
-    PACE_EVENT(PACE_CONTROLLER_END, 0, 0, 0, 0, 0);
+    osSendMesg(&gSerialThreadMesgQueue, (OSMesg) SI_READ_CONTROLLER, OS_MESG_BLOCK);'''),
+        ('    PspInput_FilterGameInput(sNextController);',
+         '''    PACE_EVENT(PACE_CONTROLLER_END, sceKernelGetSystemTimeLow() - sPaceReadAt, simulationVi, 0, 0, 0);
     PspInput_FilterGameInput(sNextController);'''),
         ('    MQ_WAIT_FOR_MESG(&gGfxTaskMesgQueue, NULL);\n    PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_GFX_TASK_BACKPRESSURE);',
          '''    PACE_EVENT(PACE_TASK_WAIT_BEGIN, reason, 0, 0, 0, 0);
@@ -85,20 +100,18 @@ HOOKS = {
     ],
     'src/psp/platform.c': [
         ('#include "src/psp/platform.h"', '#include "src/psp/platform.h"\n' + TRACE),
-        ('        PspPlatform_PostViEvent();', '        Pace_ObserveVblank(sViCount + 1);\n        PspPlatform_PostViEvent();'),
+        ('        PspPlatform_PostViEvent();', '''        Pace_ObserveVblank(sViCount + 1);
+        PspPlatform_PostViEvent();
+        if (gPaceDirectVi) Pace_PostGraphicsVi();'''),
         ('    presented = PspRenderer_RenderGfxTask(task, sGfxTaskCount);',
          '''    PACE_EVENT(PACE_RENDER_BEGIN, sGfxTaskCount, (unsigned) task, 0, 0, 0);
     presented = PspRenderer_RenderGfxTask(task, sGfxTaskCount);
     PACE_EVENT(PACE_RENDER_END, sGfxTaskCount, presented, 0, 0, 0);'''),
     ],
     'src/psp/renderer_bridge.c': [
-        ('        PspCensus_Begin();', '''        if (!Pace_AcquireDrawBuffer()) {
-            PspFrameInterpolation_FinishPresentation(task);
-            sTaskInputsLocked = 0;
-            return 0;
-        }
-        PspCensus_Begin();'''),
         ('#include <stdio.h>', '#include <stdio.h>\n#include "experiments/frame-pacing/trace.inc.c"'),
+        ('(PSP_FPS_OVERLAY && PspSettings_PerformanceVisible())',
+         '(PSP_FPS_OVERLAY && !(Pace_ActorOptions() & PACE_CPU_OVERLAY) && PspSettings_PerformanceVisible())'),
         ('        PspGfxDevice_Submit();',
          '        PACE_EVENT(PACE_FRONTEND_END, taskIndex, 0, 0, 0, 0);\n        PspGfxDevice_Submit();'),
     ],
@@ -124,27 +137,25 @@ SPTask* PspFrameInterpolation_PreparePresentation(SPTask* task, u32 presentation
     if (gPaceActive) sPacePresentationVi = presentationVi;'''),
     ],
     'src/psp/gfx/gfx_psp_gu_device.c': [
-        ('int PspGfxGuDevice_BeginFrame(void) {',
-         '#include "experiments/frame-pacing/vsync.inc.c"\n\nint PspGfxGuDevice_BeginFrame(void) {'),
-        ('    if (!sReady || sFrameActive) {',
-         '    if (!sReady || sFrameActive || !Pace_AcquireDrawBuffer()) {'),
-        ('    psp_gfx_gu_device_reset_state();\n}\n\nvoid* PspGfxGuDevice_GetOverlayFrameBuffer',
-         '    sPacePendingBuffer = NULL;\n    psp_gfx_gu_device_reset_state();\n}\n\nvoid* PspGfxGuDevice_GetOverlayFrameBuffer'),
         ('#include <n64psp/display.h>', '#include <n64psp/display.h>\n' + TRACE),
+        ('            sDrawsUntilPublication = 8;', '            sDrawsUntilPublication = gPaceGeBatch;'),
         ('''    syncResult = sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
     PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_FINISH_SYNC);''',
          '''    PACE_EVENT(PACE_GE_WAIT_BEGIN, listResult, 0, 0, 0, 0);
     syncResult = sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
     PACE_EVENT(PACE_GE_WAIT_END, syncResult, 0, 0, 0, 0);
     PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_FINISH_SYNC);'''),
-        ('    sDrawBufferOffset = (unsigned int) sceGuSwapBuffers();',
-         '''    if (gPaceVsync) {
-        guSwapBuffersBehaviour(PSP_DISPLAY_SETBUF_NEXTFRAME);
-        sPacePendingBuffer = (void*) ((uintptr_t) sceGeEdramGetAddr() + sDrawBufferOffset);
-    }
-    Pace_Swap(PACE_SWAP_BEGIN, sDrawBufferOffset);
-    if (gPaceVsync) sPaceRequestVi = sceDisplayGetVcount();
-    sDrawBufferOffset = (unsigned int) sceGuSwapBuffers();
+        ('            sceDisplayGetVcount() != sDisplayRequestVi) {',
+         '''            (!gPaceVsync || sceDisplayGetVcount() != sDisplayRequestVi)) {
+            PACE_EVENT(PACE_ACQUIRE_END, waits, 1, (uintptr_t)current, 0, sceDisplayGetVcount());'''),
+        ('    if (!psp_gfx_gu_wait_for_display((void*) (base + previous))) return 0;',
+         '''    PACE_EVENT(PACE_ACQUIRE_BEGIN, base + previous, base + sDrawBufferOffset, sDisplayRequestVi, 0, 0);
+    if (!psp_gfx_gu_wait_for_display((void*) (base + previous))) return 0;
+    Pace_Swap(PACE_SWAP_BEGIN, sDrawBufferOffset);'''),
+        ('                              PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_NEXTFRAME) < 0) return 0;',
+         '''                              PSP_DISPLAY_PIXEL_FORMAT_565,
+                              gPaceVsync ? PSP_DISPLAY_SETBUF_NEXTFRAME : PSP_DISPLAY_SETBUF_IMMEDIATE) < 0) return 0;'''),
+        ('    sSpareBufferOffset = previous;', '''    sSpareBufferOffset = previous;
     Pace_Swap(PACE_SWAP_END, sDrawBufferOffset);'''),
     ],
     'src/psp/audio_me.c': [

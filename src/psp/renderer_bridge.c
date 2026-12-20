@@ -128,7 +128,7 @@ unsigned PspRenderer_RepeatTextureBlock(const Gfx* list, unsigned prefixCommands
     return i;
 }
 
-static int psp_renderer_draw_overlays(int menuFrame) {
+static int psp_renderer_draw_overlays(int appendToList) {
     char text[96];
     int menu = PspMenu_Visible();
     int perf = PspSettings_PerformanceVisible();
@@ -141,7 +141,7 @@ static int psp_renderer_draw_overlays(int menuFrame) {
 #endif
     if (!menu && !perf && !PROFILE_GPROF && !PROFILE_PHASES && !PROFILE_HW_COUNTERS &&
         !(PSP_NATIVE_COVERAGE_AB && !PSP_GFX_BACKEND_GU)) return 0;
-    if (!(menuFrame ? PspOverlay_BeginMenuFrame() : PspOverlay_Begin())) return 0;
+    if (!(appendToList ? PspOverlay_BeginMenuFrame() : PspOverlay_Begin())) return 0;
     if (menu) {
         PspMenu_Draw();
         PspOverlay_MenuEnd();
@@ -286,7 +286,7 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
     int measure = PspNetStats_Active();
     u32 measureStarted = 0;
 #if PSP_GFX_BACKEND_GU
-    int menuDrawn = 0;
+    int overlaysDrawn = 0;
 #endif
 
     #if PROFILE_HW_COUNTERS
@@ -344,7 +344,9 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
         PspCensus_Interpolation(task);
         PspFrameInterpolation_FinishPresentation(task);
 #if PSP_GFX_BACKEND_GU
-        if (PspGfxBackend_IsGu() && PspMenu_Visible()) menuDrawn = psp_renderer_draw_overlays(1);
+        if (PspGfxBackend_IsGu() && (PspMenu_Visible() || (PSP_FPS_OVERLAY && PspSettings_PerformanceVisible()))) {
+            overlaysDrawn = psp_renderer_draw_overlays(1);
+        }
         // GU uses converted vertices and textures once traversal ends
         if (PspGfxBackend_IsGu()) sTaskInputsLocked = 0;
 #endif
@@ -363,7 +365,7 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
         if (measure) PspNetStats_Time(PSP_NET_RENDER, measureStarted);
 
 #if PSP_GFX_BACKEND_GU
-        if (!PspGfxBackend_IsGu() || !menuDrawn) psp_renderer_draw_overlays(0);
+        if (!overlaysDrawn) psp_renderer_draw_overlays(0);
 #else
         psp_renderer_draw_overlays(0);
 #endif

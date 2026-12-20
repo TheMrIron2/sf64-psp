@@ -36,8 +36,13 @@ static int sPaceLevel = -1;
 static int sPaceMode;
 static int sPaceAudioAtStart, sPaceMeAtStart;
 static int sPaceSaved;
-#ifdef WORLD_GE_WIDE
 static unsigned sPaceOptions;
+
+unsigned Pace_ActorOptions(void) {
+    return sPaceOptions;
+}
+
+#ifdef WORLD_GE_WIDE
 static unsigned sPaceAudioInitial[6];
 static unsigned sPaceWrite;
 static int sPaceRolling;
@@ -53,7 +58,9 @@ volatile unsigned gPaceTitaniaRuns;
 #include "experiments/ge-optimisation/capture.inc.c"
 #endif
 volatile int gPaceActive;
-volatile int gPaceVsync;
+volatile int gPaceVsync = 1;
+volatile int gPaceDirectVi;
+unsigned gPaceGeBatch = 8;
 
 void Pace_Record(unsigned at, unsigned event, unsigned a, unsigned b, unsigned c, unsigned d, unsigned e) {
     int intr = sceKernelCpuSuspendIntr();
@@ -85,10 +92,6 @@ int Pace_TitaniaAudit(void) {
 
 int Pace_TitaniaFighterEnabled(void) {
     return sPaceMode == 'D' && (sPaceOptions & 16384);
-}
-
-unsigned Pace_ActorOptions(void) {
-    return sPaceOptions;
 }
 
 int Pace_TitaniaCaptureEnding(void) {
@@ -148,8 +151,8 @@ int Pace_BootLevel(void) {
         return -1;
     }
     sPaceMode = mode;
-#ifdef WORLD_GE_WIDE
     sPaceOptions = options;
+#ifdef WORLD_GE_WIDE
     if (Pace_TitaniaFixture()) {
         int first, last;
 
@@ -235,7 +238,7 @@ int Pace_BootLevel(void) {
         default:
             return -1;
     }
-    if (options & 16777216) {
+    if (options & PACE_CLOCK_222) {
         scePowerSetClockFrequency(222, 222, 111);
     } else {
         scePowerSetClockFrequency(333, 333, 166);
@@ -249,7 +252,9 @@ int Pace_BootLevel(void) {
     PspSettings_SetDisplayMode(N64PSP_DISPLAY_PSP_480X272);
 #endif
     PspFrameScheduler_SetPresentationHz((options & 2) || sPaceMode == 'H' ? 30 : 60);
-    gPaceVsync = options & 1;
+    gPaceVsync = !(options & PACE_IMMEDIATE);
+    gPaceDirectVi = (options & PACE_DIRECT_VI) != 0;
+    gPaceGeBatch = (options & PACE_COARSE_GE) ? 128 : 8;
     PspAudioMode_Request(sPaceMode == 'O'
 #ifdef WORLD_GE_WIDE
                          || (options & 64)

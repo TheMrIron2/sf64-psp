@@ -59,6 +59,7 @@ typedef struct {
 extern PspTitaniaPool gPspTitaniaPools[GFX_TASK_POOL_COUNT];
 extern Gfx* sEffectTiDustFrames[PSP_TITANIA_DUST_FRAMES];
 int PspTitaniaTerrain_Enabled(void);
+void PspGfxGu_InitFireSmokeAtlas(void);
 int PspTitaniaDust_Enabled(void);
 
 #endif

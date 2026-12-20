@@ -53,8 +53,7 @@ static PspGfxTextureHandle sTitaniaDustHandle;
 static u32 sTitaniaDustPrim;
 static u32 sTitaniaDustEnv;
 
-static u32 sEffectFireSmokeAtlas[FIRESMOKE_WIDTH * FIRESMOKE_HEIGHT] __attribute__((aligned(16)));
-static int sEffectFireSmokeAtlasReady;
+static u32 sEffectFireSmokeAtlas[FIRESMOKE_WIDTH * FIRESMOKE_HEIGHT] __attribute__((aligned(64)));
 static PspGfxTextureHandle sEffectFireSmokeHandle;
 static PspGfxTextureHandle sEffectTracksHandle;
 static PspGfxTextureHandle sEffectCloudsHandle;
@@ -85,7 +84,7 @@ static void psp_titania_dust_init(void) {
     sTitaniaDustAtlasReady = 1;
 }
 
-static void psp_effect_firesmoke_init(void) {
+void PspGfxGu_InitFireSmokeAtlas(void) {
     static const u32* const rgbaFrames[13] = {
         aPlFireSmokeFrame1Tex,  aPlFireSmokeFrame2Tex,  aPlFireSmokeFrame3Tex,  aPlFireSmokeFrame4Tex,
         aPlFireSmokeFrame5Tex,  aPlFireSmokeFrame6Tex,  aPlFireSmokeFrame7Tex,  aPlFireSmokeFrame8Tex,
@@ -98,38 +97,39 @@ static void psp_effect_firesmoke_init(void) {
     };
     unsigned frame, y, x;
 
-    // Pack all 18 planet fire and smoke frames into one padded RGBA32 atlas
+    // Build the padded atlas directly in 4 by 8 texel GU blocks
     for (frame = 0; frame < FIRESMOKE_FRAMES; frame++) {
-        unsigned col = frame % FIRESMOKE_COLS;
-        unsigned row = frame / FIRESMOKE_COLS;
-        u32* tileBase = sEffectFireSmokeAtlas + row * FIRESMOKE_TILE * FIRESMOKE_WIDTH + col * FIRESMOKE_TILE;
+        unsigned left = (frame % FIRESMOKE_COLS) * FIRESMOKE_TILE;
+        unsigned top = (frame / FIRESMOKE_COLS) * FIRESMOKE_TILE;
 
         for (y = 0; y < FIRESMOKE_TILE; y++) {
-            unsigned sourceY = y == 0 ? 0 : (y < FIRESMOKE_TILE - 1 ? y - 1 : FIRESMOKE_SIDE - 1);
-            u32* dest = tileBase + y * FIRESMOKE_WIDTH;
+            unsigned sy = y == 0 ? 0 : (y < FIRESMOKE_TILE - 1 ? y - 1 : FIRESMOKE_SIDE - 1);
+            unsigned row = ((top + y) & ~7U) * FIRESMOKE_WIDTH + ((top + y) & 7U) * 4;
 
-            if (frame < 13) {
-                const u32* source = rgbaFrames[frame] + sourceY * FIRESMOKE_SIDE;
+            for (x = 0; x < FIRESMOKE_TILE; x++) {
+                unsigned sx = x == 0 ? 0 : (x < FIRESMOKE_TILE - 1 ? x - 1 : FIRESMOKE_SIDE - 1);
+                unsigned src = sy * FIRESMOKE_SIDE + sx;
+                unsigned dst = row + ((left + x) & ~3U) * 8 + ((left + x) & 3U);
+                u32 rgba;
+                u32 r, g, b, a;
 
-                dest[0] = source[0];
-                __builtin_memcpy(dest + 1, source, FIRESMOKE_SIDE * sizeof(u32));
-                dest[FIRESMOKE_TILE - 1] = source[FIRESMOKE_SIDE - 1];
-            } else {
-                const u16* source = iaFrames[frame - 13] + sourceY * FIRESMOKE_SIDE;
-
-                for (x = 0; x < FIRESMOKE_SIDE; x++) {
-                    u16 ia = source[x];
-                    u32 i = (u32)(ia >> 8);
-                    u32 a = (u32)(ia & 0xFFU);
-
-                    dest[x + 1] = (i << 24) | (i << 16) | (i << 8) | a;
+                if (frame < 13) {
+                    rgba = rgbaFrames[frame][src];
+                } else {
+                    u16 ia = iaFrames[frame - 13][src];
+                    rgba = (ia >> 8) * 0x01010100U | (ia & 255U);
                 }
-                dest[0] = dest[1];
-                dest[FIRESMOKE_TILE - 1] = dest[FIRESMOKE_SIDE];
+                a = rgba & 255U;
+                r = (psp_gfx_color_transfer_u8((u8) (rgba >> 24)) * a + 127U) / 255U;
+                g = (psp_gfx_color_transfer_u8((u8) (rgba >> 16)) * a + 127U) / 255U;
+                b = (psp_gfx_color_transfer_u8((u8) (rgba >> 8)) * a + 127U) / 255U;
+                sEffectFireSmokeAtlas[dst] = r | (g << 8) | (b << 16) | (a << 24);
             }
         }
     }
-    sEffectFireSmokeAtlasReady = 1;
+    PspGfxBackendGu_SealMeshData(sEffectFireSmokeAtlas, sizeof(sEffectFireSmokeAtlas));
+    sEffectFireSmokeHandle = PspGfxGuTexture_Resident(sEffectFireSmokeAtlas, FIRESMOKE_WIDTH,
+                                                     FIRESMOKE_HEIGHT, GU_PSM_8888);
 }
 
 static void psp_titania_dust_fallback(PspGfxDlContext* ctx, const Gfx* record, u32 depth) {
@@ -488,8 +488,6 @@ fallback:
 
 static const Gfx* __attribute__((noinline)) psp_effect_firesmoke(PspGfxDlContext* ctx, const Gfx* first, u32 depth) {
     static const float bounds[2][3] = { {-20.0f, -20.0f, 0.0f}, {20.0f, 20.0f, 0.0f} };
-    PspGfxTextureRequest request = {0};
-    PspGfxTextureResult texture;
     PspGfxVertexReservation reservation;
     PspGfxDrawState state = {0};
     const Gfx* next = first;
@@ -536,17 +534,6 @@ static const Gfx* __attribute__((noinline)) psp_effect_firesmoke(PspGfxDlContext
         if (!n64psp_aabb_inside_clip_affine_sides(bounds, (const n64psp_mat4f*)matrix, &ctx->alignedMatrices.projection,
                                                   0.0f, 0.001f, 0.0005f, guardSide)) break;
         if (accepted == 0) {
-            if (!PspGfxGuTexture_IsHandleValid(sEffectFireSmokeHandle)) {
-                if (!sEffectFireSmokeAtlasReady) psp_effect_firesmoke_init();
-                request.format = PSP_GFX_TEXTURE_RGBA32;
-                request.pixels = sEffectFireSmokeAtlas;
-                request.width = FIRESMOKE_WIDTH;
-                request.height = FIRESMOKE_HEIGHT;
-                request.premultiply = 1;
-                if (!PspGfxBackendGu_FindTexture(&request, &texture) &&
-                    !PspGfxBackendGu_CreateTexture(&request, &texture)) goto fallback;
-                sEffectFireSmokeHandle = texture.handle;
-            }
             if (!PspGfxBackendGu_ReserveVertices(count * 6, &reservation)) goto fallback;
         }
         if (op == PSP_EFFECT_SMOKE14) {

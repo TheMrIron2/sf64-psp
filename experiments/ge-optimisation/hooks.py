@@ -90,6 +90,6 @@ static void psp_gfx_dl_load_vertices(PspGfxDlContext* ctx, const Vtx* src, u32 c
     ],
     "src/psp/renderer_bridge.c": [
         ("        presented = PspGfxDevice_Present();",
-         "        Pace_GeImage();\n        presented = PspGfxDevice_Present();"),
+         "        if (!(Pace_ActorOptions() & PACE_TIMING_ONLY)) Pace_GeImage();\n        presented = PspGfxDevice_Present();"),
     ],
 }

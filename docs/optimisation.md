@@ -2,10 +2,19 @@ Rules for optimising PSP code for Star Fox 64.
 
 ## Measuring 222 MHz presentation
 
-See the [memory and latency investigation](memory-architecture.md) before
-comparing captures. The actor fixture uses bit 24 for both 222 MHz and a
-one-VI interpolation shift. Separate these controls and keep framebuffer
-copies out of timing runs. Report VBlank observations alongside swaps.
+Start with the [presentation campaign](presentation.md) and the earlier
+[memory investigation](memory-architecture.md). Native GU queues a completed
+image for the next refresh and draws into a third color surface. Count
+generations observed at VBlank alongside swap returns. Earlier actor builds
+coupled the clock and a one-VI interpolation shift. The fixture now uses
+bit 24 for 222/111, bit 25 for that shift, bit 29 for the immediate control
+and bit 30 to skip framebuffer copies during timing runs.
+
+Investigate exceptional frames inside their command source. Macbeth's
+tick 596 effects spike included a 26.8 ms conversion of a 128 KiB atlas.
+The GU startup path now prepares that immutable atlas directly in resident
+swizzled form. Recheck first use and cache churn separately. See the
+[Macbeth measurements](presentation.md#macbeth-fire-and-smoke).
 
 Since `75a4c28c`, full GU and unified builds use scratchpad execution
 automatically with the pinned layout. The old `SCRATCHPAD` flag is gone.
@@ -579,7 +588,7 @@ before using the latter to justify a scheduler change. In immediate mode a
 VBlank pointer sample still leaves scanline tearing and panel latency
 unobserved. [Frame pacing measurements](psp-frame-pacing.md)
 
-The queued GU swap changes SDK buffer roles before the hardware latch.
+The historical two-buffer queued GU swap changes SDK buffer roles before the hardware latch.
 Flipping at VSync with two color buffers therefore requires proving the former
 front buffer is free before starting the next GE list. On Bolse this improved
 the VBlank generation intervals at 60 Hz while moving first observed selection

@@ -1,5 +1,10 @@
 # Presentation latency and memory architecture at 222/111 MHz
 
+The [subsequent presentation campaign](presentation.md) tests three color
+surfaces, input timing and scheduler overlap on the Go. Its command list
+supersedes the historical actor mode bits below. The immediate-swap results
+in this investigation describe the earlier renderer.
+
 Working tree based on `ge-optimisation` at [f4f439a8](https://github.com/TheMrIron2/sf64-psp/commit/f4f439a85fc0e527ab0f839ce9cb8e84f9f26c55). The target is a new presentation every display interval, GU Fast, 480 × 272 widescreen, original simulation cadence and reliable Async audio. 333/166 is a control. All new hardware results below are short PSPLink runs on one PSP Go. The only production change evaluated here is opening the existing VME envelope path.
 
 ## Decision

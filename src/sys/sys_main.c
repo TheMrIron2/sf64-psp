@@ -382,10 +382,11 @@ static SPTask* Graphics_BuildSimulationTask(u32 simulationVi, s32 pool, s32 task
     Graphics_InitializeTask(gSysFrameCount, pool);
     PspFrameInterpolation_BeginSimulationFrame(gGfxTask, simulationVi, gVIsPerFrame,
                                                Graphics_InterpolationEligible());
+    // Read the pad snapshot from this wake before advancing the game
+    osSendMesg(&gSerialThreadMesgQueue, (OSMesg) SI_READ_CONTROLLER, OS_MESG_BLOCK);
     MQ_WAIT_FOR_MESG(&gControllerMesgQueue, NULL);
     PspInput_FilterGameInput(sNextController);
     Controller_UpdateInput();
-    osSendMesg(&gSerialThreadMesgQueue, (OSMesg) SI_READ_CONTROLLER, OS_MESG_NOBLOCK);
     if (gControllerPress[3].button & U_JPAD) {
         Main_SetVIMode();
     }
@@ -570,7 +571,9 @@ void Graphics_ThreadEntry(void* arg0) {
     PSP_TRACE("gfx game init");
     Game_Initialize();
     PSP_TRACE("gfx game init done");
+#ifndef TARGET_PSP
     osSendMesg(&gSerialThreadMesgQueue, (OSMesg) SI_READ_CONTROLLER, OS_MESG_NOBLOCK);
+#endif
     PSP_TRACE("gfx init task 0");
     Graphics_InitializeTask(gSysFrameCount, gSysFrameCount % GFX_TASK_POOL_COUNT);
 #ifdef TARGET_PSP

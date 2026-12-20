@@ -3,6 +3,7 @@
 #include "src/psp/gfx/gfx_psp_backend_gu.h"
 #include "src/psp/gfx/gfx_psp_gu_device.h"
 #include "src/psp/gfx/gfx_psp_gu_texture.h"
+#include "src/psp/gfx/gfx_psp_titania.h"
 
 int PspGfxDeviceGu_Init(void) {
     if (!PspGfxGuDevice_Init()) {
@@ -12,6 +13,7 @@ int PspGfxDeviceGu_Init(void) {
         PspGfxGuDevice_Shutdown();
         return 0;
     }
+    PspGfxGu_InitFireSmokeAtlas();
     return 1;
 }
 

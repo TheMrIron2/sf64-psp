@@ -178,56 +178,37 @@ static void* psp_gfx_gu_texture_arena_alloc(u32 bytes, u32* offset) {
     return NULL;
 }
 
-static void psp_gfx_gu_texture_arena_coalesce(void);
-
 static int psp_gfx_gu_texture_arena_free(u32 offset) {
+    PspGfxGuTextureArenaBlock* released = NULL;
+    PspGfxGuTextureArenaBlock* left = NULL;
+    PspGfxGuTextureArenaBlock* right = NULL;
     u32 i;
 
+    // Free spans are already merged so only the two neighbours can join
     for (i = 0; i < PSP_GFX_GU_TEXTURE_ARENA_BLOCKS; i++) {
         PspGfxGuTextureArenaBlock* block = &sPspGfxGuTextureArenaBlocks[i];
 
-        if (block->active && block->allocated && (block->offset == offset)) {
-            block->allocated = 0;
-            psp_gfx_gu_texture_arena_coalesce();
-            break;
+        if (!block->active) continue;
+        if (block->allocated) {
+            if (block->offset == offset) released = block;
+        } else if (block->offset + block->bytes == offset) {
+            left = block;
+        } else if (block->offset > offset && (!right || block->offset < right->offset)) {
+            right = block;
         }
     }
-    if (i == PSP_GFX_GU_TEXTURE_ARENA_BLOCKS) {
-        return 0;
+    if (!released) return 0;
+    released->allocated = 0;
+    if (left) {
+        left->bytes += released->bytes;
+        released->active = 0;
+        released = left;
+    }
+    if (right && released->offset + released->bytes == right->offset) {
+        released->bytes += right->bytes;
+        right->active = 0;
     }
     return 1;
-}
-
-static void psp_gfx_gu_texture_arena_coalesce(void) {
-    u32 i;
-    int changed;
-
-    do {
-        changed = 0;
-        for (i = 0; i < PSP_GFX_GU_TEXTURE_ARENA_BLOCKS; i++) {
-            u32 j;
-            PspGfxGuTextureArenaBlock* first = &sPspGfxGuTextureArenaBlocks[i];
-
-            if (!first->active || first->allocated) {
-                continue;
-            }
-            for (j = 0; j < PSP_GFX_GU_TEXTURE_ARENA_BLOCKS; j++) {
-                PspGfxGuTextureArenaBlock* second = &sPspGfxGuTextureArenaBlocks[j];
-
-                if ((i == j) || !second->active || second->allocated ||
-                    (first->offset + first->bytes != second->offset)) {
-                    continue;
-                }
-                first->bytes += second->bytes;
-                second->active = 0;
-                changed = 1;
-                break;
-            }
-            if (changed) {
-                break;
-            }
-        }
-    } while (changed);
 }
 
 static int psp_gfx_gu_texture_dimensions(const PspGfxTextureRequest* request, u32* uploadWidth,
@@ -588,7 +569,7 @@ static int psp_gfx_gu_texture_reserve_arena_entry(u32 dataBytes, PspGfxGuTexture
     int index;
     int victim;
     u32 arenaBytes = psp_gfx_gu_texture_arena_reserved_bytes(dataBytes);
-    u32 cacheBytes = PSP_GFX_GU_TEXTURE_CACHE_BYTES;
+    u32 cacheBytes = sPspGfxGuTextureCacheBytes;
 
     if ((data == NULL) || (arenaOffset == NULL) || (dataBytes > cacheBytes) || (arenaBytes == 0) ||
         (arenaBytes > cacheBytes)) {
@@ -1120,10 +1101,11 @@ int PspGfxGuTexture_Init(void) {
         if (!PspGfxGuDevice_GetTextureEdramArena(&arenaBase, &arenaBytes)) {
             return 0;
         }
-        if (arenaBytes < PSP_GFX_GU_TEXTURE_CACHE_BYTES) {
+        if (arenaBytes == 0) {
             return 0;
         }
-        arenaBytes = PSP_GFX_GU_TEXTURE_CACHE_BYTES;
+        if (arenaBytes > PSP_GFX_GU_TEXTURE_CACHE_BYTES) arenaBytes = PSP_GFX_GU_TEXTURE_CACHE_BYTES;
+        sPspGfxGuTextureCacheBytes = arenaBytes;
         psp_gfx_gu_texture_arena_init(arenaBase, arenaBytes);
     }
     PspGfxColor_Init();

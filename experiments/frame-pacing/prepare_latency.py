@@ -16,7 +16,6 @@ def edit(path, old, new):
 def prepare(build):
     out = build / "actor-hooks"
     subprocess.run([sys.executable, "experiments/actor-geometry/prepare.py", str(out)], check=True)
-    edit(out / "sys_main.c", "& PACE_RETAINED_REPLAY_MIDPOINT", "& (1u << 25)")
     header = out / "audio_envelope.h"
     header.write_text(Path("src/psp/audio_envelope.h").read_text())
     edit(header, "struct PspAudioEnvelope {", "struct PspAudioEnvelope {\n    u32 groups, voices;")
