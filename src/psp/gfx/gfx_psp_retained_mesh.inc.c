@@ -788,7 +788,7 @@ static __attribute__((noinline)) const PspGfxGuMeshUv* psp_gfx_dl_retained_span_
 
     if (*skippedMaterial && !texturePrefix) {
         u32 k;
-        for (k = 0; k < i; k++) {
+        for (k = (u32) *skippedMaterial - 1; k < i; k++) {
             psp_gfx_dl_retained_material(ctx, &program->spans[k].material);
         }
         *skippedMaterial = 0;
@@ -954,6 +954,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     int envBlend = ctx->combineMode == PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND;
     u32 envRgb = envBlend ? (((u32) ctx->environmentR) | ((u32) ctx->environmentG << 8) | ((u32) ctx->environmentB << 16)) : 0;
     u32 primRgb = envBlend ? (((u32) ctx->primitiveR) | ((u32) ctx->primitiveG << 8) | ((u32) ctx->primitiveB << 16)) : 0;
+    // Store the first unapplied span plus one so later misses only restore new state
     int skippedMaterial = 0;
     const PspGfxRetainedCpuVertex* cpuSrc = NULL;
     int preLitAll = 0;
@@ -1039,7 +1040,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                 uv = psp_gfx_dl_retained_env_lookup(ctx, span, &state, &uvTransform,
                                                     liveOtherModeH, envRgb, primRgb);
                 if (uv) {
-                    skippedMaterial = 1;
+                    if (!skippedMaterial) skippedMaterial = (int) i + 1;
                     hit = 1;
                 }
             } else if (sc->valid &&
@@ -1065,7 +1066,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                 state.pointFilter = sc->pointFilter;
                 uvTransform = sc->uv;
                 uv = &uvTransform;
-                skippedMaterial = 1;
+                if (!skippedMaterial) skippedMaterial = (int) i + 1;
                 hit = 1;
             }
         }

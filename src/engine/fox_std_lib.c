@@ -34,6 +34,16 @@ void Lib_Texture_Scroll(u16* texture, s32 width, s32 height, u8 mode) {
 
     switch (mode) {
         case 0:
+#ifdef TARGET_PSP
+            if (width == 32 && height == 32) {
+                u16 first[32];
+
+                __builtin_memcpy(first, pixel, sizeof(first));
+                __builtin_memmove(pixel, pixel + 32, 31 * sizeof(first));
+                __builtin_memcpy(pixel + 31 * 32, first, sizeof(first));
+                break;
+            }
+#endif
             for (u = 0; u < width; u++) {
                 tempPxl = pixel[u];
                 for (v = 1; v < height; v++) {
