@@ -801,6 +801,8 @@ static int psp_gfx_gu_texture_candidate_psm(const PspGfxTextureRequest* request,
 }
 
 static u8 sPspGfxGuTextureTransformed5[32];
+static u16 sPspGfxGuTextureRedGreen[1024];
+static u16 sPspGfxGuTextureBlueAlpha[64];
 
 static void psp_gfx_gu_texture_init_transformed5(void) {
     u32 value;
@@ -809,6 +811,32 @@ static void psp_gfx_gu_texture_init_transformed5(void) {
         u8 transformed = psp_gfx_color_transfer_u8((u8) ((value * 255U) / 31U));
 
         sPspGfxGuTextureTransformed5[value] = (u8) ((((u32) transformed * 31U) + 127U) / 255U);
+    }
+    for (value = 0; value < 1024; value++) {
+        sPspGfxGuTextureRedGreen[value] = sPspGfxGuTextureTransformed5[value >> 5] |
+                                         (sPspGfxGuTextureTransformed5[value & 31] << 5);
+    }
+    for (value = 0; value < 64; value++) {
+        sPspGfxGuTextureBlueAlpha[value] = (sPspGfxGuTextureTransformed5[value >> 1] << 10) |
+                                          ((value & 1) << 15);
+    }
+}
+
+// Convert whole GE tiles in write order without per texel address calculations
+static __attribute__((noinline)) void psp_gfx_gu_texture_decode_rgba16_tiles(
+    const void* pixels, u32 width, u32 height, u16* output) {
+    u32 x, y, row, col;
+
+    for (y = 0; y < height; y += 8) {
+        for (x = 0; x < width; x += 8) {
+            for (row = 0; row < 8; row++) {
+                u32 start = (y + row) * width + x;
+                for (col = 0; col < 8; col++) {
+                    u16 color = psp_gfx_gu_texture_read_u16(pixels, start + col);
+                    *output++ = sPspGfxGuTextureRedGreen[color >> 6] | sPspGfxGuTextureBlueAlpha[color & 63];
+                }
+            }
+        }
     }
 }
 
@@ -955,6 +983,11 @@ static void psp_gfx_gu_texture_decode(const PspGfxTextureRequest* request, u32 u
     }
     if ((psm == GU_PSM_5551) && (request->format == PSP_GFX_TEXTURE_CI8)) {
         psp_gfx_gu_texture_decode_ci8_5551(request, uploadWidth, uploadHeight, (u16*) output);
+        return;
+    }
+    if (psm == GU_PSM_5551 && request->format == PSP_GFX_TEXTURE_RGBA16 && !request->premultiply &&
+        request->width == uploadWidth && request->height == uploadHeight && !((uploadWidth | uploadHeight) & 7U)) {
+        psp_gfx_gu_texture_decode_rgba16_tiles(request->pixels, uploadWidth, uploadHeight, (u16*) output);
         return;
     }
     outputBytesPerPixel = (psm == GU_PSM_5551) ? 2U : 4U;
