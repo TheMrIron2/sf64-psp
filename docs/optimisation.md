@@ -16,6 +16,12 @@ The GU startup path now prepares that immutable atlas directly in resident
 swizzled form. Recheck first use and cache churn separately. See the
 [Macbeth measurements](presentation.md#macbeth-fire-and-smoke).
 
+For sustained load see the [222 MHz workload measurements](/codex/workload-222.md).
+Check which retained spans miss after a dynamic texture changes. A hit can
+skip material commands, so the next miss should restore only the pending
+range. Count compatibility draws and measure the work per draw before
+increasing the coverage of a native path.
+
 Since `75a4c28c`, full GU and unified builds use scratchpad execution
 automatically with the pinned layout. The old `SCRATCHPAD` flag is gone.
 Configurations that disable pinning use RAM. Check the packed image and

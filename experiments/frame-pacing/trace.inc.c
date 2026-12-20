@@ -185,6 +185,13 @@ int Pace_BootLevel(void) {
             sPaceLevel = LEVEL_BOLSE;
             sPaceFirst = 600;
             sPaceLast = 900;
+#ifdef WORLD_GE_WIDE
+            sGeImageTicks[0] = 870;
+            sGeImageTicks[1] = 878;
+            sGeImageTicks[2] = 889;
+            sGeImageTicks[3] = 895;
+            sGeImageTicks[4] = 899;
+#endif
             break;
 #ifdef WORLD_GE_TRIAL
 #ifdef WORLD_GE_WIDE
