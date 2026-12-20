@@ -22,8 +22,8 @@ int PspTitaniaTerrain_Enabled(void) {
 
 enum { TITANIA_COMPAT, TITANIA_NATIVE, TITANIA_CULL };
 
-static int psp_titania_classify(const PspTitaniaBounds* bounds, const n64psp_mat4f* clip,
-                               const float side[2]) {
+static int psp_terrain_classify(const PspTitaniaBounds* bounds, const n64psp_mat4f* clip,
+                                const float side[2], int geFarClip) {
     const float* extent = bounds->extent;
     const float* position = bounds->center;
     float center[4];
@@ -39,9 +39,8 @@ static int psp_titania_classify(const PspTitaniaBounds* bounds, const n64psp_mat
                       __builtin_fabsf(clip->m[1][3]) * extent[1] +
                       __builtin_fabsf(clip->m[2][3]) * extent[2]) > 0.001f);
     for (component = 0; component < 3; component++) {
-        float span = (component == 2 ? 1.0f : side[component]) - 0.0005f;
-
         for (sign = -1; sign <= 1; sign += 2) {
+            float span = (component == 2 ? 1.0f : side[component]) - 0.0005f;
             float coord = center[component] * sign;
             float radius = 0.0f;
 
@@ -51,7 +50,7 @@ static int psp_titania_classify(const PspTitaniaBounds* bounds, const n64psp_mat
                 }
                 if (center[3] + coord + radius < -0.001f) return TITANIA_CULL;
             }
-            if (!inside) continue;
+            if (!inside || (geFarClip && component == 2 && sign < 0)) continue;
             radius = 0.0f;
             for (axis = 0; axis < 3; axis++) {
                 radius += __builtin_fabsf(clip->m[axis][3] * span + clip->m[axis][component] * sign) * extent[axis];
@@ -60,6 +59,11 @@ static int psp_titania_classify(const PspTitaniaBounds* bounds, const n64psp_mat
         }
     }
     return inside ? TITANIA_NATIVE : TITANIA_COMPAT;
+}
+
+static int psp_titania_classify(const PspTitaniaBounds* bounds, const n64psp_mat4f* clip,
+                               const float side[2]) {
+    return psp_terrain_classify(bounds, clip, side, 0);
 }
 
 static void psp_titania_compat_core(PspGfxDlContext* ctx, const Vtx* src, unsigned first, unsigned end) {

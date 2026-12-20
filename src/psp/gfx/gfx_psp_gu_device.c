@@ -28,6 +28,7 @@
 #define PSP_GU_HUD_SUBLIST_GUARD 512
 #define PSP_GU_DEPTH_NEAR 65535
 #define PSP_GU_DEPTH_FAR 0
+#define PSP_GU_VIEWPORT_Z_SCALE 0x44
 #define PSP_GU_CLEAR_COLOR GU_RGBA(0, 0, 0, 255)
 
 static unsigned int sGuList[PSP_GU_LIST_WORDS] __attribute__((aligned(64)));
@@ -668,4 +669,19 @@ void PspGfxGuDevice_ReplayHudSublist(void) {
     }
     sceGuCallList(sHudSublist);
     sDrawsUntilPublication = 1;
+}
+
+// Reverse clip Z and its viewport scale together so depth tests stay unchanged
+void PspGfxGuDevice_SetFarClip(const float* projection, int enabled) {
+    const float scale = (PSP_GU_DEPTH_NEAR + PSP_GU_DEPTH_FAR) / 2 - PSP_GU_DEPTH_NEAR;
+    float reversed[16] __attribute__((aligned(16)));
+    u32 i;
+
+    if (enabled) {
+        __builtin_memcpy(reversed, projection, sizeof(reversed));
+        for (i = 2; i < 16; i += 4) reversed[i] = -reversed[i];
+        projection = reversed;
+    }
+    sceGuSetMatrix(GU_PROJECTION, (const ScePspFMatrix4*) projection);
+    sceGuSendCommandf(PSP_GU_VIEWPORT_Z_SCALE, enabled ? -scale : scale);
 }

@@ -1,4 +1,5 @@
 #include <malloc.h>
+#include "src/psp/gfx/gfx_psp_gu_device.h"
 #include "src/psp/gfx/gfx_psp_dynafloor.h"
 
 static const PspDynaFloorPool* sActiveDynaFloor;
@@ -206,6 +207,11 @@ static __attribute__((noinline)) int psp_dynafloor_render(PspGfxDlContext* ctx, 
     return 1;
 }
 
+static int psp_bolse_classify(const PspTitaniaBounds* bounds, const n64psp_mat4f* clip, const float side[2]) {
+    // The GE near clipper handles the far plane for these draws
+    return psp_terrain_classify(bounds, clip, side, 1);
+}
+
 static __attribute__((noinline)) int psp_bolse_arc_render(PspGfxDlContext* ctx, const PspBolseArcPool* pool,
                                                           unsigned depth) {
     Gfx prefix[9];
@@ -234,7 +240,7 @@ static __attribute__((noinline)) int psp_bolse_arc_render(PspGfxDlContext* ctx, 
 
     psp_gfx_dl_prepare_batch_matrices(ctx);
     n64psp_mat4f_mul(&clip, &ctx->alignedMatrices.projection, &ctx->alignedMatrices.modelview);
-    cls = psp_titania_classify(&pool->bounds, &clip, side);
+    cls = psp_bolse_classify(&pool->bounds, &clip, side);
     if (cls == TITANIA_CULL) {
         ctx->stats.commandCount += 49;
         return 1;
@@ -289,9 +295,11 @@ static __attribute__((noinline)) int psp_bolse_arc_render(PspGfxDlContext* ctx, 
     envRgb = ((u32) ctx->environmentR) | ((u32) ctx->environmentG << 8) | ((u32) ctx->environmentB << 16);
     meshColor = (state.textureEnv == PSP_GFX_TEX_MODULATE ? 0x00FFFFFFU : envRgb) |
                 ((u32) ctx->primitiveA << 24);
+    PspGfxGuDevice_SetFarClip(state.projectionMatrix, 1);
     PspGfxBackendGu_DrawMeshSpan(pool->vertices, sBolseArcIndices, PSP_BOLSE_ARC_INDICES,
                                  GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_INDEX_16BIT | GU_TRANSFORM_3D,
                                  &state, &uv, 1, meshColor);
+    PspGfxGuDevice_SetFarClip(state.projectionMatrix, 0);
     psp_gfx_dl_mark_effective_material_dirty(ctx);
     ctx->effectiveDepth.dirty = 1;
     ctx->stats.commandCount += 49;
@@ -343,7 +351,7 @@ static __attribute__((noinline)) void psp_bolse_ground_render(PspGfxDlContext* c
     if (canGe) {
         n64psp_mat4f_mul(&clip, &ctx->alignedMatrices.projection, &ctx->alignedMatrices.modelview);
         for (i = 0; i < PSP_BOLSE_GROUND_TILES; i++) {
-            int cls = psp_titania_classify(&pool->tileBounds[i], &clip, side);
+            int cls = psp_bolse_classify(&pool->tileBounds[i], &clip, side);
 
             if (cls == TITANIA_CULL) continue;
             if (cls == TITANIA_NATIVE) {
@@ -407,6 +415,7 @@ static __attribute__((noinline)) void psp_bolse_ground_render(PspGfxDlContext* c
                                               cullFront, cullBack, NULL)) {
                 u32 pass;
 
+                PspGfxGuDevice_SetFarClip(state.projectionMatrix, 1);
                 for (pass = 0; pass < 2; pass++) {
                     u32 cnt = pass == 0 ? count1 : count2;
                     const u16* ptr = pass == 0 ? geIdx : (geIdx + count1);
@@ -432,6 +441,7 @@ static __attribute__((noinline)) void psp_bolse_ground_render(PspGfxDlContext* c
                                                  GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_INDEX_16BIT | GU_TRANSFORM_3D,
                                                  &state, &uv, 1, meshColor);
                 }
+                PspGfxGuDevice_SetFarClip(state.projectionMatrix, 0);
             }
             psp_gfx_dl_mark_effective_material_dirty(ctx);
             ctx->effectiveDepth.dirty = 1;
