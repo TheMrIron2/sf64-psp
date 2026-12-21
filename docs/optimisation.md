@@ -10,6 +10,18 @@ coupled the clock and a one-VI interpolation shift. The fixture now uses
 bit 24 for 222/111, bit 25 for that shift, bit 29 for the immediate control
 and bit 30 to skip framebuffer copies during timing runs.
 
+[Parallel rendering experiments](parallel-rendering.md) found a small
+repeatable benefit from preparing whole dynamic water packets during
+simulation. Matrix batches often reached first use before completion.
+Measure simulation through Fresh ready, Replay cost and actual VBlank
+selection together. Account for the active audio block size at admission.
+
+On Macbeth, [the aspect ratio controls](parallel-rendering.md#macbeth-and-aspect-ratio)
+show more CPU clipping in 4:3 even though widescreen issues four more
+ground lists. Check the effective GU viewport and active scissor before
+rejecting retained geometry. For GE sampling, match the stall pointer
+alias to the GE address. An uncached pointer hid every sampled stall.
+
 Investigate exceptional frames inside their command source. Macbeth's
 tick 596 effects spike included a 26.8 ms conversion of a 128 KiB atlas.
 The GU startup path now prepares that immutable atlas directly in resident
@@ -4260,3 +4272,38 @@ Measured on the PSP Go at **222/111 MHz, 16:9 at 480 × 272, GU Fast, Async ME a
 | Bolse `600–900` (`B16777728`) | 53.66 → **56.54** (+2.88) | 25.16 → **33.27** | 13.37/8.57 → **11.03 / 6.16** | **−2.60 / −2.58 ms** | 59 → **32** |
 | Titania `3250–3800` (`D16818688`) | 55.34 → **58.28** (+2.94) | 39.36 → **43.10** | 13.68/11.21 → **12.64 / 8.68** | **−1.04 / −2.78 ms** | 82 → **28** |
 
+
+### Native effects and presentation at 222 MHz
+
+The [physical PSP census and comparisons](native-effects-presentation.md)
+separate recording, traversal and GU submissions. Keep adjacent effect
+batches intact while instrumenting them. A marker per callback can turn
+a single sprite draw into many and move deferred draws into the next
+scope. Record logical command credits separately from emitted commands
+and actual list bytes.
+
+* Retained geometry can still be expensive to visit. In Aquas two
+  anglerfish produced 24 retained visits, 22 culls and only two draws
+  per Fresh. Cost the skeleton, matrices, lighting and material setup
+  before adding more retained assets. Keep presentation bounds valid
+  for interpolated poses and preserve callback side effects.
+* For Macbeth ordinary debris, consecutive instances share material
+  setup and only need the scaled transform. Preserve the matrix
+  identity and order and restore state at every run boundary. The
+  guarded GU implementation saved about 0.17 ms of effects traversal
+  in each phase over the full fixture. Hot actor timing changed more
+  than that across diagnostic layouts. Use both same-image controls
+  and a separate release check.
+* Compare HUD command contents and referenced matrix values across
+  simulation ticks. Macbeth's HUD changed on eight of 559 adjacent
+  tasks, while the entire post-world tail changed 222 times. A
+  texture hit still pays for command traversal and material selection.
+  The same-task Replay cache already skips almost all of that work.
+  Cross-task reuse needs independent checks for mutable inputs,
+  inherited state, texture lifetime and scene transitions.
+* Flatten known skeletons only after checking the child and sibling
+  links against the generic traversal. On Aquas, four lit Sculpin
+  limbs precede four decals in reverse order. Removing overwritten
+  setup and light commands preserved all eight draw matrices and
+  saved 1.36 ms Fresh and 0.90 ms Replay on matched capture samples.
+  Check the final light and death callbacks as well as visible poses.
