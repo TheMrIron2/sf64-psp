@@ -4307,3 +4307,39 @@ and actual list bytes.
   setup and light commands preserved all eight draw matrices and
   saved 1.36 ms Fresh and 0.90 ms Replay on matched capture samples.
   Check the final light and death callbacks as well as visible poses.
+
+### Native HUD and radar
+
+The [native HUD campaign](native-hud.md) tested compact game-task
+records for stable gauges, radar background and radio glyphs. A
+record can preserve rectangle coverage and ordering while removing
+the texture command stream. The radio atlas can amortise material
+setup across a glyph run when the producer supplies positions and
+glyph IDs. Keep reveal, animation, visibility and gauge updates in
+the game task. Check the final texture tile and viewport state as well
+as the visible pixels.
+
+The 222/111 MHz Macbeth trial reduced matched Fresh traversal by
+0.183 ms and start to Fresh readiness by 0.197 ms. Distinct selections
+rose from 57.04 to 57.31/s and missed presentation deadlines went
+from 55 to 49. The worst 30-selection window was slower. These are
+same-binary figures with the existing Replay sublist and Async ME
+audio. The matched Macbeth framebuffers in Fast widescreen and
+Accurate 4:3 were identical below the overlay.
+
+The targeted Macbeth run cut radio glyph traversal from 0.723 to
+0.112 ms and logical commands from about 262 to 32 per Fresh.
+The unified GU build uses the existing atlas through the native
+glyph path in single-view gameplay. The original glyph renderer
+also supplies the per-character fallback. The stable rectangle
+trial removed commands while leaving texture finds and GU draws
+unchanged. Bolse improved from 58.44 to 58.64 selections/s with the
+rectangle trial, including its radar background. Dynamic radar
+contacts and the gold ring meshes retain the original rendering.
+
+The separate integrated-glyph pair at 222/111 MHz improved Macbeth
+from 57.21 to 57.58 distinct selections/s and reduced missed deadlines
+from 51 to 44. Matched Fresh traversal fell by 0.402 ms. Replay rose
+by 0.284 ms, including 0.225 ms in objects. The measured result
+supports removing the Fresh glyph work while retaining the existing
+same-task Replay path.

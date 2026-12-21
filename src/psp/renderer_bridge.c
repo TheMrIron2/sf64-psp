@@ -73,6 +73,10 @@ PspVisualSine PspRenderer_GetVisualSine(void) {
     return PspSettings_UseFastGraphics() ? psp_renderer_fast_visual_sine : PspMath_AccurateVisualSine;
 }
 
+int PspRenderer_UsesGu(void) {
+    return PspGfxBackend_IsGu();
+}
+
 unsigned PspRenderer_RepeatTextureBlock(const Gfx* list, unsigned prefixCommands) {
     enum { IMAGE = 1, RENDER_TILE = 2, LOAD_TILE = 4, TILE_SIZE = 8, LOAD = 16 };
     unsigned i, seen = 0;

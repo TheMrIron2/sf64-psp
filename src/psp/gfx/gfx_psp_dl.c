@@ -5127,7 +5127,7 @@ static void psp_gfx_dl_emit_tri(PspGfxDlContext* ctx, u8 a, u8 b, u8 c) {
 
 #if PSP_GFX_BACKEND_GU
 enum {
-    PSP_RADIO_GLYPH_GROUPS = 24,
+    PSP_RADIO_GLYPH_GROUPS = PSP_RENDERER_RADIO_GLYPH_COUNT / 4,
     PSP_RADIO_GLYPH_COLUMNS = 14,
     PSP_RADIO_ATLAS_WIDTH = 256,
     PSP_RADIO_ATLAS_HEIGHT = 128,
@@ -6474,6 +6474,10 @@ static void psp_gfx_dl_handle_set_tile_size(PspGfxDlContext* ctx, const Gfx* gfx
     }
 }
 
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_radio_glyph.inc.c"
+#endif
+
 #include "src/psp/gfx/gfx_psp_native_assets.inc.c"
 #include "src/psp/gfx/gfx_psp_retained_mesh.inc.c"
 
@@ -6922,6 +6926,12 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
                     continue;
                 }
             }
+        }
+#endif
+#if PSP_GFX_BACKEND_GU
+        if (PSP_RENDERER_DL_RADIO_GLYPH_MATCH(cmd->words.w0) && PspGfxBackend_IsGu()) {
+            pc = psp_gfx_dl_submit_radio_glyphs(ctx, cmd);
+            continue;
         }
 #endif
 #if PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)

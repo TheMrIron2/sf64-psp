@@ -1,0 +1,14 @@
+#ifndef NATIVE_HUD_RECT_H
+#define NATIVE_HUD_RECT_H
+
+enum {
+    HUD_RECT_TAG = 0x00480000,
+    HUD_RECT_MASK = 0xffff0000,
+    HUD_RECT_IA8 = 0,
+    HUD_RECT_IA8_MIRROR,
+    HUD_RECT_CI4,
+    HUD_RECT_CI8,
+    HUD_RECT_COMMANDS = 3,
+};
+
+#endif

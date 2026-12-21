@@ -86,6 +86,11 @@
 #define PSP_RENDERER_DL_RADAR_RANGE(pkt, count) \
     gDPNoOpTag((pkt), PSP_RENDERER_DL_RADAR_TAG | (u16)(count))
 
+#define PSP_RENDERER_DL_RADIO_GLYPH_TAG 0x00490000u
+#define PSP_RENDERER_RADIO_GLYPH_COUNT 96u
+#define PSP_RENDERER_DL_RADIO_GLYPH_MATCH(w0) \
+    ((u32)((w0) - PSP_RENDERER_DL_RADIO_GLYPH_TAG) < PSP_RENDERER_RADIO_GLYPH_COUNT)
+
 #define PSP_RENDERER_DL_OP_MTXF G_RESERVED0
 #define PSP_RENDERER_DL_OP_INVALIDATE_RGBA16 G_RESERVED1
 #define PSP_RENDERER_DL_MTXF(pkt, m, p) \
@@ -98,6 +103,7 @@
     gDma1p((pkt), G_DL, (list), (repeat) ? PSP_RENDERER_DL_REUSE_TEXTURE_TAG | (repeat) : 0, G_DL_PUSH)
 
 void PspRenderer_Init(void);
+int PspRenderer_UsesGu(void);
 void PspRenderer_LockTaskInputs(void);
 int PspRenderer_TaskInputsLocked(void);
 int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex);
