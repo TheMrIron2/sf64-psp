@@ -3829,13 +3829,71 @@ void Aquas_AqSculpin_PostLimbDraw(s32 limbIndex, Vec3f* rot, void* thisx) {
     }
 }
 
+#ifdef TARGET_PSP
+static void Aquas_SculpinTransform(Limb* limb, Vec3f* rot) {
+    Matrix_Translate(gCalcMatrix, limb->trans.x, limb->trans.y, limb->trans.z, MTXF_APPLY);
+    Matrix_RotateZ(gCalcMatrix, rot->z * M_DTOR, MTXF_APPLY);
+    Matrix_RotateY(gCalcMatrix, rot->y * M_DTOR, MTXF_APPLY);
+    Matrix_RotateX(gCalcMatrix, rot->x * M_DTOR, MTXF_APPLY);
+}
+
+static void Aquas_SculpinDrawChain(AqSculpin* this, Vec3f* joints) {
+    Vec3f origin = { 0.0f, 0.0f, 0.0f };
+    Vec3f pos;
+    s32 i;
+
+    Matrix_Push(&gCalcMatrix);
+    Aquas_SculpinTransform(aAqSculpinSkel[0], &joints[1]);
+    if (this->timer_0C6 & 1) {
+        RCP_SetupDL(&gMasterDisp, SETUPDL_61);
+        gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 0, 0, 255);
+    } else {
+        RCP_SetupDL(&gMasterDisp, SETUPDL_57);
+    }
+    // Draw the lit chain then its decals in reverse order
+    for (i = 0; i < 8; i++) {
+        s32 index = i < 4 ? 8 - i : i - 3;
+        Limb* limb = aAqSculpinSkel[index];
+
+        if (i < 4) {
+            Matrix_Push(&gCalcMatrix);
+        } else {
+            Matrix_Pop(&gCalcMatrix);
+            if (i == 4 && !(this->timer_0C6 & 1)) {
+                RCP_SetupDL(&gMasterDisp, SETUPDL_60);
+            }
+        }
+        Aquas_SculpinTransform(limb, &joints[index + 1]);
+        // The decals are unlit but the final light survives the draw
+        if (i < 4 || i == 7) {
+            Matrix_MultVec3f(gCalcMatrix, &origin, &pos);
+            Display_SetSecondLight(&pos);
+        }
+        Matrix_Push(&gGfxMatrix);
+        Matrix_Mult(gGfxMatrix, gCalcMatrix, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        gSPDisplayList(gMasterDisp++, limb->dList);
+        if (this->health == 0) {
+            Aquas_AqSculpin_PostLimbDraw(index, &joints[index + 1], this);
+        }
+        Matrix_Pop(&gGfxMatrix);
+    }
+    Matrix_Pop(&gCalcMatrix);
+    Matrix_Mult(gGfxMatrix, gCalcMatrix, MTXF_APPLY);
+}
+#endif
+
 void Aquas_AqSculpin_Draw(AqSculpin* this) {
     Vec3f jointTable[30];
 
     Matrix_Scale(gCalcMatrix, this->scale, this->scale, this->scale, MTXF_APPLY);
     Animation_GetFrameData(&aAqSculpinAnim, this->animFrame, jointTable);
+#ifdef TARGET_PSP
+    Aquas_SculpinDrawChain(this, jointTable);
+#else
     Animation_DrawSkeleton(3, aAqSculpinSkel, jointTable, Aquas_AqSculpin_OverrideLimbDraw,
                            Aquas_AqSculpin_PostLimbDraw, this, gCalcMatrix);
+#endif
 }
 
 f32 D_i3_801C025C[2] = { 120.0f, 0.0f };

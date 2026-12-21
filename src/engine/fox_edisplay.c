@@ -1414,6 +1414,38 @@ void Effect_DrawOnRails(Effect* this, s32 arg1) {
     }
 }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+// Both draws load a scaled matrix before their first triangle
+static bool psp_draw_macbeth_effect(Effect* effect, s32 direction, bool debrisRun) {
+    if (effect->obj.id == OBJ_EFFECT_357 && effect->alpha == 0 && effect->info.unk_14 != -1 &&
+        effect->info.draw == (ObjectFunc) Effect_Effect357_Draw) {
+        if (!debrisRun) {
+            RCP_SetupDL(&gMasterDisp, SETUPDL_29);
+        }
+        Boss_SetMatrix(&effect->obj, 0);
+        Graphics_SetScaleMtx(effect->scale2);
+        if (effect->index & 1) {
+            gSPDisplayList(gMasterDisp++, aDebris1DL);
+        } else {
+            gSPDisplayList(gMasterDisp++, aDebris2DL);
+        }
+        return true;
+    }
+
+    if (debrisRun) {
+        RCP_SetupDL(&gMasterDisp, SETUPDL_64);
+    }
+    if (effect->obj.id == OBJ_EFFECT_ELECTRIC_ARC && effect->info.unk_14 != -1 &&
+        effect->info.draw == (ObjectFunc) Effect_ElectricArc_Draw) {
+        Boss_SetMatrix(&effect->obj, 0);
+        Effect_ElectricArc_Draw(effect);
+    } else {
+        Effect_DrawOnRails(effect, direction);
+    }
+    return false;
+}
+#endif
+
 void Effect_DrawAllRange(Effect* this) {
     Vec3f src = { 0.0f, 0.0f, 0.0f };
     Vec3f dest;
@@ -2025,6 +2057,8 @@ void Effect_DrawAll(s32 arg0) {
         u8 buckets[5][ARRAY_COUNT(gEffects)];
         u8 counts[5] = { 0, 0, 0, 0, 0 };
         s32 pass, slot;
+        bool macbeth = gCurrentLevel == LEVEL_MACBETH && arg0 > 0;
+        bool debrisRun = false;
 
         // Bucket batched effects so identical sprites form contiguous runs
         for (i = 0, effect = &gEffects[0]; i < ARRAY_COUNT(gEffects); i++, effect++) {
@@ -2051,7 +2085,11 @@ void Effect_DrawAll(s32 arg0) {
                     Matrix_Pop(&gGfxMatrix);
                 } else {
                     Matrix_Push(&gGfxMatrix);
-                    Effect_DrawOnRails(effect, arg0);
+                    if (macbeth) {
+                        debrisRun = psp_draw_macbeth_effect(effect, arg0, debrisRun);
+                    } else {
+                        Effect_DrawOnRails(effect, arg0);
+                    }
                     Matrix_Pop(&gGfxMatrix);
                     Object_UpdateSfxSource(effect->sfxSource);
                     if (effect->obj.id == OBJ_EFFECT_FLAME_PILLAR) {
@@ -2061,6 +2099,10 @@ void Effect_DrawAll(s32 arg0) {
                     }
                 }
                 PSP_EFFECT_TYPE_MARK(gMasterDisp++, PSP_EFFECT_TYPE_END);
+            }
+            if (debrisRun) {
+                RCP_SetupDL(&gMasterDisp, SETUPDL_64);
+                debrisRun = false;
             }
         }
     } else
