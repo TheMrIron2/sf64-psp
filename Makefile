@@ -706,6 +706,10 @@ $(COMPILE_FLAGS_STAMP): FORCE
 	@printf '%s\n' '$(CFLAGS)' > $@.tmp
 	@if ! cmp -s $@.tmp $@; then mv $@.tmp $@; else rm -f $@.tmp; fi
 
+# doubles run in software so game constants are single precision
+# libultra keeps its doubles for reducing very large angles
+$(foreach dir,engine overlays sys audio,$(BUILD_DIR)/src/$(dir)/%.o): private CFLAGS += -fsingle-precision-constant
+
 $(BUILD_DIR)/%.o: %.c Makefile src/psp/sources.mk $(COMPILE_FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(call print,Compiling:,$<,$@)

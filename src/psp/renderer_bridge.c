@@ -50,7 +50,6 @@ static int sPerfReady;
 static int sRendererInitAttempted;
 
 extern float __sinf(float);
-extern float PspMath_AccurateVisualSine(float);
 
 static float psp_renderer_fast_visual_sine(float radians) {
     int turns;
@@ -70,7 +69,7 @@ PspVisualSine PspRenderer_GetVisualSine(void) {
     if (!PspSettings_UseVisualSine()) {
         return __sinf;
     }
-    return PspSettings_UseFastGraphics() ? psp_renderer_fast_visual_sine : PspMath_AccurateVisualSine;
+    return PspSettings_UseFastGraphics() ? psp_renderer_fast_visual_sine : __sinf;
 }
 
 int PspRenderer_UsesGu(void) {

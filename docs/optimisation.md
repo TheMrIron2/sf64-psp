@@ -1808,6 +1808,49 @@ parts of the existing capture saved 0.36, 0.48 and 0.06 ms of mean GFX
 time, respectively. The full-window mean improved by 0.26 ms at the
 refresh cap, so ring reuse stays enabled.
 
+### Removing software doubles
+
+This supersedes the scoped trials below. The diagnostics that follow kept the
+legacy arithmetic in simulation, which left a cost in every `SIN_DEG` and
+`COS_DEG`.
+
+- `__sinf` and `__cosf` use single precision through ±1,048,576 radians. The
+  error is about 1.2e-7 through ±8,192 and stays within one step of the input
+  beyond that. `gGameFrameCount * 20` degrees passes 8,192 radians after 13
+  minutes at 30 ticks per second, so a shorter range would slow down long
+  sessions. Double arithmetic remains for larger angles only.
+- The PSP copy of libultra's polynomial had mistyped coefficients and was wrong
+  by up to 6e-5, so `cos(0)` returned 1.00006. The comparisons below agree to
+  1.2e-7 because both sides shared them. `src/psp/tests/test_trig.py` checks
+  against the host's sine and cosine.
+- `src/engine`, `src/overlays`, `src/sys` and `src/audio` build with
+  `-fsingle-precision-constant`. The affected thresholds are random chances and
+  velocity limits that do not rely on the extra digits. libultra is excluded
+  because the flag would round the constants of the large angle reduction.
+
+The warning flags cannot see doubles declared inside a function. The linked
+binary shows them:
+
+```
+psp-objdump -d build/psp/unified/starfox64.psp.elf | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /<__(adddf3|subdf3|muldf3|divdf3|extendsfdf2|truncdfsf2)>/{n[f]++} END{for(i in n)print n[i],i}'
+```
+
+Only the large angle fallback, the fault screen, libc and unused PSPGL entry
+points should appear.
+
+GU Fast at 222 MHz with skinned actors, single runs of one binary:
+
+| Workload | Simulation ms | Simulation to Fresh ready ms | Repeats | Distinct frames/s |
+| --- | ---: | ---: | ---: | ---: |
+| Aquas, legacy trig | 12.87 | 29.45 | 90 of 451 | 47.98 |
+| Aquas, single precision trig | 7.35 | 23.85 | 37 of 449 | 55.00 |
+| Aquas, with [hidden objects skipped](skinned-actors.md) | 6.62 | 21.60 | 8 of 451 | 58.88 |
+| Macbeth, legacy trig | 4.49 | 17.44 | 11 of 1118 | 59.35 |
+| Macbeth, both changes | 4.13 | 17.10 | 8 of 1118 | 59.51 |
+
+The literal flag was on in every row. The Macbeth change in repeats is within
+the variation between runs.
+
 ### PSP floating-point diagnostics
 
 The PSP build enables `-Wdouble-promotion` and `-Wfloat-conversion`
