@@ -74,9 +74,9 @@ Aquas. Restoring them took brown smoke from 2.23 to 1.63 ms across two
 census builds. Look for `stale retained source evidence` after editing a
 consumer, and compare the uses of each list before refreshing its hash.
 
-## Remaining cost
+## Hidden objects
 
-The census points at work for objects that are not on screen.
+The census found that Aquas recorded many objects outside the view.
 
 | Aquas, Fresh presentation | Leaves drawn / culled | Frontend ms | Recording ms |
 | --- | ---: | ---: | ---: |
@@ -84,8 +84,17 @@ The census points at work for objects that are not on screen.
 | 366 bubble | 3.7 / 33.9 | 1.96 | 0.75 |
 | 389 electric arc | 4.8 / 14.8 | 0.66 | 0.24 |
 
-Rejecting these while recording would remove both halves of the cost. The
-test needs a margin for the motion that Replay interpolates.
+`Display_SphereHidden` rejects them before any commands are recorded. It tests
+a sphere against the 16:9 view with a margin for the motion that Replay
+interpolates. Hidden effects still update the sound position, and a hidden
+Anglerfish still walks the limbs that place its search light.
+
+In Aquas it skipped 11,877 of 50,434 tests. Frontend time fell from 15.70 to
+14.28 ms for Fresh and 13.33 to 11.78 ms for Replay on matched frames. The
+three compared images were identical. The first version calculated the view
+slope for every object and lost the whole gain to
+[software doubles](optimisation.md#removing-software-doubles), so the slope is
+kept until the field of view changes.
 
 ## Reproduction
 
@@ -99,7 +108,8 @@ PACE_FIRST=860 PACE_LAST=960 bash "$runner" skin-view K2129920 K2260992
 ```
 
 The runner is described with the [HUD captures](native-hud.md). Bit 17
-enables the skinned models. `frame-pacing.done` counts skinned draws and
+enables the skinned models, bit 18 the hidden object tests and bit 19 single
+precision trig. `frame-pacing.done` counts skinned draws and
 fallbacks and gives the generated source line that refused a model. A
 model that fails to build looks identical because the limbs still draw,
 so check the draw count before trusting a match.

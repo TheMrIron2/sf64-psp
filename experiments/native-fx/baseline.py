@@ -28,9 +28,9 @@ if "psp_draw_macbeth_effect" in data:
 # Allow the historical Aquas fixtures to use their original skeleton
 data = Path("src/overlays/ovl_i3/fox_aq.c").read_text()
 if "static void Aquas_SculpinDrawChain" in data:
-    start = data.index("#ifdef TARGET_PSP\nstatic void Aquas_SculpinTransform")
+    start = data.index("static void Aquas_SculpinSetBone")
     end = data.index("void Aquas_AqSculpin_Draw(", start)
-    data = data[:start] + data[end:]
+    data = data[:start] + "#endif\n\n" + data[end:]
     start = data.index("#ifdef TARGET_PSP\n", data.index("void Aquas_AqSculpin_Draw("))
     end = data.index("#else\n", start) + len("#else\n")
     data = data[:start] + data[end:]

@@ -21,11 +21,13 @@ typedef struct {int id;} Object;
 typedef void (*ObjectFunc)(Object*);
 typedef struct {Object obj; int alpha, index, scale2; struct {int unk_14; ObjectFunc draw;} info;} Effect;
 enum {OBJ_EFFECT_357=357,OBJ_EFFECT_ELECTRIC_ARC=389,SETUPDL_29=29,SETUPDL_64=64,aDebris1DL=1,aDebris2DL=2};
+static bool hidden;
 static int setup, transforms, scales, arcs, standard, changes, leaf;
 #define RCP_SetupDL(p,n) (setup=(n), ++changes)
 #define gSPDisplayList(p,dl) (assert(setup==29), leaf=(dl))
 static void Effect_Effect357_Draw(Effect* e) {assert(false);}
 static void Effect_ElectricArc_Draw(Effect* e) {assert(setup==64); arcs++;}
+static bool Effect_SkipHidden(Effect* e) {return hidden;}
 static void Boss_SetMatrix(Object* obj,int mode) {assert(mode==0);transforms++;}
 static void Graphics_SetScaleMtx(int scale) {assert(scale==3);scales++;}
 static void Effect_DrawOnRails(Effect* e,int d) {assert(d==1 && setup==64);standard++;}
@@ -49,12 +51,14 @@ int main(void) {
                 if(kind==6) e.info.draw=(ObjectFunc)Effect_Effect357_Draw;
             }
             if(kind==7) e.obj.id=360;
+            // a hidden effect draws nothing and leaves the run open
+            hidden=(i&1) && (kind==4 || kind==7);
             leaf=transforms=scales=arcs=standard=0;
             debrisRun=psp_draw_macbeth_effect(&e,1,debrisRun);
-            assert(debrisRun==(kind==0));
+            assert(debrisRun==(hidden ? prior : kind==0));
             assert(leaf==(kind==0 ? (i%2 ? 1:2):0));
-            assert(scales==(kind==0) && arcs==(kind==4));
-            assert(transforms==scales+arcs && standard==1-transforms);
+            assert(scales==(kind==0) && arcs==(kind==4 && !hidden));
+            assert(transforms==scales+arcs && standard==!hidden-transforms);
             runs+=debrisRun && !prior;
             prior=debrisRun;
             if(i==2 && (pattern&32768)){

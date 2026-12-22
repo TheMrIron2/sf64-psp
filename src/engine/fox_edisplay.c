@@ -7,6 +7,7 @@
 #include "global.h"
 #include "src/psp/command_source.h"
 #ifdef TARGET_PSP
+#include <n64psp/trig.h>
 #include "src/psp/spectate.h"
 #endif
 #include "sf64object.h"
@@ -993,6 +994,64 @@ void ItemMeteoWarp_Draw(ItemMeteoWarp* this) {
     gSPSetGeometryMode(gMasterDisp++, G_CULL_BACK | G_LIGHTING);
 }
 
+#ifdef TARGET_PSP
+// Test a sphere in view space against the widest supported view
+bool Display_SphereHidden(Vec3f* viewPos, f32 reach) {
+    static f32 fov;
+    static f32 slopeY;
+    f32 slopeX;
+    f32 depth = -viewPos->z;
+
+    // the view angle rarely changes and trigonometry is slow
+    if (fov != gFovY) {
+        f32 sn;
+        f32 cs;
+
+        fov = gFovY;
+        n64psp_sincosf(fov * 0.5f * M_DTOR, &sn, &cs);
+        slopeY = sn / cs;
+    }
+    slopeX = slopeY * (16.0f / 9.0f);
+    // allow for camera and object motion that replay interpolates
+    reach += 60.0f + fabsf(depth) * 0.08f;
+    return (depth < -reach) || (fabsf(viewPos->x) - depth * slopeX > reach * (1.0f + slopeX)) ||
+           (fabsf(viewPos->y) - depth * slopeY > reach * (1.0f + slopeY));
+}
+
+// Give the furthest a simple effect draws from its position or zero when unknown
+static f32 Effect_Reach(Effect* effect) {
+    switch (effect->obj.id) {
+        case OBJ_EFFECT_BUBBLE:
+        case OBJ_EFFECT_364:
+            return effect->scale2 * 45.0f;
+        case OBJ_EFFECT_ELECTRIC_ARC:
+            return effect->scale2 * 1300.0f;
+        default:
+            return 0.0f;
+    }
+}
+
+static bool Effect_SkipHidden(Effect* effect) {
+    Matrix view;
+    Vec3f origin = { 0.0f, 0.0f, 0.0f };
+    Vec3f viewPos;
+    f32 reach = Effect_Reach(effect);
+
+    if ((reach <= 0.0f) || (effect->info.unk_14 == -1)) {
+        return false;
+    }
+    view = *gGfxMatrix;
+    Matrix_Translate(&view, effect->obj.pos.x, effect->obj.pos.y, effect->obj.pos.z + gPathProgress, MTXF_APPLY);
+    Matrix_MultVec3f(&view, &origin, &viewPos);
+    if (!Display_SphereHidden(&viewPos, reach)) {
+        return false;
+    }
+    // the sound position still follows hidden effects
+    D_edisplay_801615F0 = view;
+    return true;
+}
+#endif
+
 void Object_SetMatrix(Object* obj, s32 drawType) {
     if (drawType == 2) {
         Matrix_Translate(gGfxMatrix, 0.0f, 0.0f, gPathProgress, MTXF_APPLY);
@@ -1384,6 +1443,11 @@ void Effect_DrawOnRails(Effect* this, s32 arg1) {
     if ((arg1 < 0) && (this->obj.pos.y < 7.0f)) {
         return;
     }
+#ifdef TARGET_PSP
+    if (Effect_SkipHidden(this)) {
+        return;
+    }
+#endif
 
     if ((this->obj.id == OBJ_EFFECT_ENEMY_LASER) || (this->obj.id == OBJ_EFFECT_369)) {
         ObjSpecial_SetMatrix(&this->obj, this->orient.x, this->orient.y, this->orient.z, 0);
@@ -1432,6 +1496,9 @@ static bool psp_draw_macbeth_effect(Effect* effect, s32 direction, bool debrisRu
         return true;
     }
 
+    if (Effect_SkipHidden(effect)) {
+        return debrisRun;
+    }
     if (debrisRun) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_64);
     }

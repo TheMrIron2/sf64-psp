@@ -134,6 +134,9 @@ void Object_SetSfxSourceToPos(f32*, Vec3f*);
 void Object_UpdateSfxSource(f32*);
 void Object_SetSfxSourceToView(f32*, Vec3f*);
 void Display_SetSecondLight(Vec3f*);
+#ifdef TARGET_PSP
+bool Display_SphereHidden(Vec3f* viewPos, f32 reach);
+#endif
 bool func_edisplay_8005F9DC(Vec3f*);
 
 // fox_enmy

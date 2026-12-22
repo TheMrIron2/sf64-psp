@@ -3834,7 +3834,7 @@ void Aquas_AqSculpin_PostLimbDraw(s32 limbIndex, Vec3f* rot, void* thisx) {
 }
 
 #ifdef TARGET_PSP
-static void Aquas_SculpinTransform(Limb* limb, Vec3f* rot) {
+static void Aquas_LimbTransform(Limb* limb, Vec3f* rot) {
     Matrix_Translate(gCalcMatrix, limb->trans.x, limb->trans.y, limb->trans.z, MTXF_APPLY);
     Matrix_RotateZ(gCalcMatrix, rot->z * M_DTOR, MTXF_APPLY);
     Matrix_RotateY(gCalcMatrix, rot->y * M_DTOR, MTXF_APPLY);
@@ -3856,7 +3856,7 @@ static void Aquas_SculpinDrawSkinned(Vec3f* joints) {
 
     gGfxMtx += PSP_SKINNED_BONES;
     Matrix_Push(&gCalcMatrix);
-    Aquas_SculpinTransform(aAqSculpinSkel[0], &joints[1]);
+    Aquas_LimbTransform(aAqSculpinSkel[0], &joints[1]);
     for (i = 0; i < 8; i++) {
         s32 index = i < 4 ? 8 - i : i - 3;
 
@@ -3865,7 +3865,7 @@ static void Aquas_SculpinDrawSkinned(Vec3f* joints) {
         } else {
             Matrix_Pop(&gCalcMatrix);
         }
-        Aquas_SculpinTransform(aAqSculpinSkel[index], &joints[index + 1]);
+        Aquas_LimbTransform(aAqSculpinSkel[index], &joints[index + 1]);
         Aquas_SculpinSetBone(&bones[i], aAqSculpinSkel[index]);
         // light the whole fish from the middle of its body
         if (i == 2) {
@@ -3886,7 +3886,7 @@ static void Aquas_SculpinDrawChain(AqSculpin* this, Vec3f* joints) {
     s32 i;
 
     Matrix_Push(&gCalcMatrix);
-    Aquas_SculpinTransform(aAqSculpinSkel[0], &joints[1]);
+    Aquas_LimbTransform(aAqSculpinSkel[0], &joints[1]);
     if (this->timer_0C6 & 1) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_61);
         gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 0, 0, 255);
@@ -3906,7 +3906,7 @@ static void Aquas_SculpinDrawChain(AqSculpin* this, Vec3f* joints) {
                 RCP_SetupDL(&gMasterDisp, SETUPDL_60);
             }
         }
-        Aquas_SculpinTransform(limb, &joints[index + 1]);
+        Aquas_LimbTransform(limb, &joints[index + 1]);
         // The decals are unlit but the final light survives the draw
         if (i < 4 || i == 7) {
             Matrix_MultVec3f(gCalcMatrix, &origin, &pos);
@@ -4233,6 +4233,55 @@ void Aquas_AqAnglerFish_PostLimbDraw(s32 limbIndex, Vec3f* rot, void* thisx) {
 f32 D_i3_801C02C8[2] = { 255.0f, 68.0f };
 s32 D_i3_801C02D0[2] = { 70, 100 };
 
+#ifdef TARGET_PSP
+// Draw only the search light when the body is off screen
+static bool Aquas_AqAnglerFish_DrawHidden(AqAnglerFish* this, Vec3f* joints) {
+    static const u8 chain[] = { 0, 17, 10, 9, 8 };
+    Vec3f origin = { 0.0f, 0.0f, 0.0f };
+    Vec3f pos;
+    Vec3f viewPos;
+    Limb* limb = aAqAnglerFishSkel[7];
+    Gfx* dList = limb->dList;
+    f32 beam = 1.0f;
+    s32 i;
+
+    // a dying fish keeps the pose of every limb for its debris
+    if (this->health == 0) {
+        return false;
+    }
+    for (i = 1; i <= 3; i++) {
+        if (this->fwork[i] > beam) {
+            beam = this->fwork[i];
+        }
+    }
+    Matrix_MultVec3f(gCalcMatrix, &origin, &pos);
+    Matrix_MultVec3f(gGfxMatrix, &pos, &viewPos);
+    if (!Display_SphereHidden(&viewPos, this->scale * 340.0f)) {
+        return false;
+    }
+
+    Matrix_Push(&gCalcMatrix);
+    for (i = 0; i < ARRAY_COUNT(chain); i++) {
+        Aquas_LimbTransform(aAqAnglerFishSkel[chain[i]], &joints[chain[i] + 1]);
+    }
+    if (Display_SphereHidden(&viewPos, this->scale * (300.0f + 280.0f * beam))) {
+        Aquas_LimbTransform(limb, &joints[8]);
+    } else {
+        pos = limb->trans;
+        if (!Aquas_AqAnglerFish_OverrideLimbDraw(7, &dList, &pos, &joints[8], this)) {
+            Aquas_LimbTransform(limb, &joints[8]);
+            Matrix_Mult(gGfxMatrix, gCalcMatrix, MTXF_APPLY);
+            Matrix_SetGfxMtx(&gMasterDisp);
+            gSPDisplayList(gMasterDisp++, dList);
+        }
+    }
+    // the light position decides what the fish can see
+    Aquas_AqAnglerFish_PostLimbDraw(7, &joints[8], this);
+    Matrix_Pop(&gCalcMatrix);
+    return true;
+}
+#endif
+
 void Aquas_AqAnglerFish_Draw(AqAnglerFish* this) {
     Vec3f frameTable[30];
 
@@ -4240,6 +4289,9 @@ void Aquas_AqAnglerFish_Draw(AqAnglerFish* this) {
     Matrix_Push(&gGfxMatrix);
     Matrix_Scale(gCalcMatrix, this->scale, this->scale, this->scale, MTXF_APPLY);
     Animation_GetFrameData(&aAqAnglerFishAnim, this->animFrame, frameTable);
+#ifdef TARGET_PSP
+    if (!Aquas_AqAnglerFish_DrawHidden(this, frameTable))
+#endif
     Animation_DrawSkeleton(3, aAqAnglerFishSkel, frameTable, Aquas_AqAnglerFish_OverrideLimbDraw,
                            Aquas_AqAnglerFish_PostLimbDraw, this, gCalcMatrix);
     Matrix_Pop(&gGfxMatrix);
