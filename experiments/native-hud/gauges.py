@@ -19,9 +19,6 @@ def edit(unit, old, new):
 
 edit("fox_hud", "&& PspHudGauges_Available();",
      "&& (Pace_ActorOptions() & (1u << 17)) && PspHudGauges_Available();")
-# prepare.py includes the trace header after this function
-edit("fox_hud", '#include "src/psp/hud_gauges.h"',
-     '#include "src/psp/hud_gauges.h"\n#include "experiments/frame-pacing/trace.h"')
 submit = "static __attribute__((noinline)) void psp_gfx_dl_submit_hud_gauges("
 edit("gfx_psp_dl", submit, "unsigned gHudGaugeDraws;\n\n" + submit)
 draw = "    PspGfxBackendGu_DrawPersistentSprites((const PspGfxVertex*) record->words.w1, count, &state);"

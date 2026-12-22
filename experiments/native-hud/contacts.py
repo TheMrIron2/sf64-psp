@@ -34,7 +34,7 @@ path = out / "gfx_psp_dl.c"
 source = path.read_text()
 anchor = "static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 depth);"
 source = replace_once(source, anchor, anchor + '\n#if PSP_GFX_BACKEND_GU\n#include "experiments/native-hud/contact-submit.inc.c"\n#endif')
-anchor = "        if ((cmd->words.w0 & HUD_RECT_MASK)"
+anchor = "        if (PSP_HUD_GAUGES_MATCH(cmd->words.w0)"
 source = replace_once(source, anchor, """        if (HUD_CONTACT_MATCH(cmd->words.w0) && PspGfxBackend_IsGu()) {
             pc = HudContact_Submit(ctx, cmd);
             continue;

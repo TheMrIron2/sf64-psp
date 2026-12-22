@@ -29,11 +29,11 @@ questions about inherited state and mutable storage.
 
 ## Trial design
 
-The [native HUD trial](../experiments/native-hud/prepare.py) builds a
+The [native HUD trial](https://github.com/TheMrIron2/sf64-psp/tree/9d324bf6f400d1ccba5132503fa1dfd392b8046e/experiments/native-hud) built a
 unified image with independent controls for rectangles and message
 glyph runs. The production renderer uses the [glyph run path](../src/psp/gfx/gfx_psp_radio_glyph.inc.c)
-in single-view GU gameplay. The rectangle trial remains opt-in in the
-diagnostic image. It records inline values in the existing game task.
+in single-view GU gameplay. The [persistent gauges](#persistent-gauges)
+replaced the rectangle trial, which is archived in that commit. It recorded inline values in the existing game task.
 Immutable textures and palettes are references to the original US
 assets. Position, dimensions, scale, crop and mirror encode the current
 rectangle. Colour, ordering and other material inputs flow through the
@@ -384,7 +384,7 @@ has a nonzero count before using a result.
 ### Other trials in this round
 
 - Persistent score alone reduced that widget from 0.143 to 0.057 ms.
-  The gauges replace it.
+  The gauges replaced it.
 - Drawing the portrait as one texture reduced it from 0.307 to 0.145 ms
   and from three finds to one. The full trace showed no clear gain.
 - Compact radar contacts saved 0.200 ms of matched Fresh traversal on
@@ -432,18 +432,16 @@ For attribution, use a separate directory, pass `--attribute` to
 ## Reproduction
 
 Run at repository root with PSPDEV and the US assets. Use a separate
-build directory for each variant. Keep the PRX, EBOOT, ELF, settings, traces and matched images under the ignored
-build tree. Run each comparison arm from the same binary. The original
-trial sources and the changed base files are saved in
-`build/experiments/native-hud-trial/source`. Those captures start from
-`21fe7697318b`. The current generator toggles the integrated glyph
-path for its control arm. Rebuilding it produces a new layout.
+build directory for each variant. Keep the PRX, EBOOT, ELF, settings,
+traces and matched images under the ignored build tree. Run each
+comparison arm from the same binary.
 
-```bash
-d=build/experiments/native-hud-trial
-python3 experiments/native-hud/prepare.py "$d"
-make -f Makefile -f experiments/actor-geometry/actor.mk -f experiments/native-hud/trial.mk -j12 PSP_GFX_BACKEND=unified PSP_FPS_OVERLAY=1 BUILD_DIR="$d" psp
-```
+The rectangle, persistent score and portrait trials are retired. Their
+sources and exact commands are in the
+[pinned commit](https://github.com/TheMrIron2/sf64-psp/blob/9d324bf6f400d1ccba5132503fa1dfd392b8046e/docs/native-hud.md#reproduction).
+The active tools are the [gauge toggle](#gauge-reproduction), the
+attribution scopes, the radar contact trial (`contacts.py`, bit 18)
+and the glyph toggle in `prepare.py` (bit 21).
 
 Generate the reattach-capable runner as described in the
 [existing PSPLink procedure](../experiments/native-fx/README.md#psplink).
@@ -453,97 +451,12 @@ runner's default `build/psp/unified/kcall.prx` is absent.
 
 ```bash
 export PSPLINK_HOSTFS=build/experiments/parallel/hostfs
-export PACE_BUILD=build/experiments/native-hud-trial
 runner=build/experiments/native-fx/run.sh
-PACE_FIRST=724 PACE_LAST=766 bash "$runner" hud-native-images K8429568 K11575296 K11575316 K8429588
-PACE_FIRST=540 PACE_LAST=1100 bash "$runner" hud-native-time K1090560000 K1093705728
-bash "$runner" hud-native-bolse B1091600384 B1090551808
-bash "$runner" hud-native-bolse-view B32768 B1081344
 ```
 
-Bit 20 enables rectangles and bit 21 enables glyphs. Timing arms use
-bit 24 for 222/111 MHz and bit 30 to skip image copies. Image pairs use
-333/166 MHz. The Accurate pair sets bit 4 for quality and bit 2 for
-4:3. Seed and Replay-image options follow the existing harness.
-Report timing from the full traces, and pair Fresh and Replay
-traversal by tick, simulation signature and interpolation phase.
-Exclude unmatched framebuffer captures. The first ten rows contain
-the performance overlay.
-
-```bash
-c=build/experiments/frame-pacing/captures
-python3 experiments/native-fx/images.py "$c"/hud-native-images/K{8429568,11575296}
-python3 experiments/native-fx/images.py "$c"/hud-native-images/K{8429588,11575316}
-python3 experiments/native-fx/images.py "$c"/hud-native-bolse-view/B{32768,1081344}
-python3 experiments/parallel/analyze.py "$c"/hud-native-time/K* "$c"/hud-native-bolse/B*
-python3 experiments/native-fx/paired.py "$c"/hud-native-time/K*
-python3 experiments/native-fx/paired.py "$c"/hud-native-bolse/B*
-```
-
-For the focused attribution image, capture the same scopes in each
-arm. Save the base attribution binary before adding the value fixture.
-That fixture sets lives to 12, changes score and bomb counts, runs three
-ring pickups and varies boost input during the capture window.
-
-```bash
-d=build/experiments/native-hud-attribution
-python3 experiments/native-hud/prepare.py "$d"
-python3 experiments/native-hud/attribute.py "$d"
-make -f Makefile -f experiments/actor-geometry/actor.mk -f experiments/native-hud/trial.mk -f experiments/native-hud/attribute.mk -j12 PSP_GFX_BACKEND=unified PSP_FPS_OVERLAY=1 BUILD_DIR="$d" psp
-mkdir -p "$d/metrics"
-cp "$d"/{starfox64.psp.prx,starfox64.psp.elf,EBOOT.PBP} "$d/metrics/"
-PACE_BUILD="$d/metrics" PACE_FIRST=724 PACE_LAST=766 bash "$runner" hud-native-attribute K1090560000 K1093705728
-PACE_BUILD="$d/metrics" bash "$runner" hud-native-attribute-bolse B1090551808 B1091600384
-python3 experiments/native-hud/exercise.py "$d"
-make -f Makefile -f experiments/actor-geometry/actor.mk -f experiments/native-hud/trial.mk -f experiments/native-hud/attribute.mk -j12 PSP_GFX_BACKEND=unified PSP_FPS_OVERLAY=1 BUILD_DIR="$d" psp
-PACE_BUILD="$d" PACE_FIRST=724 PACE_LAST=808 bash "$runner" hud-native-values K3710976 K565248
-python3 experiments/native-fx/images.py "$c"/hud-native-values/K{565248,3710976}
-python3 experiments/native-fx/report.py "$c"/hud-native-attribute/K* "$c"/hud-native-attribute-bolse/B*
-```
-
-For PSPGL and the additional shared-HUD workload, set `PACE_BUILD`
-back to the combined trial. The capture records backend, ME
-availability and audio progress.
-
-```bash
-export PACE_BUILD=build/experiments/native-hud-trial
-PACE_FIRST=540 PACE_LAST=580 bash "$runner" hud-native-pspgl K3186720
-bash "$runner" hud-native-aquas A1093697536 A1090551808
-python3 experiments/parallel/analyze.py "$c"/hud-native-aquas/A*
-python3 experiments/native-fx/paired.py "$c"/hud-native-aquas/A*
-```
-
-For an explicit ME fallback, apply the test hook to the generated
-copies and build a separate image. It forces the ordinary backend
-unavailable return before ME startup. The Allegrex mixer and the
-native glyph renderer are exercised through the normal game path.
-
-```bash
-d=build/experiments/native-hud-final
-python3 experiments/native-hud/prepare.py "$d"
-make -f Makefile -f experiments/actor-geometry/actor.mk -f experiments/native-hud/trial.mk -j12 PSP_GFX_BACKEND=unified PSP_FPS_OVERLAY=1 BUILD_DIR="$d" psp
-mkdir -p "$d/combined"
-cp "$d"/{starfox64.psp.prx,starfox64.psp.elf,EBOOT.PBP} "$d/combined/"
-python3 experiments/native-hud/me_unavailable.py "$d"
-make -f Makefile -f experiments/actor-geometry/actor.mk -f experiments/native-hud/trial.mk -j12 PSP_GFX_BACKEND=unified PSP_FPS_OVERLAY=1 BUILD_DIR="$d" psp
-PACE_BUILD="$d" PACE_FIRST=724 PACE_LAST=766 bash "$runner" hud-native-allegrex K3186688
-python3 experiments/native-fx/images.py "$c"/hud-native-images/K11575296 "$c"/hud-native-allegrex/K3186688
-```
-
-The focused radio image uses the production renderer without the
-rectangle hooks. Use it to compare the integrated path on its own.
-
-```bash
-d=build/experiments/native-hud-radio
-python3 experiments/native-hud/prepare.py "$d" --glyphs-only
-make -f Makefile -f experiments/actor-geometry/actor.mk -f experiments/native-hud/glyphs.mk -j12 PSP_GFX_BACKEND=unified PSP_FPS_OVERLAY=1 BUILD_DIR="$d" psp
-PACE_BUILD="$d" PACE_FIRST=724 PACE_LAST=766 bash "$runner" hud-production-radio-images K2138112 K40960 K40980 K2138132
-PACE_BUILD="$d" PACE_FIRST=540 PACE_LAST=1100 bash "$runner" hud-production-radio-time K1092657152 K1090560000
-python3 experiments/native-fx/images.py "$c"/hud-production-radio-images/K{40960,2138112}
-python3 experiments/native-fx/images.py "$c"/hud-production-radio-images/K{40980,2138132}
-python3 experiments/parallel/analyze.py "$c"/hud-production-radio-time/K*
-python3 experiments/native-fx/paired.py "$c"/hud-production-radio-time/K*
-```
+For an explicit ME fallback, run `me_unavailable.py` on the generated
+copies before building. It forces the ordinary backend unavailable
+return before ME startup.
 
 The standard build and host checks use the following commands.
 
