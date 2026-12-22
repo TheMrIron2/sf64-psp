@@ -8,6 +8,10 @@
 #include "assets/ast_blue_marine.h"
 #include "assets/ast_aquas.h"
 #include "actordebris.h"
+#ifdef TARGET_PSP
+#include "src/psp/frame_interpolation.h"
+#include "src/psp/gfx/gfx_psp_skinned.h"
+#endif
 // #include "prevent_bss_reordering2.h"
 
 const char D_i3_801C1A30[] = "プレイヤーのすべてをクリア \n"; // Clear of all players
@@ -3837,6 +3841,45 @@ static void Aquas_SculpinTransform(Limb* limb, Vec3f* rot) {
     Matrix_RotateX(gCalcMatrix, rot->x * M_DTOR, MTXF_APPLY);
 }
 
+static void Aquas_SculpinSetBone(Mtx* bone, const Limb* limb) {
+    *(Matrix*) bone = *gGfxMatrix;
+    Matrix_Mult((Matrix*) bone, gCalcMatrix, MTXF_APPLY);
+    PspFrameInterpolation_RecordMatrix(bone, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW, limb);
+}
+
+// Draw the whole fish at once with a bone matrix for each limb
+static void Aquas_SculpinDrawSkinned(Vec3f* joints) {
+    Vec3f origin = { 0.0f, 0.0f, 0.0f };
+    Vec3f pos;
+    Mtx* bones = gGfxMtx;
+    s32 i;
+
+    gGfxMtx += PSP_SKINNED_BONES;
+    Matrix_Push(&gCalcMatrix);
+    Aquas_SculpinTransform(aAqSculpinSkel[0], &joints[1]);
+    for (i = 0; i < 8; i++) {
+        s32 index = i < 4 ? 8 - i : i - 3;
+
+        if (i < 4) {
+            Matrix_Push(&gCalcMatrix);
+        } else {
+            Matrix_Pop(&gCalcMatrix);
+        }
+        Aquas_SculpinTransform(aAqSculpinSkel[index], &joints[index + 1]);
+        Aquas_SculpinSetBone(&bones[i], aAqSculpinSkel[index]);
+        // light the whole fish from the middle of its body
+        if (i == 2) {
+            Matrix_MultVec3f(gCalcMatrix, &origin, &pos);
+        }
+    }
+    Matrix_Pop(&gCalcMatrix);
+    RCP_SetupDL(&gMasterDisp, SETUPDL_57);
+    Display_SetSecondLight(&pos);
+    PSP_SKINNED_DRAW(gMasterDisp++, PSP_SKINNED_SCULPIN, 0, bones);
+    RCP_SetupDL(&gMasterDisp, SETUPDL_60);
+    Matrix_Mult(gGfxMatrix, gCalcMatrix, MTXF_APPLY);
+}
+
 static void Aquas_SculpinDrawChain(AqSculpin* this, Vec3f* joints) {
     Vec3f origin = { 0.0f, 0.0f, 0.0f };
     Vec3f pos;
@@ -3889,7 +3932,11 @@ void Aquas_AqSculpin_Draw(AqSculpin* this) {
     Matrix_Scale(gCalcMatrix, this->scale, this->scale, this->scale, MTXF_APPLY);
     Animation_GetFrameData(&aAqSculpinAnim, this->animFrame, jointTable);
 #ifdef TARGET_PSP
-    Aquas_SculpinDrawChain(this, jointTable);
+    if ((this->health != 0) && !(this->timer_0C6 & 1) && PspSkinned_Available(PSP_SKINNED_SCULPIN)) {
+        Aquas_SculpinDrawSkinned(jointTable);
+    } else {
+        Aquas_SculpinDrawChain(this, jointTable);
+    }
 #else
     Animation_DrawSkeleton(3, aAqSculpinSkel, jointTable, Aquas_AqSculpin_OverrideLimbDraw,
                            Aquas_AqSculpin_PostLimbDraw, this, gCalcMatrix);

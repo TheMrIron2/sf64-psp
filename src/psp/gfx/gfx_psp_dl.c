@@ -6516,6 +6516,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #if PSP_GFX_BACKEND_GU
 #include "gfx_psp_aquas_particles.inc.c"
 #include "gfx_psp_titania_dust.inc.c"
+#include "gfx_psp_skinned.inc.c"
 #endif
 
 #if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
@@ -6952,6 +6953,10 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
         if (PSP_HUD_GAUGES_MATCH(cmd->words.w0) && PspGfxBackend_IsGu()) {
             psp_gfx_dl_submit_hud_gauges(ctx, cmd);
+            continue;
+        }
+        if (PSP_SKINNED_MATCH(cmd->words.w0) && PspGfxBackend_IsGu()) {
+            psp_gfx_dl_submit_skinned(ctx, cmd, depth);
             continue;
         }
 #endif

@@ -31,10 +31,10 @@ if "static void Aquas_SculpinDrawChain" in data:
     start = data.index("#ifdef TARGET_PSP\nstatic void Aquas_SculpinTransform")
     end = data.index("void Aquas_AqSculpin_Draw(", start)
     data = data[:start] + data[end:]
-    data = data.replace("""#ifdef TARGET_PSP
-    Aquas_SculpinDrawChain(this, jointTable);
-#else
-""", "").replace("Aquas_AqSculpin_PostLimbDraw, this, gCalcMatrix);\n#endif",
+    start = data.index("#ifdef TARGET_PSP\n", data.index("void Aquas_AqSculpin_Draw("))
+    end = data.index("#else\n", start) + len("#else\n")
+    data = data[:start] + data[end:]
+    data = data.replace("Aquas_AqSculpin_PostLimbDraw, this, gCalcMatrix);\n#endif",
                   "Aquas_AqSculpin_PostLimbDraw, this, gCalcMatrix);")
     assert "Aquas_SculpinDrawChain" not in data
 (out / "fox_aq.c").write_text(data)

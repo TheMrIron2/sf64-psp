@@ -11,6 +11,14 @@ for n in range(1, 9):
 source += "".join(f"Gfx aAqSculpinDebris{n}DL[1];\n" for n in range(1, 9))
 source += between(data, "Limb aAqSculpinSkel_limb_1_", "char pad_ast_aquas_2")
 source += "#define TARGET_PSP 1\n"
+source += r"""
+typedef Matrix Mtx;
+enum { PSP_SKINNED_BONES = 8, PSP_SKINNED_SCULPIN = 0 };
+Mtx bonePool[8], *gGfxMtx;
+int recordCount;
+#define PspFrameInterpolation_RecordMatrix(matrix, flags, site) ((void) (site))
+#define PSP_SKINNED_DRAW(pkt, model, phase, matrices) (recordCount += (matrices) == bonePool)
+"""
 source += between(actor, "bool Aquas_AqSculpin_Override", "void Aquas_AqSculpin_Draw")
 source += r"""
 int main(void) {
@@ -33,6 +41,13 @@ int main(void) {
         for(int i=4;i<7;i++) reference[i].light=draws[i].light;
         assert(!memcmp(reference,draws,sizeof(draws)));
         assert(!memcmp(&a,&b,sizeof(a)));
+        state=(Draw){0};
+        drawCount=lightCount=recordCount=0;
+        gGfxMtx=bonePool;
+        Aquas_SculpinDrawSkinned(joints);
+        assert(recordCount==1 && lightCount==1 && gGfxMtx==bonePool+8);
+        assert(gCalcMatrix==calc && gGfxMatrix==gfx);
+        for(int i=0;i<8;i++) assert(!memcmp(&bonePool[i],&reference[i].matrix,sizeof(Matrix)));
     }
 }
 """

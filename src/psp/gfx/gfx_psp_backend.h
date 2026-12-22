@@ -337,6 +337,7 @@ int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* mod
                                   const PspGfxGuMeshLighting* lighting);
 void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 count, int flags,
                                   const PspGfxDrawState* state, const PspGfxGuMeshUv* uv, int hasColor, u32 color);
+void PspGfxBackendGu_SetBone(u32 index, const float* matrix);
 void PspGfxBackendGu_DrawPersistentSprites(const PspGfxVertex* vertices, u32 vertexCount,
                                            const PspGfxDrawState* state);
 void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);

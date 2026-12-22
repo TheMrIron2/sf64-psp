@@ -39,6 +39,12 @@ automatically with the pinned layout. The old `SCRATCHPAD` flag is gone.
 Configurations that disable pinning use RAM. Check the packed image and
 the live targets when switching instrumentation.
 
+Count parts before geometry when an actor is slow. Aquas Sculpins drew 4.5
+triangles for each matrix, bounds test and draw. [Skinned actors](skinned-actors.md)
+gives the GE all limbs as bone weights and raised Aquas from 39 to 49
+presentations a second. The same page covers how editing a source file can
+silently drop reviewed meshes.
+
 ## Graphics quality policy
 
 Fast is the primary development and experimentation target for renderer optimisation.

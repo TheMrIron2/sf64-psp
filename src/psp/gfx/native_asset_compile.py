@@ -1055,6 +1055,8 @@ def automatic_readonly_table_sites():
     tables = [
         (Path('src/engine/fox_edata_info.c'), r'\bObjectInfo\s+(gObjectInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
         (Path('src/engine/fox_enmy2.c'), r'\bEventActorInfo\s+(sEventActorInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
+        (Path('src/psp/gfx/gfx_psp_skinned_models.inc.c'),
+         r'\bstatic\s+const\s+PspSkinnedPart\s+(\w+)\s*\[\s*\]\s*=\s*\{'),
     ]
     gfx_table_re = r'\bGfx\s*\*\s*(\w+)\s*\[\s*\d*\s*\]\s*=\s*\{'
     for folder in ('src/engine', 'src/overlays'):

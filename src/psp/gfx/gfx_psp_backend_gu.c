@@ -1031,6 +1031,20 @@ int PspGfxBackendGu_BeginStaticMesh(u32 draws) {
     return psp_gfx_gu_begin_mesh(0, draws, 1);
 }
 
+void PspGfxBackendGu_SetBone(u32 index, const float* matrix) {
+    const u32* src = (const u32*) matrix;
+    u32* dst = (u32*) gu_list->current;
+    u32 row;
+
+    *dst++ = 0x2A000000U | (index * 12);
+    for (row = 0; row < 4; row++, src += 4, dst += 3) {
+        dst[0] = 0x2B000000U | (src[0] >> 8);
+        dst[1] = 0x2B000000U | (src[1] >> 8);
+        dst[2] = 0x2B000000U | (src[2] >> 8);
+    }
+    gu_list->current = (unsigned int*) dst;
+}
+
 void PspGfxBackendGu_DrawPersistentSprites(const PspGfxVertex* vertices, u32 vertexCount,
                                            const PspGfxDrawState* state) {
     if (!PspGfxBackendGu_BeginStaticMesh(1) || !psp_gfx_gu_prepare_colored_draw(state)) return;
