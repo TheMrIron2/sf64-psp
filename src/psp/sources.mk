@@ -53,6 +53,7 @@ endif
 
 ifneq ($(PSP_GFX_HAS_GU),0)
 PSP_RENDERER_C_FILES += \
+    src/psp/hud_gauges.c \
     src/psp/overlay_gu.c \
     src/psp/gfx/gfx_psp_backend_gu.c \
     src/psp/gfx/gfx_psp_retained_sources.c \

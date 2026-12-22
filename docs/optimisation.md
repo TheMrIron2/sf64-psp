@@ -4337,6 +4337,15 @@ unchanged. Bolse improved from 58.44 to 58.64 selections/s with the
 rectangle trial, including its radar background. Dynamic radar
 contacts and the gold ring meshes retain the original rendering.
 
+The production [persistent gauges](native-hud.md#persistent-gauges)
+remove the material work as well. They keep sprites in a shared atlas and
+rebuild vertices only when a HUD value changes. Matched Fresh
+traversal fell by 1.2 to 1.5 ms on Macbeth, Zoness and Aquas, against
+about 0.18 ms for the rectangle records. Compact records still paid for
+texture lookup, material setup and matrices, so remove those before
+shrinking the command stream further. Record a counter for the trial
+path in every capture, since two inactive arms also match perfectly.
+
 The separate integrated-glyph pair at 222/111 MHz improved Macbeth
 from 57.21 to 57.58 distinct selections/s and reduced missed deadlines
 from 51 to 44. Matched Fresh traversal fell by 0.402 ms. Replay rose

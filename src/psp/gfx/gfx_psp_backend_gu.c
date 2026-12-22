@@ -1031,6 +1031,14 @@ int PspGfxBackendGu_BeginStaticMesh(u32 draws) {
     return psp_gfx_gu_begin_mesh(0, draws, 1);
 }
 
+void PspGfxBackendGu_DrawPersistentSprites(const PspGfxVertex* vertices, u32 vertexCount,
+                                           const PspGfxDrawState* state) {
+    if (!PspGfxBackendGu_BeginStaticMesh(1) || !psp_gfx_gu_prepare_colored_draw(state)) return;
+    sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
+                   (int) vertexCount, 0, vertices);
+    PspProfiler_CountDrawCall(vertexCount);
+}
+
 void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes) {
     sceKernelDcacheWritebackRange(data, bytes);
 }

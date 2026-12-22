@@ -5,6 +5,9 @@
 #include "src/psp/display.h"
 #include "src/psp/renderer.h"
 #include "src/psp/spectate.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/hud_gauges.h"
+#endif
 #endif
 
 Vec3f D_801616A0;
@@ -160,6 +163,12 @@ static void HUD_PspVsWidgetEnd(void) {
 static void HUD_PspLayoutEnd(void) {
     PSP_RENDERER_DL_VIEWPORT_AUTO_MARKER(gMasterDisp++);
 }
+
+#if PSP_GFX_BACKEND_GU
+static bool HUD_NativeGauges(void) {
+    return gGameState == GSTATE_PLAY && gCamCount == 1 && !gVersusMode && PspHudGauges_Available();
+}
+#endif
 #endif
 
 s16 D_hud_800D1970 = 0;
@@ -388,6 +397,28 @@ void HUD_BoostGaugeCool_Draw(f32 xPos, f32 yPos, f32 xScale, f32 yScale) {
     }
 }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+// Flashing rings keep their original meshes
+static bool HUD_GoldRings_Native(void) {
+    int frames[3];
+    s32 i;
+
+    if (!HUD_NativeGauges()) {
+        return false;
+    }
+    for (i = 0; i < 3; i++) {
+        s32 state = sGoldRingsIwork[i + 1];
+
+        if (state < 0 || state > 2 || (state != 0 && D_80161900[i] != 0)) {
+            return false;
+        }
+        frames[i] = state == 1 ? 1 + (s32) sGoldRingsFwork[6] : 0;
+    }
+    PspHudGauges_Rings(frames, gFovY, gFovYMode == 2);
+    return true;
+}
+#endif
+
 void HUD_GoldRings_Draw(void) {
     Gfx* sGoldRingDLs[] = {
         aGoldRingFrame1DL, aGoldRingFrame2DL,  aGoldRingFrame3DL,  aGoldRingFrame4DL,
@@ -402,6 +433,9 @@ void HUD_GoldRings_Draw(void) {
     f32 x;
     f32 y;
     s32 goldRingFrameIdx;
+#ifdef TARGET_PSP
+    bool perspective;
+#endif
 
     sGoldRingsFwork[6] += 0.7f;
     if (sGoldRingsFwork[6] >= 12.0f) {
@@ -440,8 +474,23 @@ void HUD_GoldRings_Draw(void) {
         }
     }
 
+    i = 0;
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_GoldRings_Native()) {
+        i = 3;
+    }
+    PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_LEFT, 20, 18);
+#endif
+#ifdef TARGET_PSP
+    perspective = i == 0;
+    if (perspective) {
+        HUD_PspLayoutBegin(HUD_PSP_ANCHOR_SCALED_TOP_LEFT, 20, 18);
+        Lib_InitPerspectiveAspect(&gMasterDisp, (f32) SCREEN_WIDTH / SCREEN_HEIGHT);
+    }
+#endif
+
     // One for each gold ring slot
-    for (i = 0; i < 3; i++) {
+    for (; i < 3; i++) {
         switch (sGoldRingsIwork[i + 1]) {
             case 0:
                 RCP_SetupDL(&gMasterDisp, SETUPDL_62);
@@ -526,6 +575,13 @@ void HUD_GoldRings_Draw(void) {
                 break;
         }
     }
+
+#ifdef TARGET_PSP
+    if (perspective) {
+        Lib_InitPerspective(&gMasterDisp);
+        HUD_PspLayoutEnd();
+    }
+#endif
 
     if ((gGoldRingCount[1] && ((gGoldRingCount[1] % 3) == 0)) && (D_80161900[4] == 1)) {
         for (j = 0; j < 4; j++) {
@@ -1028,6 +1084,19 @@ void HUD_LivesCount2_Draw(f32 x, f32 y, s32 number) {
     s32 i;
     s32 form;
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    // Status screens place this counter elsewhere
+    if (x == 248.0f && y == 11.0f) {
+        if (HUD_NativeGauges()) {
+            PspHudGauges_Lives(player->form == FORM_LANDMASTER    ? PSP_HUD_LIFE_LANDMASTER
+                               : player->form == FORM_BLUE_MARINE ? PSP_HUD_LIFE_BLUE_MARINE
+                                                                  : PSP_HUD_LIFE_ARWING,
+                               number < 0 ? 0 : number > 99 ? 99 : number);
+            return;
+        }
+        PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_RIGHT, 288, 11);
+    }
+#endif
     RCP_SetupDL(&gMasterDisp, SETUPDL_78);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
 
@@ -2545,16 +2614,18 @@ void HUD_PlayerShieldGauge_Draw(f32 x, f32 y) {
 
 void HUD_PlayerShield_GoldRings(void) {
     HUD_PlayerShieldGauge_Update();
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_NativeGauges() && sShieldFillAmount >= 0.0f && sShieldFillAmount <= 1.0f &&
+        sShieldGaugeCurrentScale >= 0.5f && sShieldGaugeCurrentScale <= 2.0f) {
+        PspHudGauges_Shield(sShieldFillAmount, sShieldGaugeCurrentScale, sShieldBorderColorR, sShieldBorderColorG,
+                            sShieldBorderColorB);
+        HUD_GoldRings_Draw();
+        return;
+    }
+    PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_LEFT, 20, 18);
+#endif
     HUD_PlayerShieldGauge_Draw(20.0f, 18.0f);
-#ifdef TARGET_PSP
-    HUD_PspLayoutBegin(HUD_PSP_ANCHOR_SCALED_TOP_LEFT, 20, 18);
-    Lib_InitPerspectiveAspect(&gMasterDisp, (f32) SCREEN_WIDTH / SCREEN_HEIGHT);
-#endif
     HUD_GoldRings_Draw();
-#ifdef TARGET_PSP
-    Lib_InitPerspective(&gMasterDisp);
-    HUD_PspLayoutEnd();
-#endif
 }
 
 s32 HUD_RadioDamage_Type(void) {
@@ -3157,6 +3228,13 @@ void HUD_BoostGauge_Draw(f32 xPos, f32 yPos) {
 
     temp_t9 = D_800D19AC[playerNum];
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_NativeGauges() && temp_fs0 >= 0.0f && temp_fs0 <= 1.0f) {
+        PspHudGauges_Boost(temp_fs0, temp_t9);
+        return;
+    }
+#endif
+
     RCP_SetupDL(&gMasterDisp, SETUPDL_78);
 
     gDPSetPrimColor(gMasterDisp++, 0, 0, temp_t9, temp_t9, temp_t9, 255);
@@ -3555,6 +3633,12 @@ void HUD_Score_Update(f32 xPos, f32 yPos) {
         b = 200;
     }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_NativeGauges() && gHitCount >= 0 && gHitCount == gDisplayedHitCount) {
+        PspHudGauges_Score(gHitCount, r, g, b);
+        return;
+    }
+#endif
     RCP_SetupDL(&gMasterDisp, SETUPDL_76);
     gDPSetPrimColor(gMasterDisp++, 0, 0, r, g, b, 255);
     HUD_Score_Draw(xPos, yPos);
@@ -3691,6 +3775,20 @@ void HUD_BombCounter_Draw(f32 x, f32 y) {
         D_80161784 = 0.0f;
     }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_NativeGauges() && (gCurrentLevel == LEVEL_AQUAS || sp68 == 0)) {
+        if (gCurrentLevel == LEVEL_AQUAS) {
+            PspHudGauges_BlueMarineBombs();
+        } else {
+            PspHudGauges_Bombs(
+                sHudBombCount,
+                PSP_HUD_GAUGES_RGBA((s32) D_80161770, (s32) D_80161774, (s32) D_80161778, D_hud_80161708),
+                PSP_HUD_GAUGES_RGBA((s32) D_8016177C, (s32) D_80161780, (s32) D_80161784, D_hud_80161708));
+        }
+        return;
+    }
+    PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_RIGHT, 294, 28);
+#endif
     RCP_SetupDL_78();
     gDPSetPrimColor(gMasterDisp++, 0, 0, (s32) D_80161770, (s32) D_80161774, (s32) D_80161778, D_hud_80161708);
 
@@ -3827,6 +3925,9 @@ void HUD_SinglePlayer(void) {
         if (gCurrentLevel != LEVEL_TRAINING) {
             HUD_LivesCount2_Draw(248.0f, 11.0f, gLifeCount[gPlayerNum]);
         }
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+        PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_RIGHT, 288, 11);
+#endif
 #ifdef TARGET_PSP
         HUD_PspLayoutEnd();
 #endif

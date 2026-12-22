@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <pspgu.h>
 #include "src/psp/gfx/gfx_psp_gu_texture.h"
+#include "src/psp/hud_gauges.h"
 #endif
 #if PROFILE_HW_COUNTERS
 #include <pspthreadman.h>
@@ -6476,6 +6477,22 @@ static void psp_gfx_dl_handle_set_tile_size(PspGfxDlContext* ctx, const Gfx* gfx
 
 #if PSP_GFX_BACKEND_GU
 #include "src/psp/gfx/gfx_psp_radio_glyph.inc.c"
+
+static __attribute__((noinline)) void psp_gfx_dl_submit_hud_gauges(PspGfxDlContext* ctx, const Gfx* record) {
+    PspGfxDrawState state = { 0 };
+    u32 count = record->words.w0 & 0xFFFF;
+    u32 width, height;
+    const void* atlas = PspHudGauges_Atlas(&width, &height);
+
+    psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+    state.texture = PspGfxGuTexture_Resident(atlas, width, height, GU_PSM_8888);
+    state.textureEnv = PSP_GFX_TEX_MODULATE;
+    state.blend = 1;
+    state.pretransformed = 1;
+    state.viewport = ctx->viewportPolicy;
+    PspGfxBackendGu_DrawPersistentSprites((const PspGfxVertex*) record->words.w1, count, &state);
+    ctx->stats.textureRectangleCount += count / 2;
+}
 #endif
 
 #include "src/psp/gfx/gfx_psp_native_assets.inc.c"
@@ -6931,6 +6948,10 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #if PSP_GFX_BACKEND_GU
         if (PSP_RENDERER_DL_RADIO_GLYPH_MATCH(cmd->words.w0) && PspGfxBackend_IsGu()) {
             pc = psp_gfx_dl_submit_radio_glyphs(ctx, cmd);
+            continue;
+        }
+        if (PSP_HUD_GAUGES_MATCH(cmd->words.w0) && PspGfxBackend_IsGu()) {
+            psp_gfx_dl_submit_hud_gauges(ctx, cmd);
             continue;
         }
 #endif

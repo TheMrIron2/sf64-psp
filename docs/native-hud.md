@@ -292,6 +292,143 @@ also launched in GU Fast and drew the opening sequence. The
 release screenshot and logs are in
 `build/experiments/parallel/hostfs/native-hud-release`.
 
+## Persistent gauges
+
+Production GU Fast draws the score, shield, rings, boost, bombs and
+lives as two persistent sprite draws in single-view gameplay. The
+recorder is [hud_gauges.c](../src/psp/hud_gauges.c), with hooks in
+`fox_hud.c`.
+
+The game runs its original HUD state machines and records the values
+they produce. A group rebuilds its vertices only when one of those
+values, the anchor or the display mode changes. All the art, including
+the twelve filled ring frames, shares one 256 x 64 atlas. The renderer
+binds the atlas and draws the existing vertices, with no display list
+interpretation, matrices or texture lookups.
+
+A rolling score, a moving bomb and a flashing ring keep the original
+code. A group is drawn before any fallback widget so the order holds.
+Accurate, PSPGL, split screen and other game states use the original
+path.
+
+### Results
+
+Same-binary pairs on the PSP Go at 222/111 MHz, Fast widescreen, Async
+ME audio and queued presentation. Bit 17 enables the production path in
+the trial arm. Both arms use the native radio glyphs. The timing PRX is
+`d5025e7567ff`. Macbeth ran twice in opposite orders and shows both
+pairs. Zoness and Aquas ran once.
+
+| | Macbeth | Zoness | Aquas |
+| --- | ---: | ---: | ---: |
+| Matched Fresh traversal saved, ms | 1.19, 1.54 | 1.48 | 1.37 |
+| Simulation start to Fresh ready saved, ms | 1.29, 1.47 | 1.46 | 1.29 |
+| Distinct selections/s | 56.51, 56.30 → 57.95, 57.85 | 58.06 → 58.97 | 35.86 → 37.21 |
+| Missed presentation deadlines | 64, 67 → 38, 39 | 35 → 18 | 183 → 171 |
+| Worst 30 selections/s | 40.87, 40.87 → 48.60, 43.85 | 47.31 → 51.36 | 28.10 → 29.48 |
+
+The backdrop and HUD bucket supplies nearly all of the saving. Replay
+already reuses the HUD sublist and changed by less than 0.1 ms. Every
+run had zero simulation and submission misses, drops, ME errors, audio
+errors and starvation.
+
+The attribution PRX `9ef10a67e1fa` averages 42 Macbeth Fresh samples.
+
+| Four gauge groups | Original | Persistent |
+| --- | ---: | ---: |
+| Elapsed, ms | 1.479 | 0.059 |
+| Logical commands | 352 | 1 |
+| Texture finds | 18 | 0 |
+| Matrices | 7 | 0 |
+
+The right group is drawn outside these scopes, so its small cost
+appears in the remaining HUD scope.
+
+### Correctness
+
+These frames are close to the original but not identical. Moving
+sprites between anchors and sharing one 8888 atlas change the final
+rounding. The differences are on edge texels and are not visible at
+four times magnification.
+
+| Scene | Matched frames | Worst difference of 63 |
+| --- | --- | ---: |
+| Macbeth, Fast 16:9 | 3 Fresh, 5 Replay | 5 |
+| Macbeth changing values, Fast 16:9 | 3 Fresh, 5 Replay | 6 |
+| Macbeth shield upgrade, Fast 16:9 | 3 Fresh, 5 Replay | 6 |
+| Macbeth shield upgrade, UI scaling, 16:9 | 3 Fresh, 4 Replay | 8 |
+| Macbeth shield upgrade, UI scaling, 4:3 | 3 Fresh | 4 |
+| Zoness, Fast 16:9 | 5 Fresh | 4 |
+| Aquas, Fast 16:9 | 3 Fresh | 4 |
+| Macbeth changing values, Fast 4:3 | 3 Fresh | 4 |
+| Macbeth, Accurate 4:3 | 3 Fresh, original path in both arms | 0 |
+
+A pause screenshot pair also matched, with a worst difference of 8 of
+255 confined to the gauges. The scenes cover the three life icons.
+
+The first build of the trial compared two inactive arms, because its
+guard required UI scaling, which is off by default. Each capture now
+writes `gauge_draws` to `frame-pacing.done`. Check that the trial arm
+has a nonzero count before using a result.
+
+### Ownership and memory
+
+- The atlas is one 64 KiB resident allocation outside the texture
+  cache, so it cannot be evicted. It is swizzled as it is built.
+- It is built on the first eligible HUD frame. If the allocation fails,
+  that frame and all later ones use the original path.
+- Each group has two vertex buffers per task pool, since a fallback
+  widget can split a group into two draws. A rebuild cannot touch
+  vertices that the GE may still read.
+
+### Other trials in this round
+
+- Persistent score alone reduced that widget from 0.143 to 0.057 ms.
+  The gauges replace it.
+- Drawing the portrait as one texture reduced it from 0.307 to 0.145 ms
+  and from three finds to one. The full trace showed no clear gain.
+- Compact radar contacts saved 0.200 ms of matched Fresh traversal on
+  Bolse in one pair, with ten identical Fresh frames. This helps
+  all-range missions only.
+
+### Still to check
+
+Taking damage, level transitions, all-range missions, turret and
+training levels and long play sessions. The remaining HUD scope costs
+about 1.0 ms on Macbeth.
+
+### Gauge reproduction
+
+```bash
+d=build/experiments/native-hud-gauges-production
+python3 experiments/native-hud/gauges.py "$d"
+python3 experiments/native-hud/exercise.py "$d"
+make -f Makefile -f experiments/actor-geometry/actor.mk -f experiments/native-hud/trial.mk -j12 PSP_GFX_BACKEND=unified PSP_FPS_OVERLAY=1 BUILD_DIR="$d" psp
+export PACE_BUILD="$d"
+PACE_FIRST=724 PACE_LAST=766 bash "$runner" gauges-view K10526720 K10657792
+PACE_FIRST=724 PACE_LAST=808 bash "$runner" gauges-values K11051008 K11182080
+PACE_FIRST=540 PACE_LAST=1100 bash "$runner" gauges-time K1092657152 K1092788224
+bash "$runner" gauges-zoness Z1092648960 Z1092780032
+bash "$runner" gauges-aquas A1092780032 A1092648960
+```
+
+Bit 17 enables the gauges, bit 19 changes the values and bit 23 saves
+Replay images. For the shield upgrade and UI scaling, use a separate
+directory and run `states.py` instead of `exercise.py`. Bit 16 then
+starts the upgrade, bit 18 enables scaling and bits 16 and 19 together
+pause at tick 800. The paused run never finishes, so take a screenshot
+after the runner times out.
+
+```bash
+PACE_FIRST=724 PACE_LAST=808 bash "$runner" gauges-states K10592256 K10723328
+PACE_FIRST=724 PACE_LAST=808 bash "$runner" gauges-scaled K10854400 K10985472
+PACE_FIRST=724 PACE_LAST=808 bash "$runner" gauges-scaled43 K2465796 K2596868
+```
+
+For attribution, use a separate directory, pass `--attribute` to
+`gauges.py`, run `attribute.py` and add
+`-f experiments/native-hud/attribute.mk`.
+
 ## Reproduction
 
 Run at repository root with PSPDEV and the US assets. Use a separate

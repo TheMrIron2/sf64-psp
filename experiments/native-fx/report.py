@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 NAMES = ("other stars backdrop ground player reflection scenery boss sprites actors items shots effects "
-         "reflected details indicators overlays radio hud glyphs portrait_box radar boost bombs score_shield lives").split()
+         "reflected details indicators overlays radio hud glyphs portrait_box radar boost bombs score_shield lives score box").split()
 
 
 def report(path):
