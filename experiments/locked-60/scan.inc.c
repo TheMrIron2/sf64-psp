@@ -110,3 +110,11 @@ int Sixty_Level(int* start) {
     *start = sSixtyStart;
     return sPaceMode == 'N' ? sSixtyLevel : -1;
 }
+
+void Sixty_LogBoss(int state, int timer, int period, unsigned fcr) {
+    FILE* file = fopen("host0:/goras.log", "a");
+
+    if (!file) return;
+    fprintf(file, "state %d timer %d period %d fcr %08x\n", state, timer, period, fcr);
+    fclose(file);
+}

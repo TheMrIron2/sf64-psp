@@ -1,8 +1,12 @@
+#include "PR/R4300.h"
+
 int Sixty_Level(int* start);
+void Sixty_LogBoss(int state, int timer, int period, unsigned fcr);
 
 // sets the checkpoint before the level reads it and makes the boss leave the sand without being shot
 void Sixty_Begin(void) {
     extern s32* D_i5_801BBEF0;
+    extern u8 D_i5_801B8C0C[];
     int start;
     int level = Sixty_Level(&start);
 
@@ -15,8 +19,22 @@ void Sixty_Begin(void) {
         gSavedObjectLoadIndex = i;
         gSavedPathProgress = start;
     }
-    if (gPlayState == PLAY_UPDATE && gCurrentLevel == LEVEL_TITANIA && gBosses[0].obj.id == OBJ_BOSS_TI_GORAS) {
-        if (gBosses[0].state == 2) gBosses[0].swork[31] = 90;
+    if (gPlayState == PLAY_UPDATE && gCurrentLevel == LEVEL_TITANIA && gBosses[0].obj.id == OBJ_BOSS_TI_GORAS &&
+        D_i5_801BBEF0) {
+        static int last = -1;
+        u32 fcr;
+
+        // a start ending in 1 shoots a claw before its shake period is set and 2 also traps the divide by zero
+        if (start % 10 == 2) __asm__ volatile("ctc1 %0, $31" : : "r"(FPCSR_FS | FPCSR_EV | FPCSR_EZ));
+        __asm__ volatile("cfc1 %0, $31" : "=r"(fcr));
+        if (start % 10 && (gBosses[0].state != last || D_i5_801BBEF0[33])) {
+            Sixty_LogBoss(gBosses[0].state, D_i5_801BBEF0[33], D_i5_801BBEF0[35], fcr);
+        }
+        last = gBosses[0].state;
+        if (gBosses[0].state == 2 && start % 10) {
+            gBosses[0].dmgType = DMG_BEAM;
+            for (gBosses[0].dmgPart = 0; D_i5_801B8C0C[gBosses[0].dmgPart] != 1; gBosses[0].dmgPart++) {}
+        } else if (gBosses[0].state == 2) gBosses[0].swork[31] = 90;
         if (gBosses[0].state == 3) D_i5_801BBEF0[27] = 0;
     }
 }
