@@ -1,4 +1,8 @@
 #include "PR/R4300.h"
+#include "experiments/locked-60/scenes.h"
+
+extern bool gGoToTitle;
+unsigned gMapSkip;
 
 int Sixty_Level(int* start);
 void Sixty_LogMine(int slot, int state, int status, float x, float y, float z, float ground);
@@ -12,6 +16,25 @@ void Sixty_Begin(void) {
     int start;
     int level = Sixty_Level(&start);
 
+    // a start of 1 leaves out one part of the map every 40 ticks
+    if (level == SIXTY_MAP && start == 1) {
+        int part = gGameFrameCount / 40 % 13;
+
+        gMapSkip = part ? 1u << (part - 1) : 0;
+    }
+    // a start of 1 pushes the stick right and a start of 2 pushes it left
+    if (level == SIXTY_TITLE && start && gGameState == GSTATE_TITLE && gGameFrameCount > 60) {
+        gControllerPress[gMainController].stick_x = start == 1 ? 60 : -60;
+    }
+    // start skips the prologue
+    if (level == SIXTY_MAP && gGameState == GSTATE_MAP && gGameFrameCount == 40) {
+        gControllerPress[gMainController].button |= START_BUTTON;
+    }
+    // a start of 2 opens the briefing of the first planet without the level select
+    if (level == SIXTY_MAP && start == 2) gMapSkip = 4096;
+    if (level == SIXTY_MAP && start == 2 && gGameState == GSTATE_MAP && gGameFrameCount == 150) {
+        gControllerPress[gMainController].button |= A_BUTTON;
+    }
     if (gGameState != GSTATE_PLAY || gCurrentLevel != level) return;
     if (gPlayState < PLAY_UPDATE && start) {
         const ObjectInit* object = SEGMENTED_TO_VIRTUAL(gLevelObjectInits[level]);

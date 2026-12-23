@@ -25,6 +25,10 @@ edit("sys_main", ("    sEarly = busyUs >", "    if (!(Pace_ActorOptions() & (1u 
      ("                    simulationTicks = 1;\n", "                    simulationTicks = 1;\n"
       "                    PACE_EVENT(PACE_SIM_END, deadline, gSysFrameCount, gGameFrameCount, 0, 0);\n"),
      ("static s32 Graphics_SimulateEarly(", "unsigned gEarlyTicks;\nstatic s32 Graphics_SimulateEarly("))
+# scenes outside a level have no player to sign the tick
+edit("sys_main", ("            if (gPaceActive && gPlayer && gGameState == GSTATE_PLAY) {\n",
+                  "            if (gPaceActive && gGameState != GSTATE_PLAY) Pace_GeDispatch(gGameFrameCount, renderOnly, 0);\n"
+                  "            if (gPaceActive && gPlayer && gGameState == GSTATE_PLAY) {\n"))
 edit("gfx_psp_skinned.inc",
      ("    atlas->texture = PspGfxGuTexture_Place(atlas->texture, atlas->pixels, atlas->size, atlas->size);\n",
       """    atlas->texture = (Pace_ActorOptions() & (1u << 16))
@@ -138,7 +142,19 @@ void* PspGfxBackendGu_AllocateMeshVertices("""))
 # a fifth value starts the level at that distance and the titania boss is pushed out of the ground
 edit("fox_game", ("    Game_SetGameState();\n    if (gGameState == GSTATE_PLAY && gPlayState == PLAY_UPDATE",
                   "    Sixty_Begin();\n    Game_SetGameState();\n    if (gGameState == GSTATE_PLAY && gPlayState == PLAY_UPDATE"),
+     ("        gNextGameState = GSTATE_PLAY;\n        gNextLevel = fixtureLevel;\n",
+      "        gNextGameState = Sixty_State(fixtureLevel);\n        if (fixtureLevel < SIXTY_TITLE) gNextLevel = fixtureLevel;\n"
+      "        if (fixtureLevel == SIXTY_TITLE) gGoToTitle = true;\n        if (fixtureLevel >= SIXTY_TITLE) gTitleState = 0;\n"),
+     ("        Map_LevelStart_AudioSpecSetup(fixtureLevel);\n",
+      "        if (fixtureLevel < SIXTY_TITLE) Map_LevelStart_AudioSpecSetup(fixtureLevel);\n"),
      ('#include "global.h"', '#include "global.h"\n#include "experiments/locked-60/begin.inc.c"'))
+bridge = out / "renderer_bridge.c"
+source = bridge.read_text()
+assert source.count("gGameState == GSTATE_PLAY && gCurrentLevel == sPaceLevel") == 2
+source = source.replace("gGameState == GSTATE_PLAY && gCurrentLevel == sPaceLevel", "Sixty_InScene(sPaceLevel)")
+assert source.count("gGameState != GSTATE_PLAY || gCurrentLevel != sPaceLevel") == 1
+source = source.replace("gGameState != GSTATE_PLAY || gCurrentLevel != sPaceLevel", "!Sixty_InScene(sPaceLevel)")
+bridge.write_text(source)
 edit("renderer_bridge",
      ("void Pace_Record(unsigned at,", Path("experiments/locked-60/scan.inc.c").read_text() + "\nvoid Pace_Record(unsigned at,"),
      ("    int intr = sceKernelCpuSuspendIntr();\n    if (gPaceActive) {",
@@ -175,3 +191,23 @@ edit("renderer_bridge",
         fprintf(file, "run_frames=%u\\nrun_regions=%u\\nrun_pure=%u\\nrun_calls=%u\\nrun_patches=%u\\nrun_state=%u\\n",
                 gRunFrames, gRunRegions, gRunPure, gRunCalls, gRunPatches, gRunState);
         fprintf(file, "hidden_tests="""))
+
+# the map leaves out one part of its scene at a time so the cost of each part can be read from one run
+source = Path("src/overlays/ovl_menu/fox_map.c").read_text()
+parts = ["static void Map_PlanetSharedLayers_Draw(void) {\n", "static void Map_PlanetBase_Draw(PlanetId planetId) {\n",
+         "void Map_MeteoMeteors_Draw(void) {\n", "void Map_Area6Ships_Draw(void) {\n",
+         "static void Map_VenomCloudPair_Draw(void) {\n", "void Map_SolarRays_Draw(PlanetId planetId) {\n",
+         "void Map_PathLines_Draw(s32 index) {\n", "void Map_Cursor_draw(void) {\n", "void Map_801A9DE8(void) {\n",
+         "static void Map_PlanetCloudLayer_Draw(PlanetId planetId) {\n"]
+for bit, head in enumerate(parts):
+    assert source.count(head) == 1, head
+    source = source.replace(head, head + f"    if (gMapSkip & {1 << bit}) return;\n")
+old = "    Map_LevelSelect_Draw();\n"
+assert source.count(old) == 1
+source = source.replace(old, "    if (!(gMapSkip & 1024))\n" + old)
+source = source.replace("    Map_LevelSelect();\n", "    if (!(gMapSkip & 4096)) Map_LevelSelect();\n")
+(out / "fox_map.c").write_text(source.replace('#include "global.h"', '#include "global.h"\nextern unsigned gMapSkip;', 1))
+edit("fox_game", ("            Background_DrawStarfield();\n            OvlMenu_CallFunction(OVLCALL_MAP_DRAW, NULL);",
+                  "            if (!(gMapSkip & 2048)) Background_DrawStarfield();\n            OvlMenu_CallFunction(OVLCALL_MAP_DRAW, NULL);"),
+     ("        if (fixtureLevel == SIXTY_TITLE) gGoToTitle = true;\n",
+      "        if (fixtureLevel == SIXTY_TITLE) gGoToTitle = true;\n        if (fixtureLevel >= SIXTY_TITLE) gGameFrameCount = 0;\n"))

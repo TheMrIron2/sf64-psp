@@ -1,3 +1,5 @@
+#include "experiments/locked-60/scenes.h"
+
 __asm__(".pushsection .text\n.set push\n.set noreorder\n.include \"pspstub.s\"\n"
         "STUB_START \"Pace60\",0x40090000,0x00020005\n"
         "STUB_FUNC 0xBBCF5050,Sampler_Start\nSTUB_FUNC 0xF97D3843,Sampler_Stop\nSTUB_END\n"
