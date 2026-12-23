@@ -42,6 +42,7 @@ typedef struct {
     u8 ready;
     volatile u8 failed;
     u16* pixels;
+    PspGfxTextureHandle texture;
 } PspSkinnedAtlas;
 
 extern Gfx aAqSculpinDebris1DL[];

@@ -274,9 +274,28 @@ void PspRenderer_Init(void) {
 }
 
 static volatile int sTaskInputsLocked;
+static SceUID sTaskDrawn = -1;
+static u32 sTaskDrawStart;
+static volatile u32 sTaskDrawUs;
 
 void PspRenderer_LockTaskInputs(void) {
+    if (sTaskDrawn < 0) sTaskDrawn = sceKernelCreateSema("task drawn", 0, 0, 1, NULL);
+    while (sceKernelPollSema(sTaskDrawn, 1) >= 0) {}
     sTaskInputsLocked = 1;
+}
+
+// the image is complete but may still wait for its turn on the display
+static void psp_renderer_task_drawn(void) {
+    sTaskDrawUs = sceKernelGetSystemTimeLow() - sTaskDrawStart;
+    sceKernelSignalSema(sTaskDrawn, 1);
+}
+
+void PspRenderer_WaitTaskDrawn(void) {
+    sceKernelWaitSema(sTaskDrawn, 1, NULL);
+}
+
+u32 PspRenderer_GetTaskDrawUs(void) {
+    return sTaskDrawUs;
 }
 
 int PspRenderer_TaskInputsLocked(void) {
@@ -303,6 +322,8 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
         SceInt64 renderEnd;
     #endif
 
+        sTaskDrawStart = sceKernelGetSystemTimeLow();
+
         if (!PspGfxDevice_IsReady()) {
             PspRenderer_Init();
         }
@@ -310,6 +331,7 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
         if (!PspGfxDevice_IsReady()) {
             PspFrameInterpolation_FinishPresentation(task);
             sTaskInputsLocked = 0;
+            psp_renderer_task_drawn();
             return 0;
         }
 
@@ -321,6 +343,7 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
             PspCensus_Interpolation(task);
             PspFrameInterpolation_FinishPresentation(task);
             sTaskInputsLocked = 0;
+            psp_renderer_task_drawn();
             PspCensus_End(0);
             return 0;
         }
@@ -372,6 +395,7 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
 #else
         psp_renderer_draw_overlays(0);
 #endif
+        psp_renderer_task_drawn();
         PspHwCounterProfile_ScopeBegin(PSP_HW_SCOPE_PRESENT);
         PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_PRESENT_SWAP);
         if (measure) measureStarted = PspNetStats_NowUs();

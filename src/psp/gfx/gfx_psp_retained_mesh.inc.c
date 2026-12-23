@@ -299,6 +299,13 @@ static void psp_gfx_dl_deferred_record(PspGfxDlContext* ctx, u32 slot) {
 #endif
 }
 
+// both texture modes draw white vertices with their own alpha
+static inline int psp_gfx_dl_retained_decal(const PspGfxDlContext* ctx) {
+    return !(ctx->geometryMode & G_LIGHTING) && ctx->textureEnabled &&
+           (ctx->combineMode == PSP_GFX_DL_COMBINE_DECAL_RGBA ||
+            (ctx->combineMode == PSP_GFX_DL_COMBINE_DECAL_RGB && (ctx->geometryMode & G_SHADE)));
+}
+
 static __attribute__((noinline)) int psp_gfx_dl_retained_materials(const PspGfxDlContext* ctx) {
     PspGfxTextureRequest request = { 0 };
     const void* palette = ctx->texturePalette;
@@ -389,7 +396,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_vertices(PspGfxDlConte
                 b = (b * ctx->primitiveB) / 255U;
             }
             a = ctx->primitiveA;
-        } else if (ctx->combineMode == PSP_GFX_DL_COMBINE_DECAL_RGBA) {
+        } else if (psp_gfx_dl_retained_decal(ctx)) {
             r = g = b = 255;
         }
         vertices[j].u = vertex->uv[0];
@@ -527,6 +534,30 @@ static const PspGfxGuMeshLighting* psp_gfx_dl_retained_lighting(const PspGfxDlCo
     return psp_gfx_dl_retained_lighting_mode(ctx, hasZeroNormal, PspSettings_GetGeLighting());
 }
 
+// a primitive tint scales the lights so the vertices can stay static
+static __attribute__((noinline)) const PspGfxGuMeshLighting* psp_gfx_dl_retained_tint(
+    const PspGfxDlContext* ctx, const PspGfxGuMeshLighting* base) {
+    static PspGfxGuMeshLighting tinted;
+    static u32 baseSerial, tint;
+    u32 color = psp_gfx_dl_pack_rgba_u8(ctx->primitiveR, ctx->primitiveG, ctx->primitiveB, ctx->primitiveA, 0);
+    u32 i;
+
+    if (tinted.serial && baseSerial == base->serial && tint == color) return &tinted;
+    baseSerial = base->serial;
+    tint = color;
+    tinted = *base;
+#define RETAINED_TINT(value, alpha)                                        \
+    psp_gfx_dl_pack_rgba_u8(((value) & 0xFF) * ctx->primitiveR / 255U,         \
+                            (((value) >> 8) & 0xFF) * ctx->primitiveG / 255U,  \
+                            (((value) >> 16) & 0xFF) * ctx->primitiveB / 255U, alpha, 0)
+    tinted.ambient = RETAINED_TINT(base->ambient, ctx->primitiveA);
+    for (i = 0; i < base->count; i++) tinted.lights[i].diffuse = RETAINED_TINT(base->lights[i].diffuse, 0);
+#undef RETAINED_TINT
+    if (++sPspGfxDlRetainedLightingSerial == 0) sPspGfxDlRetainedLightingSerial = 1;
+    tinted.serial = sPspGfxDlRetainedLightingSerial;
+    return &tinted;
+}
+
 static __attribute__((noinline)) void psp_gfx_dl_retained_lit_vertices(const PspGfxDlContext* ctx, PspGfxGuLitVertex* vertices,
                                                                        const n64psp_mesh_vertex* source, u32 count) {
     u32 i;
@@ -649,13 +680,10 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_classify_bounds_exact(
     return inside ? RETAINED_ADMIT : RETAINED_FALLBACK;
 }
 
-static inline __attribute__((always_inline)) int psp_gfx_dl_retained_classify_bounds(const PspGfxRetainedProgram* program,
+static inline __attribute__((always_inline)) int psp_gfx_dl_retained_classify_bounds(const float* pos, const float* ext,
                                                const n64psp_mat4f* mv,
                                                const n64psp_mat4f* proj,
                                                float sideExtent) {
-    const float* pos = program->boundsCenter;
-    const float* ext = program->boundsExtent;
-
     if (mv->m[0][3] != 0.0f || mv->m[1][3] != 0.0f || mv->m[2][3] != 0.0f || mv->m[3][3] != 1.0f) {
         return RETAINED_FALLBACK;
     }
@@ -777,6 +805,22 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_update_fog_cache(PspGf
                                 sRetainedFogCache.start >= 0.0f &&
                                 sRetainedFogCache.end > sRetainedFogCache.start;
     sRetainedFogCache.valid = 1;
+}
+
+static inline void retained_refresh_fog(PspGfxDlContext* ctx) {
+    int requestedFog = (ctx->otherModeL >> 30) == G_BL_CLR_FOG;
+    u32 fogRgba = ((u32) ctx->fogR) | ((u32) ctx->fogG << 8) |
+                  ((u32) ctx->fogB << 16) | ((u32) ctx->fogA << 24);
+
+    if (!sRetainedFogCache.valid || sRetainedFogCache.requestedFog != requestedFog ||
+        sRetainedFogCache.fogMul != ctx->fogMul || sRetainedFogCache.fogOffset != ctx->fogOffset ||
+        sRetainedFogCache.fogRgba != fogRgba ||
+        sRetainedFogCache.p22 != ctx->fogProjection[2][2] ||
+        sRetainedFogCache.p23 != ctx->fogProjection[2][3] ||
+        sRetainedFogCache.p32 != ctx->fogProjection[3][2] ||
+        sRetainedFogCache.p33 != ctx->fogProjection[3][3]) {
+        psp_gfx_dl_retained_update_fog_cache(ctx, requestedFog);
+    }
 }
 
 static __attribute__((noinline)) const PspGfxGuMeshUv* psp_gfx_dl_retained_span_slow(
@@ -944,9 +988,6 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     const n64psp_mat4f* modelview, PspGfxViewportPolicy viewport, u32 depth) {
     u32 i;
     PspGfxDrawState state;
-    int requestedFog = (ctx->otherModeL >> 30) == G_BL_CLR_FOG;
-    u32 fogRgba = ((u32) ctx->fogR) | ((u32) ctx->fogG << 8) |
-                  ((u32) ctx->fogB << 16) | ((u32) ctx->fogA << 24);
     int texEnabled = ctx->textureEnabled;
     u32 matHMask = (3U << G_MDSFT_CYCLETYPE) | (3U << G_MDSFT_TEXTFILT);
     u32 liveOtherModeH = ctx->otherModeH & matHMask;
@@ -962,17 +1003,10 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     int hasMeshColor = posUvStatic;
     u32 meshColor = (posUvStatic && !envBlend) ? psp_gfx_dl_primitive_color(ctx) : 0;
     int replayStream = sRetainedReplayPending;
+    u32 drawsBefore;
     sRetainedReplayPending = 0;
 
-    if (!sRetainedFogCache.valid || sRetainedFogCache.requestedFog != requestedFog ||
-        sRetainedFogCache.fogMul != ctx->fogMul || sRetainedFogCache.fogOffset != ctx->fogOffset ||
-        sRetainedFogCache.fogRgba != fogRgba ||
-        sRetainedFogCache.p22 != ctx->fogProjection[2][2] ||
-        sRetainedFogCache.p23 != ctx->fogProjection[2][3] ||
-        sRetainedFogCache.p32 != ctx->fogProjection[3][2] ||
-        sRetainedFogCache.p33 != ctx->fogProjection[3][3]) {
-        psp_gfx_dl_retained_update_fog_cache(ctx, requestedFog);
-    }
+    retained_refresh_fog(ctx);
 
     if (psp_gfx_dl_texture_barrier_has_pending(ctx)) {
         psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER);
@@ -996,6 +1030,11 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                                        (ctx->geometryMode & G_CULL_FRONT) != 0,
                                        (ctx->geometryMode & G_CULL_BACK) != 0, lighting)) {
         return;
+    }
+    drawsBefore = gPspGfxGuDraws;
+    if (sRun.mode == RUNS_RECORD) {
+        runs_patch(gPspGfxGuModelWords, sRun.matrix,
+                   (const void*) modelview == (const void*) ctx->modelview ? 0.0f : PSP_GFX_DL_DEPTH_BIAS_VIEW, RUNS_MODEL);
     }
 
     if (stream && !lighting) {
@@ -1109,6 +1148,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                                      spanFlags, &state, uv, hasMeshColor, meshColor);
     }
 
+    sRun.meshDraws += gPspGfxGuDraws - drawsBefore;
     if (skippedMaterial && !texturePrefix && program->hasExitMaterial) {
         psp_gfx_dl_retained_material(ctx, &program->exitMaterial);
     }
@@ -1132,7 +1172,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     u32 commandsCount, slot;
     PspGfxViewportPolicy viewport;
     int discard = 1, boundsResult, sideClipOk, possiblePremul, opaqueAlpha, posUvStatic = 0;
-    int unlitPrim, unlitDecal, unlitEnvBlend, shadePrim, primWhiteOpaque, depthBias;
+    int unlitPrim, unlitDecal, unlitEnvBlend, shadePrim, primWhiteOpaque, depthBias, tinted = 0;
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
     int allowExperiment = 0;
     const char* experiment;
@@ -1170,8 +1210,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     unlitPrim = !(ctx->geometryMode & G_LIGHTING) &&
                 (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_PRIM_ALPHA ||
                  ctx->combineMode == PSP_GFX_DL_COMBINE_PRIMITIVE);
-    unlitDecal = !(ctx->geometryMode & G_LIGHTING) && ctx->textureEnabled &&
-                 ctx->combineMode == PSP_GFX_DL_COMBINE_DECAL_RGBA;
+    unlitDecal = psp_gfx_dl_retained_decal(ctx);
     unlitEnvBlend = !(ctx->geometryMode & G_LIGHTING) && ctx->textureEnabled &&
                     ctx->combineMode == PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND;
     shadePrim = ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_PRIM_ALPHA;
@@ -1223,7 +1262,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     // Eight times the full world viewport half extent stays inside the GE 0..4096 guard band
     sideClipOk = !psp_gfx_dl_has_subviewport(ctx) && ctx->hudCanvasScaleX == 1.0f &&
         PspGfxBackendGu_MeshSideClipSupported(viewport);
-    boundsResult = psp_gfx_dl_retained_classify_bounds(program, drawModelview,
+    boundsResult = psp_gfx_dl_retained_classify_bounds(program->boundsCenter, program->boundsExtent, drawModelview,
                                                        (const n64psp_mat4f*) ctx->projection,
                                                        sideClipOk ? 8.0f : 1.0f);
     if (boundsResult == RETAINED_CULL) {
@@ -1260,12 +1299,15 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         if (ctx->lightingStateDirty) {
             psp_gfx_dl_prepare_effective_lights(ctx);
         }
-        if (PspSettings_GetGeLighting() != PSP_GE_LIGHTING_OFF && (!shadePrim || primWhiteOpaque)) {
+        tinted = shadePrim && !primWhiteOpaque;
+        if (PspSettings_GetGeLighting() != PSP_GE_LIGHTING_OFF &&
+            (!tinted || (!possiblePremul && !(program->hasVertexAlpha && sRetainedPersistentActors[slot])))) {
             lighting = psp_gfx_dl_retained_lighting(ctx, program->hasZeroNormal);
+            if (lighting && tinted) lighting = psp_gfx_dl_retained_tint(ctx, lighting);
         }
         opaqueAlpha = program->hasVertexAlpha &&
                       (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA ||
-                       (shadePrim && primWhiteOpaque));
+                       (shadePrim && (primWhiteOpaque || (tinted && lighting))));
         if (!possiblePremul && lighting) {
             staticVertices = (opaqueAlpha && program->hasVertexAlpha && !sRetainedPersistentActors[slot])
                                  ? (program->opaqueGeVertices ? program->opaqueGeVertices
@@ -1280,6 +1322,8 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         if (staticVertices && !PspGfxBackendGu_BeginStaticMesh(sRetainedCache->mesh.span_count)) {
             staticVertices = NULL;
         }
+        // streamed vertices carry their own alpha so the tint cannot apply to them
+        if (!staticVertices && tinted) lighting = NULL;
     }
 
     if (!staticVertices && (unlitPrim || unlitEnvBlend)) {
@@ -1318,6 +1362,8 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     ctx->stats.commandCount += sRetainedCache->mesh.command_count - texturePrefix;
 
     if (discard) sRetainedStats.skipped += sRetainedWrites[slot].count;
+    // vertices lit on the cpu read the aligned copy of the modelview
+    if (stream) psp_gfx_dl_prepare_batch_matrices(ctx);
     psp_gfx_dl_retained_draw(ctx, slot, stream, program, lighting, staticVertices, posUvStatic,
                              possiblePremul, texturePrefix, drawModelview, viewport, depth);
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT

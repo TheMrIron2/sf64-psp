@@ -678,7 +678,7 @@
       "functions": [
         {
           "name": "PspFrameInterpolation_RecordMatrix",
-          "size": 464,
+          "size": 444,
           "offset": 0
         }
       ],
@@ -933,7 +933,7 @@
       "functions": [
         {
           "name": "PspFrameInterpolation_ResolveMatrix",
-          "size": 780,
+          "size": 768,
           "offset": 0
         }
       ],

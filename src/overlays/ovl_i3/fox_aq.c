@@ -10,6 +10,7 @@
 #include "actordebris.h"
 #ifdef TARGET_PSP
 #include "src/psp/frame_interpolation.h"
+#include "src/psp/renderer.h"
 #include "src/psp/gfx/gfx_psp_skinned.h"
 #endif
 // #include "prevent_bss_reordering2.h"
@@ -327,6 +328,9 @@ void Aquas_JellyfishCurrent_Wave(void) {
         linkArcDst[i].v.ob[0] = linkArcSrc[i].v.ob[0] + linkArcxMod[j];
         linkArcDst[i].v.ob[1] = linkArcSrc[i].v.ob[1] + linkArcYmod[j];
     }
+#ifdef TARGET_PSP
+    PspRenderer_MeshMoved(aAqJellyfishCurrentDL);
+#endif
 }
 
 void Aquas_801A92EC(AqJellyfish* this, f32 xUnk, f32 yUnk, f32 zUnk, s32 index, s32 mode) {

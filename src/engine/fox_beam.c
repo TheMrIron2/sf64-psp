@@ -735,6 +735,53 @@ void PlayerShot_ApplyDamageToActor(PlayerShot* shot, Actor* actor, s32 hitIndex)
     }
 }
 
+#ifdef TARGET_PSP
+typedef struct {
+    u8 count;
+    u8 index[100];
+} ShotTargets;
+
+// each shot would otherwise read every object from slow memory to find the few in use
+static ShotTargets sShotEffects;
+static ShotTargets sShotActors;
+static ShotTargets sShotScenery;
+static ShotTargets sShotSprites;
+static bool sShotPass;
+u8 gShotTargetsStale;
+
+#define SHOT_TARGETS_LIST(list, array, bit)                      \
+    if (gShotTargetsStale & (bit)) {                             \
+        list.count = 0;                                          \
+        for (i = 0; i < ARRAY_COUNT(array); i++) {               \
+            if (array[i].obj.status != OBJ_FREE) {               \
+                list.index[list.count++] = i;                    \
+            }                                                    \
+        }                                                        \
+    }
+#define FOR_SHOT_TARGETS(n, object, array, list) \
+    for (n = 0; (n < list.count) && (object = &array[list.index[n]], true); n++)
+
+static void PlayerShot_FindTargets(void) {
+    s32 i;
+
+    // calls from outside the shot update cannot rely on the last lists
+    if (!sShotPass) {
+        gShotTargetsStale = SHOT_TARGETS_ALL;
+    }
+    if (gShotTargetsStale == 0) {
+        return;
+    }
+    SHOT_TARGETS_LIST(sShotEffects, gEffects, SHOT_TARGETS_EFFECTS)
+    SHOT_TARGETS_LIST(sShotActors, gActors, SHOT_TARGETS_ACTORS)
+    SHOT_TARGETS_LIST(sShotScenery, gScenery, SHOT_TARGETS_SCENERY)
+    SHOT_TARGETS_LIST(sShotSprites, gSprites, SHOT_TARGETS_SPRITES)
+    gShotTargetsStale = 0;
+}
+#else
+#define FOR_SHOT_TARGETS(n, object, array, list) \
+    for (n = 0, object = &array[0]; n < ARRAY_COUNT(array); n++, object++)
+#endif
+
 void PlayerShot_CollisionCheck(PlayerShot* shot) {
     s32 i;
     s32 colResult;
@@ -752,12 +799,15 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
     bool sp60;
     Player* player;
 
+#ifdef TARGET_PSP
+    PlayerShot_FindTargets();
+#endif
     sp60 = true;
     if (shot->obj.id == PLAYERSHOT_LOCK_SEARCH) {
         sp60 = false;
     }
     if (sp60) {
-        for (i = 0, effect = &gEffects[0]; i < ARRAY_COUNT(gEffects); i++, effect++) {
+        FOR_SHOT_TARGETS(i, effect, gEffects, sShotEffects) {
             if ((effect->obj.status >= OBJ_ACTIVE) && (effect->info.unk_19 != 0) &&
                 (fabsf(shot->obj.pos.z - effect->obj.pos.z) < 200.0f) &&
                 (fabsf(shot->obj.pos.x - effect->obj.pos.x) < 100.0f) &&
@@ -769,7 +819,7 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
                 }
             }
         }
-        for (i = 0, actor = &gActors[0]; i < ARRAY_COUNT(gActors); i++, actor++) {
+        FOR_SHOT_TARGETS(i, actor, gActors, sShotActors) {
             if ((actor->obj.status >= OBJ_ACTIVE) && (actor->timer_0C2 == 0)) {
                 switch (actor->obj.id) {
                     case OBJ_ACTOR_ME_MOLAR_ROCK:
@@ -933,7 +983,7 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
             }
         }
     } else {
-        for (i = 0, scenery = &gScenery[0]; i < ARRAY_COUNT(gScenery); i++, scenery++) {
+        FOR_SHOT_TARGETS(i, scenery, gScenery, sShotScenery) {
             if (scenery->obj.status == OBJ_ACTIVE) {
                 if ((scenery->obj.id == OBJ_SCENERY_CO_BUMP_1) || (scenery->obj.id == OBJ_SCENERY_ME_TUNNEL) ||
                     (scenery->obj.id == OBJ_SCENERY_CO_BUMP_4) || (scenery->obj.id == OBJ_SCENERY_CO_BUMP_5) ||
@@ -954,7 +1004,7 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
         }
     }
     if (sp60) {
-        for (i = 0, sprite = &gSprites[0]; i < ARRAY_COUNT(gSprites); i++, sprite++) {
+        FOR_SHOT_TARGETS(i, sprite, gSprites, sShotSprites) {
             if (sprite->obj.status == OBJ_ACTIVE) {
                 if (sprite->obj.id != OBJ_SPRITE_TI_CACTUS) {
                     if (PlayerShot_CheckSpriteHitbox(shot, sprite)) {
@@ -2384,10 +2434,17 @@ void PlayerShot_Update(PlayerShot* shot) {
 void PlayerShot_UpdateAll(void) {
     s32 i;
 
+#ifdef TARGET_PSP
+    gShotTargetsStale = SHOT_TARGETS_ALL;
+    sShotPass = true;
+#endif
     for (i = 0; i < ARRAY_COUNT(gPlayerShots); i++) {
         gPlayerShots[i].index = i;
         PlayerShot_Update(&gPlayerShots[i]);
     }
+#ifdef TARGET_PSP
+    sShotPass = false;
+#endif
 }
 
 void PlayerShot_DrawAll(void) {

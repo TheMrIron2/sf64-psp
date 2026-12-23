@@ -30,6 +30,7 @@ PSP_RENDERER_C_FILES := \
     src/psp/adhoc.c \
     src/psp/net_stats.c \
     src/psp/spectate.c \
+    src/psp/sqrtf.c \
     src/psp/overlay.c \
     src/psp/gfx/gfx_psp_backend_dispatch.c \
     src/psp/gfx/gfx_psp_device_dispatch.c \

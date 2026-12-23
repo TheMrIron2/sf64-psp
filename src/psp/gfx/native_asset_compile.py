@@ -650,6 +650,7 @@ def source_uses(text, names, writer_arguments):
     reads = {'gSPDisplayList': 1, 'gSPBranchList': 1, 'gsSPDisplayList': 0, 'gsSPBranchList': 0}
     texture_reads = {'gsDPSetTextureImage': 3, 'gsDPLoadTextureBlock': 0, 'gsDPLoadTextureBlock_4b': 0,
                      'gsDPLoadTLUT_pal256': 0, 'gsDPLoadTLUT_pal16': 1,
+                     'gDPLoadTLUT_pal256': 1, 'gDPLoadTLUT_pal16': 2,
                      'gDPSetTextureImage': 4, 'gDPLoadTextureBlock': 1, 'gDPLoadTextureBlock_4b': 1,
                      'gDPLoadTileTexture': 1,
                      'Lib_Texture_Scroll': 0, 'Macbeth_Texture_Scroll': 0,
@@ -697,6 +698,8 @@ def source_uses(text, names, writer_arguments):
                     row['kind'] = 'writer_argument'
                 elif call == 'sizeof':
                     row['kind'] = 'size_read'
+                elif call == 'PspRenderer_MeshMoved':
+                    row['kind'] = 'identity_read'
                 elif reads.get(call) == argument and value == [words[i]]:
                     row['kind'] = 'display_list_read'
                 elif call == 'gsSPVertex' and argument == 0 and value == [words[i]]:
@@ -711,6 +714,9 @@ def source_uses(text, names, writer_arguments):
             elif ((i and words[i - 1] in ('==', '!=')) or
                   (i + 1 < len(words) and words[i + 1] in ('==', '!='))):
                 row['kind'] = 'identity_read'
+            elif (2 <= i < len(words) - 1 and words[i - 1] == '=' and words[i + 1] == ';' and
+                  re.search(r'(?:dList|D[Ll]|gfxPtr)$', words[i - 2])):
+                row['kind'] = 'pointer_read'
         result.append(row)
     return result
 
@@ -988,9 +994,51 @@ def retained_runtime_users(names):
     return users
 
 
+ASSET_OBJECTS = {}
+
+
+def asset_object_symbols(build):
+    # map each exported asset name to the object that holds it
+    if build not in ASSET_OBJECTS:
+        owners = {}
+        for source in automatic_retained_sources(ACCEPTED_MANIFEST.get('retained', {})):
+            path = Path(build) / Path(source).with_suffix('.o')
+            snapshot = read_symbols(path)
+            for name, _, size, section in snapshot[2]:
+                if name and size and 0 < section < len(snapshot[1]):
+                    owners.setdefault(name, []).append(snapshot)
+        ASSET_OBJECTS[build] = owners
+    return ASSET_OBJECTS[build]
+
+
+def link_references(build, snapshot, name):
+    # large bosses keep their textures and vertices in other asset files
+    data, sections, symbols, symbol_section = snapshot
+    _, relocations = decode_references(*snapshot, name)
+    missing = {symbol[0] for symbol in relocations.values() if symbol[3] == 0}
+    if not missing:
+        return snapshot
+    owners = asset_object_symbols(str(build))
+    sections, symbols = list(sections), list(symbols)
+    for reference in missing:
+        found = owners.get(reference, [])
+        if len(found) != 1:
+            raise ValueError('pointer source must be defined in one asset file')
+        other, other_sections, other_symbols, _ = found[0]
+        value, size, section = next(symbol[1:] for symbol in other_symbols if symbol[0] == reference)
+        kind = other_sections[section]
+        if kind[1] != 1:
+            raise ValueError('pointer source needs stored data')
+        sections.append((*kind[:4], len(data) + kind[4], *kind[5:]))
+        data += other
+        symbols = [(reference, value, size, len(sections) - 1) if symbol[0] == reference else symbol for symbol in symbols]
+    return data, sections, symbols, symbol_section
+
+
 def retained_payloads(build, row, snapshot=None):
     if snapshot is None:
         snapshot = read_symbols(Path(build) / Path(row['source']).with_suffix('.o'))
+    snapshot = link_references(build, snapshot, row['name'])
     data, sections, _, _ = snapshot
     words, relocations, _ = decode_asset(*snapshot, row['name'])
     cost = retained_cost(words, relocations)
@@ -1057,8 +1105,9 @@ def automatic_readonly_table_sites():
         (Path('src/engine/fox_enmy2.c'), r'\bEventActorInfo\s+(sEventActorInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
         (Path('src/psp/gfx/gfx_psp_skinned_models.inc.c'),
          r'\bstatic\s+const\s+PspSkinnedPart\s+(\w+)\s*\[\s*\]\s*=\s*\{'),
+        (Path('src/overlays/ovl_i1/fox_ve1.c'), r'\bUnkStruct_i1_8019A748\s+(\w+)\s*\[\s*\d*\s*\]\s*=\s*\{'),
     ]
-    gfx_table_re = r'\bGfx\s*\*\s*(\w+)\s*\[\s*\d*\s*\]\s*=\s*\{'
+    gfx_table_re = r'\bGfx\s*\*\s*(\w+)\s*(?:\[\s*\d*\s*\])+\s*=\s*\{'
     for folder in ('src/engine', 'src/overlays'):
         root = Path(folder)
         if not root.exists():
@@ -1106,7 +1155,7 @@ def automatic_readonly_table_sites():
             continue
         body = text[start:end]
         base_line = text.count('\n', 0, start) + 1
-        for ident in re.finditer(r'\b(?:a|D_|ast_)\w+\b', body):
+        for ident in re.finditer(r'\b[A-Za-z_]\w*\b', body):
             sites[(path, ident.group(0))].add(base_line + body.count('\n', 0, ident.start()))
     return sites
 
@@ -1114,6 +1163,8 @@ def automatic_readonly_table_sites():
 def automatic_retained(build, config, excluded, skipped):
     candidates = []
     deny = set(config.get('automatic_deny', []))
+    # their writers report each change with PspRenderer_MeshMoved
+    moved = set(config.get('moved_vertices', []))
     for source in automatic_retained_sources(config):
         source_path = Path(source)
         header = Path('include/assets') / (source_path.stem + '.h')
@@ -1140,7 +1191,8 @@ def automatic_retained(build, config, excluded, skipped):
         has_init_site = False
         blocked = False
         for path, use in uses[name]:
-            if use['kind'] in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read'):
+            if use['kind'] in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read',
+                               'pointer_read'):
                 continue
             if use['kind'] == 'initializer_alias' and use['line'] in init_sites.get((path, name), ()):
                 has_init_site = True
@@ -1150,11 +1202,11 @@ def automatic_retained(build, config, excluded, skipped):
         if blocked:
             skipped['automatic command alias or writer'] += 1
             continue
-        if not has_init_site and not any(use['kind'] == 'display_list_read' for _, use in uses[name]):
+        if not has_init_site and not any(use['kind'] in ('display_list_read', 'pointer_read') for _, use in uses[name]):
             continue
         if any(use['kind'] not in ('definition', 'declaration', 'size_read')
                and not (path.is_relative_to('src/assets') and use['kind'] == 'vertex_read')
-               for vertex in row['vertex_sha256'] for path, use in uses[vertex]):
+               for vertex in row['vertex_sha256'] if vertex not in moved for path, use in uses[vertex]):
             skipped['automatic vertex alias or writer'] += 1
             continue
         if any(use['kind'] not in ('definition', 'declaration', 'size_read', 'texture_read')

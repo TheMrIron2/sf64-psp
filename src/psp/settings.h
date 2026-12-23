@@ -26,6 +26,8 @@ int PspSettings_PrepareGePersistentVertices(void);
 PspGraphicsQuality PspSettings_GetGraphicsQuality(void);
 PspGraphicsQuality PspSettings_GetActiveGraphicsQuality(void);
 void PspSettings_SetGraphicsQuality(PspGraphicsQuality quality);
+int PspSettings_GetClockMhz(void);
+void PspSettings_SetClockMhz(int mhz);
 PspAudioMode PspSettings_GetAudioMode(void);
 void PspSettings_SetAudioMode(PspAudioMode mode);
 void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault);

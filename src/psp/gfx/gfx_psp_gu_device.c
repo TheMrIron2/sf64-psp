@@ -32,6 +32,12 @@
 #define PSP_GU_CLEAR_COLOR GU_RGBA(0, 0, 0, 255)
 
 static unsigned int sGuList[PSP_GU_LIST_WORDS] __attribute__((aligned(64)));
+// a replay writes after the fresh list because it calls runs from it
+static u32 sFreshWords = PSP_GU_LIST_WORDS;
+static int sKeepsList;
+u32 gPspGfxGuListBytes = sizeof(sGuList);
+// counts draws so a run can tell mesh draws from the rest
+u32 gPspGfxGuDraws;
 static unsigned int* sHudSublist;
 static unsigned int* sSublistBase;
 static u32 sSublistWords;
@@ -85,6 +91,7 @@ void sceGuDrawArray(int prim, int vtype, int count, const void* indices, const v
 #ifdef WORLD_HUD_CAPTURE
     gHudCapture.gePrimitives += gHudCaptureEnabled;
 #endif
+    gPspGfxGuDraws++;
     if (vtype) {
         psp_gfx_gu_draw_command(0x12, vtype);
     }
@@ -135,6 +142,7 @@ static void psp_gfx_gu_device_log_failure(const char* line) {
 }
 
 static void psp_gfx_gu_device_reset_state(void) {
+    sFreshWords = PSP_GU_LIST_WORDS;
     sDrawBufferOffset = 0;
     sDisplayBufferOffset = 0;
     sSpareBufferOffset = 0;
@@ -198,6 +206,7 @@ static int psp_gfx_gu_wait_for_display(void* expected) {
     void* current;
 
     for (waits = 0; waits <= 2; waits++) {
+        PspPlatform_ClearVblank();
         if (sceDisplayGetFrameBuf(&current, &stride, &format, PSP_DISPLAY_SETBUF_IMMEDIATE) < 0) return 0;
         if (current == expected && stride == PSP_GU_FRAMEBUFFER_WIDTH && format == PSP_DISPLAY_PIXEL_FORMAT_565 &&
             sceDisplayGetVcount() != sDisplayRequestVi) {
@@ -210,7 +219,7 @@ static int psp_gfx_gu_wait_for_display(void* expected) {
             if (sceDisplaySetFrameBuf(expected, PSP_GU_FRAMEBUFFER_WIDTH, PSP_DISPLAY_PIXEL_FORMAT_565,
                                       PSP_DISPLAY_SETBUF_NEXTFRAME) < 0) return 0;
         }
-        if (sceDisplayWaitVblankStart() < 0) return 0;
+        PspPlatform_WaitVblank();
     }
     return 0;
 }
@@ -319,15 +328,23 @@ int PspGfxGuDevice_IsReady(void) {
     return sReady;
 }
 
-int PspGfxGuDevice_BeginFrame(void) {
+int PspGfxGuDevice_CanKeepList(void) {
+    // a replay never needs more room than the fresh list did
+    return sFreshWords <= PSP_GU_LIST_WORDS / 2;
+}
+
+int PspGfxGuDevice_BeginFrame(int keepList) {
     const n64psp_display_config* display;
+    u32 first = keepList ? sFreshWords : 0;
 
     if (!sReady || sFrameActive) {
         return 0;
     }
 
     sDrawsUntilPublication = 1;
-    if (sceGuStart(GU_DIRECT, sGuList) < 0) {
+    sKeepsList = keepList;
+    gPspGfxGuListBytes = sizeof(sGuList) - first * sizeof(sGuList[0]);
+    if (sceGuStart(GU_DIRECT, sGuList + first) < 0) {
         psp_gfx_gu_device_log_failure("[gu] frame list start failed");
         return 0;
     }
@@ -354,7 +371,7 @@ int PspGfxGuDevice_BeginFrame(void) {
     sceGuClear(GU_DEPTH_BUFFER_BIT);
     sceGuClearColor(PSP_GU_CLEAR_COLOR);
     psp_gfx_gu_device_clear_display_borders(display);
-    sceGuScissor(0, 0, display->framebuffer_width, display->framebuffer_height);
+    sceGuScissor(display->viewport_x, display->viewport_y, display->viewport_width, display->viewport_height);
     psp_gfx_gu_device_set_viewport(display);
     return 1;
 }
@@ -370,6 +387,12 @@ int PspGfxGuDevice_Submit(void) {
         PspGfxGuDevice_AbortHudSublist();
     }
 
+    if (!sKeepsList) {
+        int used = sceGuCheckList();
+
+        // leave space for the finish commands and keep the next list on its own cache line
+        sFreshWords = used < 0 ? PSP_GU_LIST_WORDS : ((u32) used / sizeof(sGuList[0]) + 47U) & ~15U;
+    }
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_FINISH_SYNC);
     listResult = sceGuFinish();
     sFrameActive = 0;
@@ -444,12 +467,12 @@ int PspGfxGuDevice_CanAppendOverlay(u32 bytes) {
     int used;
     if (!sReady || !sFrameActive) return 0;
     used = sceGuCheckList();
-    return used >= 0 && (u32)used <= sizeof(sGuList) && bytes <= sizeof(sGuList) - (u32)used;
+    return used >= 0 && (u32)used <= gPspGfxGuListBytes && bytes <= gPspGfxGuListBytes - (u32)used;
 }
 
 u32 PspGfxGuDevice_ActiveListBytes(void) {
     if (!sHudCapturing) {
-        return (u32) sizeof(sGuList);
+        return gPspGfxGuListBytes;
     }
     return sSublistWords > PSP_GU_HUD_SUBLIST_GUARD
                ? (u32) ((sSublistWords - PSP_GU_HUD_SUBLIST_GUARD) * sizeof(unsigned int))

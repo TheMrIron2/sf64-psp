@@ -439,9 +439,95 @@ const PspGfxVertex* PspGfxRetainedSource_GetColorVertices(u32 slot) {
     return vertices;
 }
 
-void PspGfxRetainedSource_Prepare(void) {
+static const Gfx* sRetainedMoved[4];
+
+void PspRenderer_MeshMoved(const Gfx* list) {
+    u32 i;
+
+    for (i = 0; i < ARRAY_COUNT(sRetainedMoved) - 1 && sRetainedMoved[i] && sRetainedMoved[i] != list; i++) {}
+    sRetainedMoved[i] = list;
+}
+
+#define RETAINED_MOVE(stream, type, x, y, z) \
+    if (program->stream) { \
+        type* out = (type*) program->stream; \
+        for (i = 0; i < count; i++) { \
+            out[i].x = moved.vertices[i].position[0]; \
+            out[i].y = moved.vertices[i].position[1]; \
+            out[i].z = moved.vertices[i].position[2]; \
+        } \
+        PspGfxBackendGu_SealMeshData(out, count * sizeof(type)); \
+    }
+
+// the order of the vertices only depends on the commands so every position keeps its place
+static int psp_gfx_retained_move(u32 slot) {
+    PspGfxRetainedProgram* program = sRetainedPrograms[slot];
+    PspGfxDlRetainedCache* cache = sRetainedCaches[slot];
+    n64psp_mesh_command commands[N64PSP_MESH_COMMAND_LIMIT];
+    n64psp_mesh_packet moved;
+    n64psp_mesh* mesh;
+    void* storage = NULL;
+    u32 i, axis, count;
+    size_t bytes;
+    int grew = 0;
+
+    mesh = malloc(sizeof(*mesh));
+    if (!mesh) return 0;
+    for (i = 0; i < sRetainedSources[slot].count; i++) {
+        commands[i].w0 = sRetainedSources[slot].commands[i].words.w0;
+        commands[i].w1 = sRetainedSources[slot].commands[i].words.w1;
+    }
+    if (n64psp_mesh_build(mesh, commands, sRetainedSources[slot].count, 1, psp_gfx_dl_retained_resolve, NULL) &&
+        (bytes = n64psp_mesh_packet_bytes(mesh)) != 0 && (storage = memalign(16, bytes)) != NULL &&
+        n64psp_mesh_packet_pack(&moved, storage, bytes, mesh) && moved.vertex_count == cache->mesh.vertex_count) {
+        count = moved.stream_count;
+        for (i = 0; i < moved.vertex_count; i++) {
+            for (axis = 0; axis < 3; axis++) {
+                float value = moved.vertices[i].position[axis];
+
+                cache->mesh.vertices[i].position[axis] = moved.vertices[i].position[axis];
+                if (value < cache->bounds[0][axis]) {
+                    cache->bounds[0][axis] = value;
+                    grew = 1;
+                } else if (value > cache->bounds[1][axis]) {
+                    cache->bounds[1][axis] = value;
+                    grew = 1;
+                }
+            }
+        }
+        RETAINED_MOVE(posUvVertices, PspGfxGuPosUvVertex, x, y, z)
+        RETAINED_MOVE(decalVertices, PspGfxVertex, x, y, z)
+        RETAINED_MOVE(colorVertices, PspGfxVertex, x, y, z)
+        RETAINED_MOVE(geVertices, PspGfxGuLitVertex, x, y, z)
+        RETAINED_MOVE(opaqueGeVertices, PspGfxGuLitVertex, x, y, z)
+        RETAINED_MOVE(cpuVertices, PspGfxRetainedCpuVertex, x, y, z)
+        for (axis = 0; axis < 3; axis++) {
+            program->boundsCenter[axis] = (cache->bounds[0][axis] + cache->bounds[1][axis]) * 0.5f;
+            program->boundsExtent[axis] = (cache->bounds[1][axis] - cache->bounds[0][axis]) * 0.5f + 1.0f;
+        }
+    }
+    free(storage);
+    free(mesh);
+    return grew;
+}
+
+// returns whether any mesh now reaches further than before
+int PspGfxRetainedSource_Prepare(void) {
+    u32 i, count;
+    int grew = 0;
+
+    // the last image is complete so the buffers can change
+    for (i = 0; i < ARRAY_COUNT(sRetainedMoved) && sRetainedMoved[i]; i++) {
+        u32 slot = PspGfxRetainedSource_Find(sRetainedMoved[i], &count);
+
+        if (slot != PSP_RETAINED_CACHE_SLOTS && sRetainedBuilt[slot] > 0 && sRetainedPrograms[slot]) {
+            grew |= psp_gfx_retained_move(slot);
+        }
+        sRetainedMoved[i] = NULL;
+    }
     sRetainedCallerLevels = 0;
     sRetainedStats = (PspGfxDlRetainedStats) { 0 };
+    return grew;
 }
 
 PspGfxDlRetainedCache* PspGfxRetainedSource_Get(u32 slot) {

@@ -581,6 +581,26 @@ typedef struct {
 } PspGfxDlContext;
 
 static PspGfxDlContext sPspGfxDlContext;
+
+// commands with effects outside the list and the saved state end a replay run
+#if PSP_GFX_BACKEND_GU
+// kept on one cache line because every matrix load touches it
+static struct {
+    const Gfx* first;
+    const Mtx* matrix;
+    u32* list;
+    u32 drawsAtStart, meshDraws;
+    const Gfx* savedNext;
+    u32* savedList;
+    u16 savedPatch, patch, patchCount, count;
+    u16 region, sinceSaved;
+    u8 mode, mixed, open, ready, likely, saved;
+} sRun __attribute__((aligned(64)));
+#define RUNS_MIXED() (sRun.mixed = 1)
+#else
+#define RUNS_MIXED() ((void) 0)
+#endif
+
 #if PSP_GFX_BACKEND_GU
 static PspGfxGuMeshLighting sPspGfxDlRetainedLighting;
 static int sPspGfxDlRetainedLightingValid;
@@ -5784,6 +5804,12 @@ static void psp_gfx_dl_classify_combine(u32 mux0, u32 mux1, PspGfxDlCombineMode*
                                                   G_ACMUX_ENVIRONMENT, G_ACMUX_TEXEL0, G_ACMUX_ENVIRONMENT))) {
         *mode = PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND;
         *usesTextureAlpha = 1;
+    } else if (psp_gfx_dl_combine_cycle0_matches(mux0, mux1, G_CCMUX_PRIMITIVE, G_CCMUX_ENVIRONMENT,
+                                                 G_CCMUX_TEXEL0, G_CCMUX_ENVIRONMENT, G_ACMUX_0, G_ACMUX_0,
+                                                 G_ACMUX_0, G_ACMUX_TEXEL0)) {
+        // the game always sets a solid primitive alpha for this mode
+        *mode = PSP_GFX_DL_COMBINE_ENV_TEX_PRIM_ALPHA_BLEND;
+        *usesTextureAlpha = 1;
     } else {
         *mode = PSP_GFX_DL_COMBINE_UNKNOWN;
         *usesTextureAlpha = 1;
@@ -6086,6 +6112,8 @@ static void psp_gfx_dl_handle_move_word(PspGfxDlContext* ctx, const Gfx* gfx) {
         u32 segment = offset >> 2;
 
         if (segment < ARRAY_COUNT(ctx->segments)) {
+            // later draws would resolve through the old address on a replay
+            RUNS_MIXED();
             ctx->segments[segment] = gfx->words.w1;
         }
         return;
@@ -6496,6 +6524,9 @@ static __attribute__((noinline)) void psp_gfx_dl_submit_hud_gauges(PspGfxDlConte
 #endif
 
 #include "src/psp/gfx/gfx_psp_native_assets.inc.c"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_replay_runs.inc.c"
+#endif
 #include "src/psp/gfx/gfx_psp_retained_mesh.inc.c"
 
 static void psp_gfx_dl_set_hud_anchor(const Gfx* param) {
@@ -6517,6 +6548,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #include "gfx_psp_aquas_particles.inc.c"
 #include "gfx_psp_titania_dust.inc.c"
 #include "gfx_psp_skinned.inc.c"
+#include "src/psp/gfx/gfx_psp_retained_chain.inc.c"
 #endif
 
 #if PSP_GFX_BACKEND_GU && !PROFILE_HW_COUNTERS
@@ -6980,6 +7012,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
                 continue;
             }
             if (cmd->words.w0 == PSP_DYNAFLOOR_BIND) {
+                RUNS_MIXED();
                 sActiveDynaFloor = (const PspDynaFloorPool*) cmd->words.w1;
                 continue;
             }
@@ -7018,21 +7051,25 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #endif
             if (PSP_RENDERER_DL_MARKER_ID(cmd->words.w1) == PSP_RENDERER_DL_MARKER_STARFIELD) {
     psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+                RUNS_MIXED();
                 PspStarfield_DrawPending();
                 continue;
             }
             if (PSP_RENDERER_DL_MARKER_ID(cmd->words.w1) == PSP_RENDERER_DL_MARKER_HISTORY_BEGIN) {
                 psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+                RUNS_MIXED();
                 PspGfxBackend_BeginReplayCache();
                 continue;
             }
             if (PSP_RENDERER_DL_MARKER_ID(cmd->words.w1) == PSP_RENDERER_DL_MARKER_HISTORY_END) {
                 psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+                RUNS_MIXED();
                 PspGfxBackend_EndReplayCache();
                 continue;
             }
             if (PSP_RENDERER_DL_MARKER_ID(cmd->words.w1) == PSP_RENDERER_DL_MARKER_HISTORY_REPLAY) {
                 psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+                RUNS_MIXED();
                 PspGfxBackend_ReplayCache();
                 continue;
             }
@@ -7344,6 +7381,16 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
                 u32 texturePrefix = ((cmd->words.w0 & 0xFFF0u) == PSP_RENDERER_DL_REUSE_TEXTURE_TAG)
                                         ? cmd->words.w0 & 0xFu : 0;
 
+#if !PROFILE_HW_COUNTERS && !PSP_RENDERER_DIAGNOSTICS && !PSP_ORIGINAL_FOG
+                if (depth == 0) {
+                    const Gfx* next = psp_gfx_dl_retained_chain(ctx, cmd);
+
+                    if (next) {
+                        pc = next;
+                        continue;
+                    }
+                }
+#endif
                 if (texturePrefix < 5 || texturePrefix > 8) texturePrefix = 0;
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
                 if (ctx->worldRegion && gWorldStats.corneriaTrial == WORLD_CORNERIA_LOG)
@@ -7391,11 +7438,32 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 
         if (opcode == PSP_GFX_OP_F3D_MTX) {
+            RUNS_MIXED();
             psp_gfx_dl_handle_mtx(ctx, cmd, 0);
             continue;
         }
 
         if (opcode == PSP_GFX_OP_PORT_MTXF) {
+#if PSP_GFX_BACKEND_GU
+            if (sRun.mode) {
+                const Gfx* next = runs_matrix(ctx, cmd, depth);
+
+                if (next) {
+                    pc = next;
+                    continue;
+                }
+            }
+#if !PROFILE_HW_COUNTERS && !PSP_RENDERER_DIAGNOSTICS && !PSP_ORIGINAL_FOG
+            if (depth == 0 && PspGfxBackend_IsGu()) {
+                const Gfx* next = psp_gfx_dl_retained_chain(ctx, cmd);
+
+                if (next) {
+                    pc = next;
+                    continue;
+                }
+            }
+#endif
+#endif
             psp_gfx_dl_handle_mtx(ctx, cmd, 1);
             continue;
         }
@@ -7420,6 +7488,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 
         if (opcode == PSP_GFX_OP_F3D_POPMTX) {
+            RUNS_MIXED();
             psp_gfx_dl_handle_pop_mtx(ctx);
             continue;
         }
@@ -7557,6 +7626,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         }
 
         if (opcode == G_SETSCISSOR) {
+            RUNS_MIXED();
             psp_gfx_dl_handle_set_scissor(ctx, cmd);
             continue;
         }
@@ -7924,7 +7994,12 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
 #ifndef WORLD_GE_LEGACY
     sActiveDynaFloor = NULL;
 #endif
+#if !PROFILE_HW_COUNTERS && !PSP_RENDERER_DIAGNOSTICS && !PSP_ORIGINAL_FOG
+    // the chain keeps its own copy of the bounds
+    if (PspGfxBackend_IsGu() && PspGfxRetainedSource_Prepare()) chain_reset();
+#else
     if (PspGfxBackend_IsGu()) PspGfxRetainedSource_Prepare();
+#endif
 #endif
     psp_gfx_dl_reset_context(ctx);
     ctx->taskIndex = taskIndex;
@@ -7954,10 +8029,12 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
 #endif
 #if PSP_GFX_BACKEND_GU
     retained_replay_begin(dl);
+    runs_begin(dl);
 #endif
     psp_gfx_dl_run_internal(ctx, dl, 0);
 #if PSP_GFX_BACKEND_GU
     retained_replay_end();
+    runs_end();
 #ifndef WORLD_GE_LEGACY
     psp_hud_sublist_reset_frame();
 #endif

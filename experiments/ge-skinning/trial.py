@@ -68,7 +68,7 @@ edit("renderer_bridge", '#include "experiments/frame-pacing/trace.inc.c"', trace
 """))
 
 skinned = Path("src/psp/gfx/gfx_psp_skinned.inc.c").read_text()
-for old, count in (("    PspGfxBackendGu_SetBone(0, &root->m[0][0]);\n", "gSkinnedDraws"),
+for old, count in (("    drawsBefore = gPspGfxGuDraws;\n", "gSkinnedDraws"),
                    ("        skinned_restore(ctx, model, matrices, depth);\n", "gSkinnedFallbacks")):
     assert skinned.count(old) == 1
     skinned = skinned.replace(old, f"        {count}++;\n" + old)

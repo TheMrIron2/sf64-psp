@@ -5,7 +5,9 @@
 
 int PspGfxGuDevice_Init(void);
 int PspGfxGuDevice_IsReady(void);
-int PspGfxGuDevice_BeginFrame(void);
+int PspGfxGuDevice_CanKeepList(void);
+int PspGfxGuDevice_BeginFrame(int keepList);
+extern u32 gPspGfxGuListBytes;
 int PspGfxGuDevice_Submit(void);
 int PspGfxGuDevice_CanAppendOverlay(u32 bytes);
 int PspGfxGuDevice_Present(void);

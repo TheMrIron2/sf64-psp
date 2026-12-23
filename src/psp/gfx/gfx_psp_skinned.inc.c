@@ -445,7 +445,7 @@ static __attribute__((noinline)) void psp_gfx_dl_submit_skinned(PspGfxDlContext*
     PspGfxDrawState state = { 0 };
     const Matrix* root;
     float side;
-    u32 pass, first, i, flags;
+    u32 pass, first, i, flags, drawsBefore;
 
     if (id >= PSP_SKINNED_MODELS || phase >= PSP_SKINNED_PHASES) return;
     model = &sSkinnedModels[id];
@@ -479,15 +479,18 @@ static __attribute__((noinline)) void psp_gfx_dl_submit_skinned(PspGfxDlContext*
     state.fogEnd = sRetainedFogCache.end;
     state.projectionMatrix = &ctx->projection[0][0];
     state.projectionSerial = ctx->projectionSerial;
-    state.texture = PspGfxGuTexture_Resident(atlas->pixels, atlas->size, atlas->size, GU_PSM_5551);
+    atlas->texture = PspGfxGuTexture_Place(atlas->texture, atlas->pixels, atlas->size, atlas->size);
+    state.texture = atlas->texture;
     state.textureEnv = PSP_GFX_TEX_MODULATE;
     state.wrapS = state.wrapT = PSP_GFX_WRAP_CLAMP;
     state.alphaTest = psp_gfx_dl_alpha_test_enabled(ctx);
     flags = SKINNED_FLAGS | GU_WEIGHTS(model->boneCount);
 
-    PspGfxBackendGu_SetBone(0, &root->m[0][0]);
-    for (i = 1; i < model->boneCount; i++) {
-        PspGfxBackendGu_SetBone(i, &skinned_resolve(&matrices[i], &bone)->m[0][0]);
+    drawsBefore = gPspGfxGuDraws;
+    for (i = 0; i < model->boneCount; i++) {
+        u32* words = PspGfxBackendGu_SetBone(i, &(i ? skinned_resolve(&matrices[i], &bone) : root)->m[0][0]);
+
+        if (sRun.mode == RUNS_RECORD) runs_patch(words, &matrices[i], 0.0f, RUNS_BONE);
     }
     for (pass = 0, first = 0; pass < SKINNED_PASSES; first = model->passEnd[pass++]) {
         u32 moving = pass == SKINNED_LIT ? model->movingCount : 0;
@@ -506,6 +509,7 @@ static __attribute__((noinline)) void psp_gfx_dl_submit_skinned(PspGfxDlContext*
                                          flags, &state, NULL, 0, 0);
         }
     }
+    sRun.meshDraws += gPspGfxGuDraws - drawsBefore;
     psp_gfx_dl_mark_effective_material_dirty(ctx);
     ctx->effectiveDepth.dirty = 1;
     ctx->effectiveFog.dirty = 1;

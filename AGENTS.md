@@ -8,9 +8,9 @@ Graphics interpretation should remain backend-neutral. Fix N64 graphics semantic
 Reusable PSP-optimised N64 functionality belongs in n64psp.
 
 Ignore other regions' assets and source trees (EU, JP) and `tools/`, unless requested.
-When writing comments in code, please keep them concise (1 line, 2 lines max) and without punctuation or jargon.
+When writing comments in code, please keep them concise (1 line, 2 lines max), lower case, and without punctuation or jargon.
 
-When a suitable opportunity to commit appears, mention it, and I will do so. Don't commit anything yourself; allow me to review. Convert any CRLF to LF.
+When a suitable opportunity to commit appears, mention it, and I will do so. Don't push anything yourself; allow me to review. Convert any CRLF to LF.
 When a Makefile option has been proven good, promote it to default and bin its Makefile flag to avoid bloat.
 include/mods.h is a local debug configuration file. Preserve its current working-tree contents.
 
@@ -60,7 +60,7 @@ Physical PSP hardware is the primary optimisation target. Preserve a functional 
 ## Validation
 
 - Use 16:9 at 480 × 272 as the primary PSP performance qualification configuration. Use 4:3 for basic regression checks.
-- Build the PSP target after changes. (You may use -j$(nproc) to compile faster)
+- Build only the unified PSP target after changes; it contains all backends and settings. (You may use -j$(nproc) to compile faster)
 - Report exact commands run.
 - Provide a short PSP hardware test checklist where relevant.
 

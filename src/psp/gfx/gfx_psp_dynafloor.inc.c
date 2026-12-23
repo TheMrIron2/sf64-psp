@@ -88,7 +88,7 @@ static __attribute__((noinline)) int psp_dynafloor_render(PspGfxDlContext* ctx, 
     PspDynaFloorFallback fallbacks[PSP_DYNAFLOOR_CELLS * PSP_DYNAFLOOR_GROUPS];
     unsigned fallbackCount = 0;
     unsigned r, g, i;
-    int fullClass, savedScissor, cullBack;
+    int fullClass, cullBack;
     u16* indices = NULL;
     unsigned indexCount = 0;
 
@@ -159,17 +159,17 @@ static __attribute__((noinline)) int psp_dynafloor_render(PspGfxDlContext* ctx, 
     cullBack = (ctx->geometryMode & G_CULL_BACK) != 0;
 
     if (fullClass == TITANIA_NATIVE) {
-        if (!PspGfxBackendGu_BeginTerrain(&state, lighting, &uv, &savedScissor)) return 0;
+        if (!PspGfxBackendGu_BeginTerrain(&state, lighting, &uv)) return 0;
         PspGfxBackendGu_DrawTerrainTriangles(pool->vertices, sDynaFloorIndices, PSP_DYNAFLOOR_INDICES,
                                              &ctx->alignedMatrices.modelview.m[0][0], cullBack);
-        PspGfxBackendGu_EndTerrain(savedScissor);
+        PspGfxBackendGu_EndTerrain();
         ctx->stats.commandCount += 715;
         return 1;
     }
 
     indices = PspGfxBackendGu_AllocateMeshVertices(PSP_DYNAFLOOR_INDICES, 2, sizeof(*indices));
     if (!indices) return 0;
-    if (!PspGfxBackendGu_BeginTerrain(&state, lighting, &uv, &savedScissor)) return 0;
+    if (!PspGfxBackendGu_BeginTerrain(&state, lighting, &uv)) return 0;
 
     for (r = 0; r < PSP_DYNAFLOOR_CELLS; r++) {
         int rowClass = psp_titania_classify(&pool->rows[r], &transform, side);
@@ -197,7 +197,7 @@ static __attribute__((noinline)) int psp_dynafloor_render(PspGfxDlContext* ctx, 
         PspGfxBackendGu_DrawTerrainTriangles(pool->vertices, indices, indexCount,
                                              &ctx->alignedMatrices.modelview.m[0][0], cullBack);
     }
-    PspGfxBackendGu_EndTerrain(savedScissor);
+    PspGfxBackendGu_EndTerrain();
 
     for (i = 0; i < fallbackCount; i++) {
         psp_dynafloor_compat_group(ctx, pool, fallbacks[i].row, fallbacks[i].group);
@@ -562,6 +562,7 @@ static __attribute__((noinline)) const Gfx* psp_hud_sublist_begin(PspGfxDlContex
         return pc;
     }
     psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
+    runs_finish(ctx, pc - 1);
     texEpoch = PspGfxGuTexture_GetEvictEpoch();
     widescreen = PspDisplay_IsWidescreen();
     quality = (int) PspSettings_GetActiveGraphicsQuality();

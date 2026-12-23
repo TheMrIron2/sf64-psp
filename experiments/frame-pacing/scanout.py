@@ -96,6 +96,12 @@ def summarize(path, tick=None):
             if not b:
                 raise ValueError("failed render")
             task = None
+    # an early tick can end the capture while the last image waits for the screen
+    if task is not None and len(samples) == len(swaps) + 1:
+        samples.popitem()
+        while len(ready) > len(samples):
+            ready.popitem()
+        task = None
     if task is not None or len(samples) != len(swaps) or [s[4] for s in swaps] != list(samples):
         raise ValueError("incomplete GU trace")
     if acquisitions and (len(acquisitions) != len(swaps) or list(ready) != list(samples)):

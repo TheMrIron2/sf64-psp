@@ -1437,6 +1437,51 @@ int PspGfxGuTexture_Create(const PspGfxTextureRequest* request, PspGfxTextureRes
 #endif
     return 1;
 }
+
+PspGfxTextureHandle PspGfxGuTexture_Place(PspGfxTextureHandle current, const void* pixels, u32 width, u32 height) {
+    u32 dataBytes = width * height * 2U;
+    PspGfxGuTextureEntry* entry;
+    PspGfxTextureHandle handle;
+    void* data;
+    void* cached;
+    u32 arenaOffset;
+    int index;
+
+    // the pixels are checked because generations restart with the device
+    if (PspGfxGuTexture_IsHandleValid(current) &&
+        (current.opaque[0] == ~0U || sPspGfxGuTextureEntries[current.opaque[0] - 1].pixels == pixels)) {
+        return current;
+    }
+    index = psp_gfx_gu_texture_reserve_arena_entry(dataBytes, PSP_GFX_GU_TEXTURE_STORAGE_EDRAM, &data, &arenaOffset);
+    if (index < 0) return PspGfxGuTexture_Resident(pixels, width, height, GU_PSM_5551);
+    cached = psp_gfx_gu_texture_edram_cached_alias(data);
+    memcpy(cached, pixels, dataBytes);
+    sceKernelDcacheWritebackRange(cached, dataBytes);
+
+    entry = &sPspGfxGuTextureEntries[index];
+    entry->pixels = pixels;
+    entry->format = PSP_GFX_TEXTURE_RGBA16;
+    entry->width = entry->uploadWidth = width;
+    entry->height = entry->uploadHeight = height;
+    entry->data = data;
+    entry->dataBytes = dataBytes;
+    entry->psm = GU_PSM_5551;
+    entry->storage = PSP_GFX_GU_TEXTURE_STORAGE_EDRAM;
+    entry->arenaAllocated = 1;
+    entry->arenaOffset = arenaOffset;
+    entry->generation = psp_gfx_gu_texture_next_generation();
+    entry->valid = 1;
+    sPspGfxGuTextureUsedBytes += dataBytes;
+    sPspGfxGuTextureEdramUsedBytes += dataBytes;
+    sPspGfxGuTextureValidEntries++;
+    psp_gfx_gu_texture_touch(entry);
+    handle.opaque[0] = (u32) index + 1;
+    handle.opaque[1] = entry->generation;
+    handle.opaque[2] = (u32) entry->format + 1;
+    handle.opaque[3] = entry->generation;
+    return handle;
+}
+
 void PspGfxGuTexture_InvalidateRgba16(const u16* pixels) {
     u32 i;
 

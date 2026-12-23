@@ -23,7 +23,7 @@ typedef char PspGfxDlRetainedPrefixCheck[
 ];
 
 extern PspGfxDlRetainedStats sRetainedStats;
-void PspGfxRetainedSource_Prepare(void);
+int PspGfxRetainedSource_Prepare(void);
 PspGfxDlRetainedCache* PspGfxRetainedSource_Get(u32 slot);
 
 typedef n64psp_lit_stream_src PspGfxRetainedCpuVertex;

@@ -178,7 +178,7 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
     PspTitaniaStrip strip;
     unsigned row, i;
     u16* indices;
-    int savedScissor, bound;
+    int bound;
 
     if (!PspTitaniaTerrain_Enabled() || !ctx->hasProjection || !ctx->hasModelview ||
         psp_gfx_dl_has_subviewport(ctx) || ctx->modelviewStackDepth >= PSP_GFX_DL_MTX_STACK_DEPTH ||
@@ -227,7 +227,7 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
     psp_gfx_dl_apply_rsp_viewport(ctx, &state);
     uv = (PspGfxGuMeshUv) {ctx->textureUvMulS, ctx->textureUvMulT, ctx->textureUvAddS, ctx->textureUvAddT};
 
-    bound = PspGfxBackendGu_BeginTerrain(&state, lighting, &uv, &savedScissor);
+    bound = PspGfxBackendGu_BeginTerrain(&state, lighting, &uv);
     if (!bound) return psp_titania_reject(6);
 
     ctx->stats.commandCount++;
@@ -293,7 +293,7 @@ static __attribute__((noinline)) int psp_titania_render(PspGfxDlContext* ctx, co
     }
 
     if (strip.count) psp_titania_draw_strip(pool->vertices, &strip, &baseMv[0][0]);
-    PspGfxBackendGu_EndTerrain(savedScissor);
+    PspGfxBackendGu_EndTerrain();
 
     if (fallbackCount) {
         unsigned prevRow = PSP_TITANIA_ROWS;

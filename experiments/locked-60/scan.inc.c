@@ -1,0 +1,112 @@
+__asm__(".pushsection .text\n.set push\n.set noreorder\n.include \"pspstub.s\"\n"
+        "STUB_START \"Pace60\",0x40090000,0x00020005\n"
+        "STUB_FUNC 0xBBCF5050,Sampler_Start\nSTUB_FUNC 0xF97D3843,Sampler_Stop\nSTUB_END\n"
+        ".set pop\n.popsection\n");
+
+enum { SIXTY_TICKS = 16384, SIXTY_SAMPLES = 98304 };
+
+typedef struct {
+    u16 tick, sim, fresh, replay, replays, missed;
+} SixtyTick;
+
+typedef struct {
+    u32 pc, tag;
+} SixtySample;
+
+static SixtyTick sSixtyTicks[SIXTY_TICKS];
+static SixtySample sSixtySample[SIXTY_SAMPLES];
+static unsigned sSixtyCount;
+static volatile u32 sSixtyTag __attribute__((aligned(64)));
+static int sSixtyLevel, sSixtyStart, sSixtySamples, sSixtyResult;
+
+int Sampler_Start(SixtySample* out, u32 limit, const volatile u32* tag, u32 period);
+int Sampler_Stop(void);
+
+static void Sixty_Start(void) {
+    if (sPaceOptions & (1u << 20)) {
+        SceUID id = sceKernelLoadModule("host0:/frame-pacing/sampler.prx", 0, NULL);
+        int status;
+
+        sSixtyResult = id;
+        if (id < 0) return;
+        sSixtyResult = sceKernelStartModule(id, 0, NULL, &status, NULL);
+        if (sSixtyResult < 0) return;
+        // a prime period avoids locking to the refresh
+        sSixtyResult = Sampler_Start(sSixtySample, SIXTY_SAMPLES, &sSixtyTag, 197);
+    }
+}
+
+static void Sixty_Stop(void) {
+    if (sSixtyResult) {
+        FILE* file = fopen("host0:/samples.bin", "wb");
+        // the link address of this function gives the module base
+        u32 base = (u32) (uintptr_t) Pace_BootLevel;
+
+        sSixtySamples = Sampler_Stop();
+        if (file) {
+            fwrite(&base, 4, 1, file);
+            fwrite(&base, 4, 1, file);
+            fwrite(sSixtySample, sizeof(SixtySample), sSixtySamples, file);
+            fclose(file);
+        }
+    }
+    if (sPaceOptions & 256) {
+        FILE* file = fopen("host0:/scan.bin", "wb");
+
+        if (file) {
+            fwrite(sSixtyTicks, sizeof(SixtyTick), sSixtyCount, file);
+            fclose(file);
+        }
+    }
+}
+
+// keep one row for each tick and mark the stage for the sampler
+static int Sixty_Note(unsigned at, unsigned event, unsigned a, unsigned c, unsigned d) {
+    static unsigned simAt, renderAt, tick, replay, shown;
+    SixtyTick* row = sSixtyCount ? &sSixtyTicks[sSixtyCount - 1] : NULL;
+
+    if (!gPaceActive) return 1;
+    switch (event) {
+        case PACE_SIM_BEGIN:
+            simAt = at;
+            sSixtyTag = ((c + 1) << 4) | 1;
+            break;
+        case PACE_SIM_END:
+            sSixtyTag = c << 4;
+            if (simAt && sSixtyCount < SIXTY_TICKS) {
+                sSixtyTicks[sSixtyCount++] = (SixtyTick) { .tick = c, .sim = (at - simAt) / 10 };
+            }
+            break;
+        case PACE_DISPATCH:
+            tick = d;
+            replay = c;
+            break;
+        case PACE_RENDER_BEGIN:
+            renderAt = at;
+            sSixtyTag = (tick << 4) | (replay ? 6 : 2);
+            break;
+        case PACE_GE_WAIT_END:
+            sSixtyTag = tick << 4;
+            if (row && row->tick == (u16) tick && renderAt) {
+                if (replay) {
+                    row->replay += (at - renderAt) / 10;
+                    row->replays++;
+                } else {
+                    row->fresh = (at - renderAt) / 10;
+                }
+            }
+            break;
+        case PACE_VBLANK:
+            // the same picture on two refreshes is a missed frame
+            if (row && d == shown) row->missed++;
+            shown = d;
+            break;
+    }
+    return (sPaceOptions & 256) != 0;
+}
+
+// the level under test and the distance it starts from
+int Sixty_Level(int* start) {
+    *start = sSixtyStart;
+    return sPaceMode == 'N' ? sSixtyLevel : -1;
+}

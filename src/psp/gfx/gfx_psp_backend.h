@@ -324,11 +324,11 @@ int PspGfxBackendGu_BeginStaticMesh(u32 draws);
 int PspGfxBackendGu_MeshViewportSupported(PspGfxViewportPolicy policy);
 int PspGfxBackendGu_TerrainGuardLimits(PspGfxViewportPolicy policy, float side[2]);
 int PspGfxBackendGu_BeginTerrain(const PspGfxDrawState* state, const PspGfxGuMeshLighting* lighting,
-                                 const PspGfxGuMeshUv* uv, int* savedScissor);
+                                 const PspGfxGuMeshUv* uv);
 void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, const u16* indices, u32 count, const float* modelview);
 void PspGfxBackendGu_DrawTerrainTriangles(const void* vertices, const u16* indices, u32 count, const float* modelview,
                                           int cullBack);
-void PspGfxBackendGu_EndTerrain(int savedScissor);
+void PspGfxBackendGu_EndTerrain(void);
 int PspGfxBackendGu_MeshSideClipSupported(PspGfxViewportPolicy viewport);
 void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 count,
                              const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,
@@ -337,7 +337,14 @@ int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* mod
                                   const PspGfxGuMeshLighting* lighting);
 void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 count, int flags,
                                   const PspGfxDrawState* state, const PspGfxGuMeshUv* uv, int hasColor, u32 color);
-void PspGfxBackendGu_SetBone(u32 index, const float* matrix);
+u32* PspGfxBackendGu_SetBone(u32 index, const float* matrix);
+extern u32* gPspGfxGuModelWords;
+extern u32 gPspGfxGuDraws;
+void PspGfxBackendGu_WriteWord(u32 word);
+u32* PspGfxBackendGu_ListPosition(void);
+void PspGfxBackendGu_BeginRun(void);
+void PspGfxBackendGu_PatchMatrix(u32* words, const float* matrix, float depthBias, u32 command);
+void PspGfxBackendGu_CallRun(const u32* list, u32* end);
 void PspGfxBackendGu_DrawPersistentSprites(const PspGfxVertex* vertices, u32 vertexCount,
                                            const PspGfxDrawState* state);
 void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);

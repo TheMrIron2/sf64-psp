@@ -102,6 +102,10 @@ def capture(path, full):
     frames = actor["presentations"](rows)
     ready = [r[0] for r in rows if r[1] == E.ACQUIRE_BEGIN]
     swaps, display = swaps_and_display(rows)
+    # the capture can end while the last image waits for the screen
+    counts = len(frames), len(ready), len(swaps)
+    if max(counts) - min(counts) == 1:
+        frames, ready, swaps = (x[:min(counts)] for x in (frames, ready, swaps))
     if len(ready) != len(frames) or len(swaps) != len(frames):
         raise ValueError("incomplete frame")
     selected = {}

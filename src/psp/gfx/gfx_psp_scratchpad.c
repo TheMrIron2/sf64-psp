@@ -151,12 +151,12 @@ static void scratchpad_shutdown(void) {
     sReady = 0;
 }
 
-int __real_PspGfxGuDevice_BeginFrame(void);
+int __real_PspGfxGuDevice_BeginFrame(int keepList);
 int __real_PspGfxGuDevice_Submit(void);
 void __real_PspGfxGuDevice_Shutdown(void);
 
-int __wrap_PspGfxGuDevice_BeginFrame(void) {
-    int result = __real_PspGfxGuDevice_BeginFrame();
+int __wrap_PspGfxGuDevice_BeginFrame(int keepList) {
+    int result = __real_PspGfxGuDevice_BeginFrame(keepList);
     if (result) {
         if (!sInitialized) { scratchpad_init(); sInitialized = 1; }
         scratchpad_begin();

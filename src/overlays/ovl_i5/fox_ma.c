@@ -408,27 +408,34 @@ void Macbeth_Texture_RotateZ(u8* destTex, u8* srcTex, f32 angle) {
     s32 xDest;
     s32 yDest;
 #ifdef TARGET_PSP
+    // the wheel repeats every 18 ticks so rotate each step once
+    static u8 sSteps[18][32 * 32];
+    static u8 sStepReady[18];
+    s32 step = gGameFrameCount % ARRAY_COUNT(sSteps);
+    u8* rotated = sSteps[step];
     f32 sn;
     f32 cs;
 
     destTex = SEGMENTED_TO_VIRTUAL(destTex);
-    srcTex = SEGMENTED_TO_VIRTUAL(srcTex);
-    // Rotate 32x32 wheel texture directly without 1024 matrix multiplies
-    n64psp_sincosf(M_DTOR * angle, &sn, &cs);
+    if (!sStepReady[step]) {
+        sStepReady[step] = true;
+        srcTex = SEGMENTED_TO_VIRTUAL(srcTex);
+        n64psp_sincosf(M_DTOR * angle, &sn, &cs);
+        for (i = 0; i < 32; i++) {
+            f32 y = (f32) i - 16.0f;
 
-    for (i = 0; i < 32; i++) {
-        f32 sy = (f32) i - 16.0f;
-        f32 ySn = sy * sn;
-        f32 yCs = sy * cs;
-        for (j = 0; j < 32; j++) {
-            f32 sx = (f32) j - 16.0f;
-            xDest = (s32) (sx * cs - ySn + 16.0f);
-            yDest = (s32) (sx * sn + yCs + 16.0f);
-            if ((xDest >= 0) && (xDest < 32) && (yDest >= 0) && (yDest < 32)) {
-                destTex[xDest + (yDest << 5)] = srcTex[(i << 5) + j];
+            for (j = 0; j < 32; j++) {
+                f32 x = (f32) j - 16.0f;
+
+                xDest = (s32) (x * cs + y * sn + 16.5f);
+                yDest = (s32) (y * cs - x * sn + 16.5f);
+                xDest = CLAMP(xDest, 0, 31);
+                yDest = CLAMP(yDest, 0, 31);
+                rotated[(i << 5) + j] = srcTex[(yDest << 5) + xDest];
             }
         }
     }
+    __builtin_memcpy(destTex, rotated, sizeof(sSteps[step]));
     PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, (const u16*) destTex);
 #else
     Vec3f var_fs0;

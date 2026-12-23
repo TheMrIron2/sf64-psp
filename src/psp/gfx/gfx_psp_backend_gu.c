@@ -14,6 +14,8 @@ typedef struct {
 
 extern PspGfxGuBackendList* gu_list;
 
+u32* gPspGfxGuModelWords;
+
 static inline void psp_gfx_gu_write_model_inline(const float* modelview) {
     const u32* src = (const u32*) modelview;
     u32* dst = (u32*) gu_list->current;
@@ -32,6 +34,7 @@ static inline void psp_gfx_gu_write_model_inline(const float* modelview) {
     dst[11] = 0x3B000000U | (src[13] >> 8);
     dst[12] = 0x3B000000U | (src[14] >> 8);
     gu_list->current = (unsigned int*) (dst + 13);
+    gPspGfxGuModelWords = dst + 1;
 }
 #include "src/psp/gfx/gfx_psp_gu_texture.h"
 #include "src/psp/profiler.h"
@@ -44,7 +47,6 @@ static inline void psp_gfx_gu_write_model_inline(const float* modelview) {
 
 #define PSP_GFX_GU_N64_WIDTH 320.0f
 #define PSP_GFX_GU_N64_HEIGHT 240.0f
-#define PSP_GFX_GU_LIST_BYTES (262144U * sizeof(unsigned int))
 #define PSP_GFX_GU_LIST_DRAW_RESERVE 4096U
 #define PSP_GFX_GU_DEPTH_FUNC GU_GEQUAL
 #define PSP_GFX_GU_RESERVATION_SLOTS 64
@@ -93,7 +95,7 @@ static u32 sPspGfxGuReservationFrame;
 static u32 sPspGfxGuReservationToken;
 static u32 sPspGfxGuReservationNextSlot;
 static int sPspGfxGuReservationFrameActive;
-static u32 sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
+static u32 sPspGfxGuListLimitBytes;
 static s16 sPspGfxGuHudAnchorX;
 static s16 sPspGfxGuHudAnchorY;
 static float sPspGfxGuScissorUlx;
@@ -631,7 +633,7 @@ static void psp_gfx_gu_load_identity(void) {
 }
 
 static __attribute__((noinline)) void psp_gfx_gu_on_hud_spill(void) {
-    sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
+    sPspGfxGuListLimitBytes = gPspGfxGuListBytes;
     psp_gfx_gu_state_invalidate();
 }
 
@@ -639,7 +641,7 @@ static __attribute__((noinline)) int psp_gfx_gu_spill_and_check_list(u32 bytes) 
     int checkedListBytes;
     u32 listBytes;
 
-    if (sPspGfxGuListLimitBytes == PSP_GFX_GU_LIST_BYTES) {
+    if (sPspGfxGuListLimitBytes == gPspGfxGuListBytes) {
         return 0;
     }
     PspGfxGuDevice_SpillHudSublist();
@@ -648,9 +650,9 @@ static __attribute__((noinline)) int psp_gfx_gu_spill_and_check_list(u32 bytes) 
         return 0;
     }
     listBytes = (u32) checkedListBytes;
-    return (listBytes <= PSP_GFX_GU_LIST_BYTES) &&
-           (bytes <= (PSP_GFX_GU_LIST_BYTES - listBytes)) &&
-           (PSP_GFX_GU_LIST_DRAW_RESERVE <= (PSP_GFX_GU_LIST_BYTES - listBytes - bytes));
+    return (listBytes <= gPspGfxGuListBytes) &&
+           (bytes <= (gPspGfxGuListBytes - listBytes)) &&
+           (PSP_GFX_GU_LIST_DRAW_RESERVE <= (gPspGfxGuListBytes - listBytes - bytes));
 }
 
 static void* psp_gfx_gu_alloc_vertices(u32 vertexCount, u32 vertexSize) {
@@ -692,7 +694,7 @@ static void psp_gfx_gu_count_vertex_copy(u32 bytes) {
     int checkedListBytes = sceGuCheckList();
     u32 highWater = (checkedListBytes > 0) ? (u32) checkedListBytes : 0;
 
-    PspProfiler_CountVertexStream(0, 0, 1, bytes, 0, 0, 0, PSP_GFX_GU_LIST_BYTES, highWater, 0, 0, 0, 0);
+    PspProfiler_CountVertexStream(0, 0, 1, bytes, 0, 0, 0, gPspGfxGuListBytes, highWater, 0, 0, 0, 0);
     (void) highWater;
 #endif
     (void) bytes;
@@ -703,7 +705,7 @@ static void psp_gfx_gu_count_reserved_vertex_draw(u32 vertexCount) {
     int checkedListBytes = sceGuCheckList();
     u32 highWater = (checkedListBytes > 0) ? (u32) checkedListBytes : 0;
 
-    PspProfiler_CountVertexStream(1, vertexCount, 0, 0, 0, 0, 0, PSP_GFX_GU_LIST_BYTES, highWater, 0, 0, 0, 0);
+    PspProfiler_CountVertexStream(1, vertexCount, 0, 0, 0, 0, 0, gPspGfxGuListBytes, highWater, 0, 0, 0, 0);
     (void) highWater;
 #endif
     (void) vertexCount;
@@ -722,7 +724,7 @@ void PspGfxBackendGu_BeginFrame(void) {
     }
     sPspGfxGuReservationNextSlot = 0;
     sPspGfxGuReservationFrameActive = 1;
-    sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
+    sPspGfxGuListLimitBytes = gPspGfxGuListBytes;
     sPspGfxGuScissorEnabled = 0;
 }
 
@@ -873,7 +875,7 @@ void PspGfxBackendGu_SetScissor(float ulx, float uly, float lrx, float lry) {
     y0 = display->viewport_y + (int) (uly * scaleY);
     x1 = display->viewport_x + (int) ((lrx * scaleX) + 0.5f);
     y1 = display->viewport_y + (int) ((lry * scaleY) + 0.5f);
-    if (sPspGfxGuListLimitBytes != PSP_GFX_GU_LIST_BYTES) {
+    if (sPspGfxGuListLimitBytes != gPspGfxGuListBytes) {
         PspGfxGuDevice_CheckHudCapacity(0);
     }
     sceGuScissor(x0, y0, x1 - x0, y1 - y0);
@@ -881,9 +883,18 @@ void PspGfxBackendGu_SetScissor(float ulx, float uly, float lrx, float lry) {
 }
 
 void PspGfxBackendGu_ClearScissor(void) {
+    const n64psp_display_config* display = PspDisplay_GetConfig();
+
     sPspGfxGuScissorEnabled = 0;
-    if (sPspGfxGuListLimitBytes != PSP_GFX_GU_LIST_BYTES) {
+    if (sPspGfxGuListLimitBytes != gPspGfxGuListBytes) {
         PspGfxGuDevice_CheckHudCapacity(0);
+    }
+    if (display->viewport_width != display->framebuffer_width ||
+        display->viewport_height != display->framebuffer_height) {
+        // keep world geometry out of the borders so 4:3 can use the guard band
+        sceGuScissor(display->viewport_x, display->viewport_y, display->viewport_width, display->viewport_height);
+        sceGuEnable(GU_SCISSOR_TEST);
+        return;
     }
     sceGuDisable(GU_SCISSOR_TEST);
 }
@@ -957,14 +968,8 @@ void PspGfxBackendGu_DrawTriangles(const PspGfxVertex* vertices, u32 vertexCount
 
 #if PSP_GFX_BACKEND_GU
 int PspGfxBackendGu_MeshSideClipSupported(PspGfxViewportPolicy viewport) {
-    const n64psp_display_config* display;
-    if (viewport != PSP_GFX_VIEWPORT_FULL) return 0;
-    display = PspDisplay_GetConfig();
     // The viewport and scissor keep the guard band outside the displayed image
-    return sPspGfxGuScissorEnabled ||
-           (display->viewport_x == 0 && display->viewport_y == 0 &&
-            display->viewport_width == display->framebuffer_width &&
-            display->viewport_height == display->framebuffer_height);
+    return PspGfxBackendGu_MeshViewportSupported(viewport);
 }
 
 int PspGfxBackendGu_TerrainGuardLimits(PspGfxViewportPolicy policy, float side[2]) {
@@ -986,15 +991,15 @@ static __attribute__((noinline)) int psp_gfx_gu_spill_and_check_mesh(u32 count, 
     int used;
     u32 available;
 
-    if (sPspGfxGuListLimitBytes == PSP_GFX_GU_LIST_BYTES) {
+    if (sPspGfxGuListLimitBytes == gPspGfxGuListBytes) {
         return 0;
     }
     PspGfxGuDevice_SpillHudSublist();
     used = sceGuCheckList();
-    if (!sPspGfxGuReservationFrameActive || used < 0 || (u32) used > PSP_GFX_GU_LIST_BYTES) {
+    if (!sPspGfxGuReservationFrameActive || used < 0 || (u32) used > gPspGfxGuListBytes) {
         return 0;
     }
-    available = PSP_GFX_GU_LIST_BYTES - (u32) used;
+    available = gPspGfxGuListBytes - (u32) used;
     if (count > available / vertexSize) {
         return 0;
     }
@@ -1031,7 +1036,7 @@ int PspGfxBackendGu_BeginStaticMesh(u32 draws) {
     return psp_gfx_gu_begin_mesh(0, draws, 1);
 }
 
-void PspGfxBackendGu_SetBone(u32 index, const float* matrix) {
+u32* PspGfxBackendGu_SetBone(u32 index, const float* matrix) {
     const u32* src = (const u32*) matrix;
     u32* dst = (u32*) gu_list->current;
     u32 row;
@@ -1043,6 +1048,48 @@ void PspGfxBackendGu_SetBone(u32 index, const float* matrix) {
         dst[2] = 0x2B000000U | (src[2] >> 8);
     }
     gu_list->current = (unsigned int*) dst;
+    return dst - 12;
+}
+
+void PspGfxBackendGu_WriteWord(u32 word) {
+    *gu_list->current++ = word;
+}
+
+u32* PspGfxBackendGu_ListPosition(void) {
+    return (u32*) gu_list->current;
+}
+
+void PspGfxBackendGu_BeginRun(void) {
+    psp_gfx_gu_state_invalidate();
+    sceGuTexScale(1.0f, 1.0f);
+    sceGuTexOffset(0.0f, 0.0f);
+}
+
+void PspGfxBackendGu_PatchMatrix(u32* words, const float* matrix, float depthBias, u32 command) {
+    const u32* src = (const u32*) matrix;
+    union {
+        float f;
+        u32 u;
+    } z = { matrix[14] + depthBias };
+
+    words[0] = command | (src[0] >> 8);
+    words[1] = command | (src[1] >> 8);
+    words[2] = command | (src[2] >> 8);
+    words[3] = command | (src[4] >> 8);
+    words[4] = command | (src[5] >> 8);
+    words[5] = command | (src[6] >> 8);
+    words[6] = command | (src[8] >> 8);
+    words[7] = command | (src[9] >> 8);
+    words[8] = command | (src[10] >> 8);
+    words[9] = command | (src[12] >> 8);
+    words[10] = command | (src[13] >> 8);
+    words[11] = command | (z.u >> 8);
+}
+
+void PspGfxBackendGu_CallRun(const u32* list, u32* end) {
+    *end = 0x0B000000U;
+    PspGfxGuDevice_CallSublist((const void*) ((uintptr_t) list & ~0x40000000U));
+    PspGfxBackendGu_BeginRun();
 }
 
 void PspGfxBackendGu_DrawPersistentSprites(const PspGfxVertex* vertices, u32 vertexCount,
@@ -1060,11 +1107,29 @@ void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes) {
 static __attribute__((noinline)) void psp_gfx_gu_set_mesh_lighting(const PspGfxGuMeshLighting* lighting) {
     static const int channels[] = { GU_LIGHT0, GU_LIGHT1, GU_LIGHT2, GU_LIGHT3 };
     int components = lighting->powered ? GU_POWERED_DIFFUSE : GU_AMBIENT_AND_DIFFUSE;
+    PspGfxGuMeshLighting* old = &sPspGfxGuState.meshLighting;
     u32 i;
 
     if (sPspGfxGuState.meshLightingValid &&
         ((lighting->serial != 0 && sPspGfxGuState.meshLightingSerial == lighting->serial) ||
          memcmp(&sPspGfxGuState.meshLighting, lighting, sizeof(*lighting)) == 0)) return;
+    // limbs often differ in one light only
+    if (sPspGfxGuState.meshLightingValid && old->count == lighting->count && old->powered == lighting->powered) {
+        if (old->ambient != lighting->ambient) sceGuAmbient(lighting->ambient);
+        for (i = 0; i < lighting->count; i++) {
+            const PspGfxGuMeshLight* light = &lighting->lights[i];
+
+            if (old->lights[i].x != light->x || old->lights[i].y != light->y || old->lights[i].z != light->z) {
+                ScePspFVector3 direction = { light->x, light->y, light->z };
+
+                sceGuLight(i, GU_DIRECTIONAL, components, &direction);
+            }
+            if (old->lights[i].diffuse != light->diffuse) sceGuLightColor(i, GU_DIFFUSE, light->diffuse);
+        }
+        *old = *lighting;
+        sPspGfxGuState.meshLightingSerial = lighting->serial;
+        return;
+    }
     sceGuLightMode(GU_SINGLE_COLOR);
     sceGuColorMaterial(GU_AMBIENT);
     sceGuModelColor(0, 0xFFFFFFFFU, 0xFFFFFFU, 0);
@@ -1134,6 +1199,7 @@ static __attribute__((noinline)) int psp_gfx_gu_begin_mesh_draw_slow(const PspGf
 
     sPspGfxGuState.viewModelIdentity = -1;
     psp_gfx_gu_set_matrices(state, modelview);
+    gPspGfxGuModelWords = (u32*) gu_list->current - 12;
     psp_gfx_gu_set_capability(GU_DEPTH_TEST, state->depthTest, &sPspGfxGuState.depthTestEnabled);
     if (state->depthTest && (!sPspGfxGuState.depthFunctionValid ||
                              (sPspGfxGuState.depthFunction != PSP_GFX_GU_DEPTH_FUNC))) {
@@ -1244,12 +1310,7 @@ void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 
 }
 
 int PspGfxBackendGu_BeginTerrain(const PspGfxDrawState* state, const PspGfxGuMeshLighting* lighting,
-                                 const PspGfxGuMeshUv* uv, int* savedScissor) {
-    const n64psp_display_config* display = PspDisplay_GetConfig();
-    int needsScissor = !sPspGfxGuScissorEnabled &&
-        (display->viewport_width != display->framebuffer_width ||
-         display->viewport_height != display->framebuffer_height);
-
+                                 const PspGfxGuMeshUv* uv) {
     if (sPspGfxGuReplayCapturing) psp_gfx_gu_replay_capture_failed();
     if (!psp_gfx_gu_prepare_colored_draw_with_model(state, &sPspGfxGuIdentityMatrix.x.x, 1)) return 0;
     psp_gfx_gu_set_mesh_lighting(lighting);
@@ -1261,12 +1322,6 @@ int PspGfxBackendGu_BeginTerrain(const PspGfxDrawState* state, const PspGfxGuMes
     }
     sceGuTexScale(uv->scaleS, uv->scaleT);
     sceGuTexOffset(uv->offsetS, uv->offsetT);
-    *savedScissor = -1;
-    if (needsScissor) {
-        *savedScissor = sceGuGetStatus(GU_SCISSOR_TEST);
-        sceGuScissor(display->viewport_x, display->viewport_y, display->viewport_width, display->viewport_height);
-        if (!*savedScissor) sceGuEnable(GU_SCISSOR_TEST);
-    }
     return 1;
 }
 
@@ -1297,13 +1352,7 @@ void PspGfxBackendGu_DrawTerrainTriangles(const void* vertices, const u16* indic
     psp_gfx_gu_count_reserved_vertex_draw(count);
 }
 
-void PspGfxBackendGu_EndTerrain(int savedScissor) {
-    if (savedScissor >= 0) {
-        const n64psp_display_config* display = PspDisplay_GetConfig();
-
-        sceGuScissor(0, 0, display->framebuffer_width, display->framebuffer_height);
-        if (!savedScissor) sceGuDisable(GU_SCISSOR_TEST);
-    }
+void PspGfxBackendGu_EndTerrain(void) {
     sceGuTexScale(1.0f, 1.0f);
     sceGuTexOffset(0.0f, 0.0f);
 }
@@ -1331,14 +1380,14 @@ int PspGfxBackendGu_BeginHudSublist(void) {
 int PspGfxBackendGu_EndHudSublist(void) {
     int ok = PspGfxGuDevice_EndHudSublist();
 
-    sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
+    sPspGfxGuListLimitBytes = gPspGfxGuListBytes;
     psp_gfx_gu_state_invalidate();
     return ok;
 }
 
 void PspGfxBackendGu_AbortHudSublist(void) {
     PspGfxGuDevice_AbortHudSublist();
-    sPspGfxGuListLimitBytes = PSP_GFX_GU_LIST_BYTES;
+    sPspGfxGuListLimitBytes = gPspGfxGuListBytes;
     psp_gfx_gu_state_invalidate();
 }
 

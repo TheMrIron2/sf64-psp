@@ -106,7 +106,11 @@ void PspRenderer_Init(void);
 int PspRenderer_UsesGu(void);
 void PspRenderer_LockTaskInputs(void);
 int PspRenderer_TaskInputsLocked(void);
+void PspRenderer_WaitTaskDrawn(void);
+u32 PspRenderer_GetTaskDrawUs(void);
 int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex);
+// call after moving the vertices of a mesh listed in moved_vertices
+void PspRenderer_MeshMoved(const Gfx* list);
 void PspRenderer_RecordSimulationTicks(u32 ticks);
 typedef float (*PspVisualSine)(float radians);
 PspVisualSine PspRenderer_GetVisualSine(void);

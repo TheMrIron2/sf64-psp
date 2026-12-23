@@ -26,6 +26,17 @@ typedef struct {
     f32 alpha;
 } PspFrameInterpolationPresentation;
 
+// one record keeps every field of a matrix on one cache line
+typedef struct {
+    const void* identity;
+    const void* drawSite;
+    f32 wrapPeriod;
+    u8 flags;
+    u8 world;
+    u8 view;
+    u8 wrapAxis;
+} PspFrameInterpolationMatrix;
+
 typedef struct {
     u32 simulationVi;
     u32 generation;
@@ -39,13 +50,7 @@ typedef struct {
     u8 simulationVIs;
     u8 valid;
     u8 eligible;
-    u8 flags[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
-    u8 world[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
-    u8 view[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
-    u8 wrapAxis[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
-    f32 wrapPeriod[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
-    const void* drawSite[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
-    const void* identity[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
+    PspFrameInterpolationMatrix matrices[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY] __attribute__((aligned(64)));
     u32 invalidatedPrevious[(PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY + 31) / 32];
 } PspFrameInterpolationPool;
 
@@ -59,6 +64,8 @@ static PspFrameInterpolationPool sPools[GFX_TASK_POOL_COUNT];
 static PspFrameInterpolationPresentation sPresentation = { .pool = -1, .previousPool = -1 };
 static s16 sPreviousMatrix[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
 static u32 sGeneration;
+static u32 sMatchedGeneration;
+static u32 sMatchedMismatch;
 static u32 sHistoryEpoch = 1;
 static s32 sLatestPool = -1;
 static s32 sRecordingPool = -1;
@@ -151,7 +158,7 @@ void PspFrameInterpolation_ForgetIdentity(const void* identity) {
     previous = &sPools[current->previousPool];
     // Record invalidations in the new sample so older presentations stay intact
     for (i = 0; previous->valid && (i < previous->worldEnd); i++) {
-        if (previous->identity[i] == identity) {
+        if (previous->matrices[i].identity == identity) {
             current->invalidatedPrevious[i / 32] |= 1u << (i % 32);
         }
     }
@@ -183,13 +190,13 @@ void PspFrameInterpolation_RecordMatrix(const Mtx* matrix, u32 flags, const void
 
     state = &sPools[sRecordingPool];
     world = sWorldScope && ((flags & G_MTX_PROJECTION) == 0);
-    state->flags[index] = (u8) flags;
-    state->world[index] = world;
-    state->view[index] = (gPlayerNum << 1) | (gReflectY < 0);
-    state->drawSite[index] = drawSite;
-    state->identity[index] = world ? sMatrixIdentity : NULL;
-    state->wrapAxis[index] = world ? (u8) sWrapAxis : PSP_FRAME_INTERPOLATION_WRAP_NONE;
-    state->wrapPeriod[index] = world ? sWrapPeriod : 0.0f;
+    state->matrices[index].flags = (u8) flags;
+    state->matrices[index].world = world;
+    state->matrices[index].view = (gPlayerNum << 1) | (gReflectY < 0);
+    state->matrices[index].drawSite = drawSite;
+    state->matrices[index].identity = world ? sMatrixIdentity : NULL;
+    state->matrices[index].wrapAxis = world ? (u8) sWrapAxis : PSP_FRAME_INTERPOLATION_WRAP_NONE;
+    state->matrices[index].wrapPeriod = world ? sWrapPeriod : 0.0f;
     if (world) {
         state->worldCount++;
         state->worldEnd = index + 1;
@@ -215,17 +222,17 @@ void PspFrameInterpolation_EndSimulationFrame(SPTask* task, s32 eligible) {
 }
 
 static u32 psp_frame_interpolation_bucket(const PspFrameInterpolationPool* state, u32 index) {
-    return (((uintptr_t) state->identity[index] >> 4) ^ ((uintptr_t) state->drawSite[index] >> 2) ^
-            state->view[index]) & (PSP_FRAME_INTERPOLATION_BUCKETS - 1);
+    return (((uintptr_t) state->matrices[index].identity >> 4) ^ ((uintptr_t) state->matrices[index].drawSite >> 2) ^
+            state->matrices[index].view) & (PSP_FRAME_INTERPOLATION_BUCKETS - 1);
 }
 
 static s32 psp_frame_interpolation_find_group(const PspFrameInterpolationPool* current, u32 index,
                                              const PspFrameInterpolationPool* previous,
                                              const PspFrameInterpolationMatch* matches, s32 group) {
     while (group >= 0) {
-        if ((current->identity[index] == previous->identity[group]) &&
-            (current->drawSite[index] == previous->drawSite[group]) &&
-            (current->view[index] == previous->view[group])) {
+        if ((current->matrices[index].identity == previous->matrices[group].identity) &&
+            (current->matrices[index].drawSite == previous->matrices[group].drawSite) &&
+            (current->matrices[index].view == previous->matrices[group].view)) {
             break;
         }
         group = matches[group].nextGroup;
@@ -247,7 +254,7 @@ static void psp_frame_interpolation_match_matrices(const PspFrameInterpolationPo
     }
     // Build ordered matrix chains for each object and draw site within a view
     for (i = previous->worldEnd - 1; i >= 0; i--) {
-        if (!previous->world[i] || (current->invalidatedPrevious[i / 32] & (1u << (i % 32)))) {
+        if (!previous->matrices[i].world || (current->invalidatedPrevious[i / 32] & (1u << (i % 32)))) {
             continue;
         }
         bucket = psp_frame_interpolation_bucket(previous, i);
@@ -263,7 +270,7 @@ static void psp_frame_interpolation_match_matrices(const PspFrameInterpolationPo
     }
     for (i = 0; i < current->worldEnd; i++) {
         sPreviousMatrix[i] = -1;
-        if (!current->world[i]) {
+        if (!current->matrices[i].world) {
             continue;
         }
         bucket = psp_frame_interpolation_bucket(current, i);
@@ -273,9 +280,9 @@ static void psp_frame_interpolation_match_matrices(const PspFrameInterpolationPo
             continue;
         }
         old = matches[group].remaining;
-        if ((old < 0) || (current->flags[i] != previous->flags[old]) ||
-            (current->wrapAxis[i] != previous->wrapAxis[old]) ||
-            (current->wrapPeriod[i] != previous->wrapPeriod[old])) {
+        if ((old < 0) || (current->matrices[i].flags != previous->matrices[old].flags) ||
+            (current->matrices[i].wrapAxis != previous->matrices[old].wrapAxis) ||
+            (current->matrices[i].wrapPeriod != previous->matrices[old].wrapPeriod)) {
             matches[group].remaining = -2;
             sPresentation.topologyMismatch = 1;
             continue;
@@ -344,7 +351,13 @@ SPTask* PspFrameInterpolation_PreparePresentation(SPTask* task, u32 presentation
         presentation->missingHistory = 1;
         return NULL;
     }
-    psp_frame_interpolation_match_matrices(current, previous);
+    // later presentations of a tick pair the same matrices
+    if (sMatchedGeneration != current->generation) {
+        psp_frame_interpolation_match_matrices(current, previous);
+        sMatchedGeneration = current->generation;
+        sMatchedMismatch = presentation->topologyMismatch;
+    }
+    presentation->topologyMismatch = sMatchedMismatch;
     presentation->interpolated = 1;
     presentation->alpha = (f32) offset / (f32) span;
     presentation->previousPool = current->previousPool;
@@ -413,22 +426,22 @@ s32 PspFrameInterpolation_ResolveMatrix(const Mtx* currentMatrix, u32 flags, Mat
     }
 
     current = &sPools[pool];
-    if ((index >= current->worldEnd) || !current->world[index] ||
-        (current->flags[index] != (u8) flags) || (sPreviousMatrix[index] < 0)) {
+    if ((index >= current->worldEnd) || !current->matrices[index].world ||
+        (current->matrices[index].flags != (u8) flags) || (sPreviousMatrix[index] < 0)) {
         return false;
     }
 
     currentValue = (const Matrix*) currentMatrix;
     previousValue = (const Matrix*) &gGfxPools[presentation->previousPool].mtx[sPreviousMatrix[index]];
-    if (current->wrapAxis[index] != PSP_FRAME_INTERPOLATION_WRAP_NONE) {
+    if (current->matrices[index].wrapAxis != PSP_FRAME_INTERPOLATION_WRAP_NONE) {
         /* A wrapped coordinate has equivalent transforms one period in either
          * direction. Interpolate from the copy closest to the previous frame
          * instead of crossing the discontinuity in the raw coordinate. */
-        wrapRow = current->wrapAxis[index] - 1;
+        wrapRow = current->matrices[index].wrapAxis - 1;
         rawDistanceSq = negativeDistanceSq = positiveDistanceSq = 0.0f;
         for (column = 0; column < 3; column++) {
             difference = currentValue->m[3][column] - previousValue->m[3][column];
-            wrapStep = currentValue->m[wrapRow][column] * current->wrapPeriod[index];
+            wrapStep = currentValue->m[wrapRow][column] * current->matrices[index].wrapPeriod;
             rawDistanceSq += difference * difference;
             negativeDistanceSq += (difference - wrapStep) * (difference - wrapStep);
             positiveDistanceSq += (difference + wrapStep) * (difference + wrapStep);
@@ -446,7 +459,7 @@ s32 PspFrameInterpolation_ResolveMatrix(const Mtx* currentMatrix, u32 flags, Mat
         adjustedCurrent = *currentValue;
         for (column = 0; column < 4; column++) {
             adjustedCurrent.m[3][column] += adjustedCurrent.m[wrapRow][column] *
-                                            current->wrapPeriod[index] * wrapDirection;
+                                            current->matrices[index].wrapPeriod * wrapDirection;
         }
         currentValue = &adjustedCurrent;
     }

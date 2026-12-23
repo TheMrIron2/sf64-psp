@@ -1,6 +1,7 @@
 #include "src/psp/gfx/gfx_psp_device.h"
 
 #include "src/psp/gfx/gfx_psp_backend_gu.h"
+#include "src/psp/gfx/gfx_psp_dl.h"
 #include "src/psp/gfx/gfx_psp_gu_device.h"
 #include "src/psp/gfx/gfx_psp_gu_texture.h"
 #include "src/psp/gfx/gfx_psp_titania.h"
@@ -22,11 +23,14 @@ int PspGfxDeviceGu_IsReady(void) {
 }
 
 int PspGfxDeviceGu_BeginFrame(void) {
-    if (!PspGfxGuDevice_BeginFrame()) {
+    int reuse = PspGfxDl_BeginReplayRuns();
+
+    if (!PspGfxGuDevice_BeginFrame(reuse)) {
         return 0;
     }
     PspGfxBackendGu_BeginFrame();
-    PspGfxGuTexture_BeginFrame();
+    // the same texture frame keeps everything the reused list samples
+    if (!reuse) PspGfxGuTexture_BeginFrame();
     return 1;
 }
 

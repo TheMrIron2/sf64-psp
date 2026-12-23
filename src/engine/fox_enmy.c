@@ -190,6 +190,7 @@ void Scenery_Initialize(Scenery* this) {
 
 #ifdef TARGET_PSP
     PspFrameInterpolation_ForgetIdentity(&this->obj);
+    gShotTargetsStale |= SHOT_TARGETS_SCENERY;
 #endif
     for (i = 0; i < sizeof(Scenery); i++, ptr++) {
         *ptr = 0;
@@ -202,6 +203,7 @@ void Sprite_Initialize(Sprite* this) {
 
 #ifdef TARGET_PSP
     PspFrameInterpolation_ForgetIdentity(&this->obj);
+    gShotTargetsStale |= SHOT_TARGETS_SPRITES;
 #endif
     for (i = 0; i < sizeof(Sprite); i++, ptr++) {
         *ptr = 0;
@@ -214,6 +216,7 @@ void Actor_Initialize(Actor* this) {
 
 #ifdef TARGET_PSP
     PspFrameInterpolation_ForgetIdentity(&this->obj);
+    gShotTargetsStale |= SHOT_TARGETS_ACTORS;
 #endif
     for (i = 0; i < sizeof(Actor); i++, ptr++) {
         *ptr = 0;
@@ -252,6 +255,7 @@ void Effect_Initialize(Effect* this) {
 
 #ifdef TARGET_PSP
     PspFrameInterpolation_ForgetIdentity(&this->obj);
+    gShotTargetsStale |= SHOT_TARGETS_EFFECTS;
 #endif
     for (i = 0; i < sizeof(Effect); i++, ptr++) {
         *ptr = 0;

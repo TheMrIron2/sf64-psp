@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <pspiofilemgr.h>
 #include <pspiofilemgr_fcntl.h>
+#include <psppower.h>
 
 #define PSP_SETTINGS_PATH_SIZE 256
 
@@ -23,6 +24,8 @@ static PspGraphicsQuality sActiveGraphicsQuality;
 static PspAudioMode sAudioMode = PSP_AUDIO_OFF;
 static int sQualityPending;
 static int sAudioPending;
+static int sClockMhz = 333;
+static int sClockPending;
 static PspGeLightingMode sGeLighting;
 static int sGeSideClip;
 static int sGePersistentVertices;
@@ -71,6 +74,11 @@ static void psp_settings_set_path(const char* executablePath) {
     sSettingsPathValid = PspSettingsPath_FromExecutable(sSettingsPath, sizeof(sSettingsPath), executablePath, filename);
 }
 
+static void psp_settings_apply_clock(void) {
+    if (sClockMhz == 222) scePowerSetClockFrequency(222, 222, 111);
+    else scePowerSetClockFrequency(333, 333, 166);
+}
+
 static int psp_settings_suffix(char* output, const char* suffix) {
     return sSettingsPathValid &&
            PspSettingsPath_AppendSuffix(output, PSP_SETTINGS_PATH_SIZE, sSettingsPath, suffix);
@@ -81,6 +89,7 @@ static int psp_settings_read(const char* path) {
     PspGfxBackendKind backend = sGraphicsBackend;
     PspGraphicsQuality quality = PSP_GRAPHICS_ACCURATE;
     PspAudioMode audio = PSP_AUDIO_OFF;
+    int clockMhz = 333;
     PspGeLightingMode geLighting = PSP_GE_LIGHTING_POWERED;
     int geSideClip = 0;
     int gePersistentVertices = 1;
@@ -120,6 +129,8 @@ static int psp_settings_read(const char* path) {
                 if (psp_settings_equal(value, "sync")) audio = PSP_AUDIO_SYNC;
                 else if (psp_settings_equal(value, "async")) audio = PSP_AUDIO_ASYNC;
             }
+        } else if (psp_settings_prefix(data + begin, "cpu_clock=")) {
+            clockMhz = psp_settings_equal(data + begin + sizeof("cpu_clock=") - 1, "222") ? 222 : 333;
         } else if (i != begin) {
             unsigned length = i - begin;
             if ( !psp_settings_assignment(data + begin) || extraBytes + length + 1 >= sizeof(extras)) return 0;
@@ -149,6 +160,7 @@ static int psp_settings_read(const char* path) {
     sGraphicsBackend = backend;
     sGraphicsQuality = quality;
     sAudioMode = audio;
+    sClockMhz = clockMhz;
     sGeLighting = geLighting;
     sGeSideClip = geSideClip;
     sGePersistentVertices = gePersistentVertices;
@@ -171,9 +183,10 @@ static int psp_settings_save_backend(PspGfxBackendKind backend) {
 
     if (!psp_settings_suffix(temporary, ".tmp") || !psp_settings_suffix(backup, ".bak")) return 0;
 
-    snprintf(data, sizeof(data), "version=2\ngraphics_backend=%s\ngraphics_quality=%s\naudio_mode=%s\n%s",
+    snprintf(data, sizeof(data), "version=2\ngraphics_backend=%s\ngraphics_quality=%s\naudio_mode=%s\ncpu_clock=%d\n%s",
              backend == PSP_GFX_KIND_PSPGL ? "pspgl" : "gu",
-             sGraphicsQuality == PSP_GRAPHICS_FAST ? "fast" : "accurate", audioNames[sAudioMode], sExtraSettings);
+             sGraphicsQuality == PSP_GRAPHICS_FAST ? "fast" : "accurate", audioNames[sAudioMode],
+             sClockMhz, sExtraSettings);
     sceIoRemove(temporary);
     fd = sceIoOpen(temporary, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
     if (fd < 0) return 0;
@@ -221,6 +234,8 @@ void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault
     sRecoveredBackup = 0;
     sGraphicsQuality = PSP_GRAPHICS_ACCURATE;
     sAudioMode = PSP_AUDIO_OFF;
+    sClockMhz = 333;
+    sClockPending = 0;
     sGeLighting = PSP_GE_LIGHTING_POWERED;
     sGeSideClip = 0;
     sGePersistentVertices = 1;
@@ -240,6 +255,7 @@ void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault
     sGraphicsQuality = PSP_GRAPHICS_FAST;
 #endif
     sActiveGraphicsQuality = sGraphicsQuality;
+    psp_settings_apply_clock();
     PspAudioMode_Request(sAudioMode);
     PspFrameInterpolation_SetVfpuMatrixLerp(sVfpuMatrixLerp);
 }
@@ -275,6 +291,17 @@ int PspSettings_PrepareGePersistentVertices(void) {
 
 PspGraphicsQuality PspSettings_GetGraphicsQuality(void) {
     return sGraphicsQuality;
+}
+
+int PspSettings_GetClockMhz(void) {
+    return sClockMhz;
+}
+
+void PspSettings_SetClockMhz(int mhz) {
+    if (mhz != 222 && mhz != 333) return;
+    if (mhz == sClockMhz && !sBackendSaveFailed) return;
+    sClockMhz = mhz;
+    sClockPending = 1;
 }
 
 PspAudioMode PspSettings_GetAudioMode(void) {
@@ -337,7 +364,7 @@ void PspSettings_SetPresentationHz(int hz) {
 }
 
 int PspSettings_NeedsBoundary(void) {
-    return sDisplayMode >= 0 || sPresentationHz != 0 || sQualityPending || sAudioPending
+    return sDisplayMode >= 0 || sPresentationHz != 0 || sQualityPending || sAudioPending || sClockPending
 #if PSP_FPS_OVERLAY
            || sTogglePerformance
 #endif
@@ -346,7 +373,8 @@ int PspSettings_NeedsBoundary(void) {
 
 // Called before simulation generation with the previous graphics task complete
 void PspSettings_Apply(void) {
-    if (sQualityPending || sAudioPending) {
+    if (sClockPending) psp_settings_apply_clock();
+    if (sQualityPending || sAudioPending || sClockPending) {
         if (sActiveGraphicsQuality != sGraphicsQuality) {
             sActiveGraphicsQuality = sGraphicsQuality;
             PspFrameInterpolation_Reset();
@@ -355,6 +383,7 @@ void PspSettings_Apply(void) {
         sBackendSaveFailed = !psp_settings_save_backend(sGraphicsBackend);
         sQualityPending = 0;
         sAudioPending = 0;
+        sClockPending = 0;
     }
 #if PSP_FPS_OVERLAY
     if (sTogglePerformance) {
