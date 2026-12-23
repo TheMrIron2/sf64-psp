@@ -5182,6 +5182,12 @@ static void psp_gfx_dl_build_radio_atlas(u8* pixels) {
     }
 }
 
+void PspGfxDl_InitRadioAtlas(void) {
+    if (sRadioGlyphPixels != NULL) return;
+    sRadioGlyphPixels = calloc(1, PSP_RADIO_ATLAS_WIDTH * PSP_RADIO_ATLAS_HEIGHT / 2);
+    if (sRadioGlyphPixels != NULL) psp_gfx_dl_build_radio_atlas(sRadioGlyphPixels);
+}
+
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
 static const void* World_RadioAtlas(void);
 #endif
@@ -5216,11 +5222,10 @@ static int psp_gfx_dl_radio_glyph(PspGfxDlContext* ctx, float* s, float* t, PspG
         sRadioGlyphLookupAttempted = 1;
         sRadioGlyphTexture = (PspGfxTextureResult) { 0 };
         if (sRadioGlyphPixels == NULL) {
-            sRadioGlyphPixels = calloc(1, PSP_RADIO_ATLAS_WIDTH * PSP_RADIO_ATLAS_HEIGHT / 2);
-            if (sRadioGlyphPixels == NULL) return 0;
             unsigned atlasStart = HUD_START();
-            psp_gfx_dl_build_radio_atlas(sRadioGlyphPixels);
+            PspGfxDl_InitRadioAtlas();
             HUD_TIME(atlasUs, atlasStart);
+            if (sRadioGlyphPixels == NULL) return 0;
         }
         // GU CI4 decoding is identical for both premultiplication modes
         request.pixels = sRadioGlyphPixels;

@@ -15,6 +15,7 @@ int PspGfxDeviceGu_Init(void) {
         return 0;
     }
     PspGfxGu_InitFireSmokeAtlas();
+    PspGfxDl_InitRadioAtlas();
     return 1;
 }
 

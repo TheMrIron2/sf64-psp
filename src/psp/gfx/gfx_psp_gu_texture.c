@@ -987,6 +987,48 @@ static __attribute__((noinline)) void psp_gfx_gu_texture_decode_ci8_5551(
     }
 }
 
+// four bit palettes and any direct colour that is not a whole power of two
+static __attribute__((noinline)) void psp_gfx_gu_texture_decode_5551(
+    const PspGfxTextureRequest* request, u32 uploadWidth, u32 uploadHeight, u16* output) {
+    u16 palette[16];
+    u16 sourceX[PSP_GFX_GU_TEXTURE_MAX_DIMENSION];
+    const int indexed = request->format == PSP_GFX_TEXTURE_CI4;
+    const int premultiply = !indexed && request->premultiply;
+    // small widths are stored in rows and the rest in tiles of eight by eight
+    const u32 tileStep = uploadWidth <= 8U ? 8U : 64U;
+    u32 i, x, y;
+
+    if (indexed) {
+        for (i = 0; i < 16; i++) {
+            palette[i] = psp_gfx_gu_texture_pack_rgba16_5551(psp_gfx_gu_texture_read_u16(request->palette, i), 0);
+        }
+    }
+    for (x = 0; x < uploadWidth; x++) {
+        sourceX[x] = (u16) psp_gfx_gu_texture_mirror_source_coord(x, request->width, request->mirrorS);
+    }
+    for (y = 0; y < uploadHeight; y++) {
+        const u32 first = psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;
+        u16* row = uploadWidth <= 8U ? output + y * uploadWidth : output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 8U;
+
+        for (x = 0; x < uploadWidth; x += 8, row += tileStep) {
+            for (i = 0; i < 8U && x + i < uploadWidth; i++) {
+                const u32 at = first + sourceX[x + i];
+
+                if (indexed) {
+                    const u8 pair = ((const u8*) request->pixels)[at >> 1];
+
+                    row[i] = palette[(at & 1U) ? (pair & 15U) : (pair >> 4)];
+                } else {
+                    const u16 color = psp_gfx_gu_texture_read_u16(request->pixels, at);
+
+                    row[i] = premultiply && !(color & 1U) ? 0 : (u16) (sPspGfxGuTextureRedGreen[color >> 6] |
+                                                                      sPspGfxGuTextureBlueAlpha[color & 63U]);
+                }
+            }
+        }
+    }
+}
+
 static void psp_gfx_gu_texture_decode(const PspGfxTextureRequest* request, u32 uploadWidth, u32 uploadHeight,
                                       int psm,
                                       int softenAlpha, u8* output) {
@@ -1007,7 +1049,10 @@ static void psp_gfx_gu_texture_decode(const PspGfxTextureRequest* request, u32 u
         psp_gfx_gu_texture_decode_rgba16_tiles(request->pixels, uploadWidth, uploadHeight, (u16*) output);
         return;
     }
-    outputBytesPerPixel = (psm == GU_PSM_5551) ? 2U : 4U;
+    if (psm == GU_PSM_5551) {
+        psp_gfx_gu_texture_decode_5551(request, uploadWidth, uploadHeight, (u16*) output);
+        return;
+    }
     u32 uploadByteWidth = uploadWidth * outputBytesPerPixel;
     u32 log2UploadByteWidth = 0;
 
@@ -1024,30 +1069,6 @@ static void psp_gfx_gu_texture_decode(const PspGfxTextureRequest* request, u32 u
             u32 outputIndex = y * uploadWidth + x;
             u32 outputOffset = psp_gfx_gu_texture_swizzle_offset(outputIndex * outputBytesPerPixel,
                                                                   log2UploadByteWidth);
-            if ((psm == GU_PSM_5551) &&
-                ((request->format == PSP_GFX_TEXTURE_CI4) || (request->format == PSP_GFX_TEXTURE_CI8) ||
-                 (request->format == PSP_GFX_TEXTURE_RGBA16))) {
-                u16 sourceColor;
-                u16 packed;
-
-                if (request->format == PSP_GFX_TEXTURE_CI4) {
-                    u8 source = ((const u8*) request->pixels)[sourceIndex >> 1];
-                    u8 paletteIndex = (sourceIndex & 1U) ? (source & 0xFU) : (source >> 4);
-
-                    sourceColor = psp_gfx_gu_texture_read_u16(request->palette, paletteIndex);
-                } else if (request->format == PSP_GFX_TEXTURE_CI8) {
-                    u8 paletteIndex = ((const u8*) request->pixels)[sourceIndex];
-
-                    sourceColor = psp_gfx_gu_texture_read_u16(request->palette, paletteIndex);
-                } else {
-                    sourceColor = psp_gfx_gu_texture_read_u16(request->pixels, sourceIndex);
-                }
-                packed = psp_gfx_gu_texture_pack_rgba16_5551(
-                    sourceColor, request->format == PSP_GFX_TEXTURE_RGBA16 && request->premultiply);
-                output[outputOffset] = (u8) packed;
-                output[outputOffset + 1] = (u8) (packed >> 8);
-                continue;
-            }
             u8* outputPixel = &output[outputOffset];
 
             if (request->format == PSP_GFX_TEXTURE_CI4) {
