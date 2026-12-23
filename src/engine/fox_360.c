@@ -1,4 +1,5 @@
 #include "global.h"
+#include "scenery360_near.h"
 #include "assets/ast_katina.h"
 #include "assets/ast_venom_2.h"
 #include "assets/ast_fortuna.h"
@@ -288,6 +289,29 @@ void AllRange_ClearRadio(void) {
     sStarWolfKillTimer = gRadioState = gActors[1].iwork[1] = gActors[2].iwork[1] = gActors[3].iwork[1] = 0;
 }
 
+#ifdef TARGET_PSP
+Scenery360Point gScenery360Points[200];
+u8 gScenery360Active[200];
+s32 gScenery360ActiveCount;
+
+// every actor and shot would otherwise read the whole array which is larger than the cache
+void Scenery360_FindActive(void) {
+    s32 i;
+    s32 count = 0;
+
+    if (gLevelMode == LEVELMODE_ALL_RANGE) {
+        for (i = 0; i < 200; i++) {
+            if (gScenery360[i].obj.status == OBJ_ACTIVE) {
+                gScenery360Points[count].x = gScenery360[i].obj.pos.x;
+                gScenery360Points[count].z = gScenery360[i].obj.pos.z;
+                gScenery360Active[count++] = i;
+            }
+        }
+    }
+    gScenery360ActiveCount = count;
+}
+#endif
+
 void ActorAllRange_SetShadowData(Actor* this) {
     s32 i;
     s32 colId;
@@ -308,7 +332,7 @@ void ActorAllRange_SetShadowData(Actor* this) {
     this->fwork[25] = this->fwork[26] = this->fwork[28] = this->fwork[27] = 0.0f;
 
     if (this->drawShadow && (gLevelMode == LEVELMODE_ALL_RANGE) && (gLevelType == LEVELTYPE_PLANET)) {
-        for (i = 0, scenery360 = gScenery360; i < 200; i++, scenery360++) {
+        FOR_SCENERY360_NEAR(i, scenery360, this->obj.pos.x, this->obj.pos.z, 2500.0f) {
             if ((scenery360->obj.status == OBJ_ACTIVE) &&
                 ((scenery360->obj.id == OBJ_SCENERY_FO_MOUNTAIN_3) ||
                  (scenery360->obj.id == OBJ_SCENERY_FO_MOUNTAIN_2) ||
@@ -755,6 +779,7 @@ void ActorAllRange_UpdateEvents(Actor* this) {
  *  0: No objects found
  */
 s32 ActorAllRange_CheckObjectNearbySpace(Actor* this) {
+    Scenery360* scenery360;
     Boss* boss;
     f32 temp_ft4;
     f32 temp_ft5;
@@ -772,12 +797,12 @@ s32 ActorAllRange_CheckObjectNearbySpace(Actor* this) {
     temp_ft4 = this->fwork[9] * 10.0f + (sinY * 650.0f);
     temp_ft5 = this->fwork[9] * 10.0f + (cosY * 650.0f);
 
-    for (i = 0; i < 200; i++) {
-        if ((gScenery360[i].obj.status == OBJ_ACTIVE) &&
-            (fabsf(gScenery360[i].obj.pos.x - (this->obj.pos.x + temp_ft4)) < 1000.0f) &&
-            (fabsf(gScenery360[i].obj.pos.z - (this->obj.pos.z + temp_ft5)) < 1000.0f)) {
-            if (fabsf(gScenery360[i].obj.pos.y - this->obj.pos.y) < 1000.0f) {
-                if (gScenery360[i].obj.pos.y < this->obj.pos.y) {
+    FOR_SCENERY360_NEAR(i, scenery360, this->obj.pos.x + temp_ft4, this->obj.pos.z + temp_ft5, 1000.0f) {
+        if ((scenery360->obj.status == OBJ_ACTIVE) &&
+            (fabsf(scenery360->obj.pos.x - (this->obj.pos.x + temp_ft4)) < 1000.0f) &&
+            (fabsf(scenery360->obj.pos.z - (this->obj.pos.z + temp_ft5)) < 1000.0f)) {
+            if (fabsf(scenery360->obj.pos.y - this->obj.pos.y) < 1000.0f) {
+                if (scenery360->obj.pos.y < this->obj.pos.y) {
                     return 1;
                 } else {
                     return -1;
@@ -835,7 +860,7 @@ s32 ActorAllRange_CheckObjectNearby(ActorAllRange* this) {
     zOffset = this->fwork[9] * 10.0f + (cosRotY * 650.0f);
 
     if (gLevelMode == LEVELMODE_ALL_RANGE) {
-        for (i = 0, scenery360 = gScenery360; i < 200; i++, scenery360++) {
+        FOR_SCENERY360_NEAR(i, scenery360, this->obj.pos.x + xOffset, this->obj.pos.z + zOffset, 1200.0f) {
             if ((scenery360->obj.status == OBJ_ACTIVE) &&
                 (fabsf(scenery360->obj.pos.x - (this->obj.pos.x + xOffset)) < 1200.0f) &&
                 (fabsf(scenery360->obj.pos.z - (this->obj.pos.z + zOffset)) < 1200.0f) && (this->obj.pos.y < 650.0f)) {

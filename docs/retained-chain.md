@@ -123,3 +123,57 @@ path. The build prints a warning when that happens.
 The fixtures in `experiments/locked-60/scenes.h` use level 101 for the title,
 102 for the map and 104 for the prologue. A start of 2 on the map opens the
 briefing.
+
+## All-range levels and large models
+
+Every level was scanned at 222 MHz in GU Fast without input. All-range levels
+usually have room for one replay in each tick, so the simulation and both
+images share 33.3 ms. Fortuna and Sector Z missed frames.
+
+- **Large models split at the camera.** A mesh whose box crossed the camera
+  used to go to the CPU whole. The Great Fox cost about 7.5 ms per tick that
+  way. `gfx_psp_retained_partial.inc.c` tests groups of eight triangles
+  instead. Groups in view use the static vertices, groups out of view are
+  dropped, and only triangles in the remaining groups are clipped. Clipping
+  happens in model space and keeps the vertex format, so the GE still lights
+  and fogs the result. It needs static vertices, so lit meshes in Accurate
+  keep the old path.
+- **Scenery positions are packed once per tick.** Each actor and shot read all
+  200 scenery objects, 17.6 KB against a 16 KB data cache, to find the few
+  nearby. `FOR_SCENERY360_NEAR` reads a small list of positions first. The
+  original checks still decide. Fortuna's simulation went from 6.5 to 4.7 ms.
+- **Opaque meshes without depth** can now be retained, which covers the ground
+  in these levels. Pending triangles are always drawn first, so order holds.
+- **Three backdrop copies replace six.** The count is fixed because
+  interpolation pairs matrices by draw order, and a copy without a partner
+  would jump for one image. The backdrop itself stays on the CPU path because
+  it relies on the seam weld described in `corneria_streak_postmortem.md`.
+- **Off-screen smoke** is skipped instead of ending its batch.
+- Asset files may pass `&vertices[N]` to a macro without losing their place in
+  the registry, which added five models.
+
+| Level | Missed before | Missed after | Mean tick before | Mean tick after |
+| --- | --- | --- | --- | --- |
+| Fortuna, 2672 ticks | 161 | 6 | 27.4 ms | 21.3 ms |
+| Sector Z, 1999 ticks | 19 | 0 | 20.0 ms | 17.4 ms |
+| Solar, 1199 ticks | 5 | 4 | 22.8 ms | 22.4 ms |
+| Venom 2, 800 ticks | not measured | 0 | | 17.3 ms |
+
+Before this change Katina (21.6 ms) and Area 6 (16.7 ms) already missed nothing.
+The Fortuna misses left are in heavy combat near tick 870, where the HUD is the
+largest item at about 4 ms. Solar's are near tick 1321.
+
+### Red models near lasers
+
+`sceGuColor` sets the ambient, diffuse and specular material colours. Tinted
+meshes such as lasers used it, and the lighting cache did not know that the
+diffuse colour had changed, so every lit model drawn afterwards took on the
+tint. Sector Z showed it most because its light is white. Unlit meshes only
+read the ambient colour, so `sceGuAmbientColor` is enough. This was an old
+fault in every level, found by comparing the Great Fox on both paths.
+
+### Reading a profile by source
+
+`samples.py` now also ranks the renderer's time by the part of the game that
+sent the commands. Functions alone hid the Great Fox because its cost was
+spread over a dozen of them.

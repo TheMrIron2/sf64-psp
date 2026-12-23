@@ -60,6 +60,7 @@ f32 sGoldRingsFwork[20];
 s32 D_80161900[20];
 
 #include "global.h"
+#include "scenery360_near.h"
 
 #include "assets/ast_bg_space.h"
 #include "assets/ast_bg_planet.h"
@@ -4584,7 +4585,7 @@ bool ActorTeamBoss_ObstacleCheck(ActorTeamBoss* this) {
     Math_Vec3fFromAngles(&vec, 0.0f, this->orient.y, 650.0f + this->fwork[9] * 10.0f);
 
     if (gLevelMode == LEVELMODE_ALL_RANGE) {
-        for (i = 0, scenery360 = &gScenery360[0]; i < 200; i++, scenery360++) {
+        FOR_SCENERY360_NEAR(i, scenery360, this->obj.pos.x + vec.x, this->obj.pos.z + vec.z, 1200.0f) {
             if (scenery360->obj.status != OBJ_ACTIVE) {
                 continue;
             }

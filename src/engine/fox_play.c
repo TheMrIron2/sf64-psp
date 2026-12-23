@@ -1,5 +1,6 @@
 #include "prevent_bss_reordering.h"
 #include "global.h"
+#include "scenery360_near.h"
 #ifdef TARGET_PSP
 #include <n64psp/trig.h>
 #include "src/psp/frame_interpolation.h"
@@ -1748,7 +1749,7 @@ void Player_CollisionCheck(Player* player) {
                 sp8C = 4000.0f;
             }
 
-            for (i = 0, scenery360 = gScenery360; i < 200; i++, scenery360++) {
+            FOR_SCENERY360_NEAR(i, scenery360, player->pos.x, player->trueZpos, sp8C) {
                 if (scenery360->obj.status == OBJ_ACTIVE) {
                     spC8.x = scenery360->obj.pos.x - player->pos.x;
                     spC8.z = scenery360->obj.pos.z - player->trueZpos;
@@ -2354,7 +2355,7 @@ void Player_FloorCheck(Player* player) {
         if ((gLevelMode == LEVELMODE_ALL_RANGE) && (gLevelType == LEVELTYPE_PLANET)) {
             player->groundPos.x = player->pos.x;
             player->groundPos.z = player->trueZpos;
-            for (sp144 = 0, scenery360 = gScenery360; sp144 < 200; sp144++, scenery360++) {
+            FOR_SCENERY360_NEAR(sp144, scenery360, player->pos.x, player->trueZpos, 2500.0f) {
                 if ((scenery360->obj.status == OBJ_ACTIVE) &&
                     ((scenery360->obj.id == OBJ_SCENERY_FO_MOUNTAIN_3) ||
                      (scenery360->obj.id == OBJ_SCENERY_FO_MOUNTAIN_2) ||
@@ -6904,6 +6905,9 @@ void Play_Update(void) {
     s32 i;
 
     Play_UpdateFillScreen();
+#ifdef TARGET_PSP
+    Scenery360_FindActive();
+#endif
 
     for (i = TEAM_ID_FALCO; i <= TEAM_ID_PEPPY; i++) {
         if (gTeamDamage[i] > 0) {

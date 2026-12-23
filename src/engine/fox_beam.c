@@ -1,4 +1,5 @@
 #include "global.h"
+#include "scenery360_near.h"
 #include "assets/ast_landmaster.h"
 #include "assets/ast_aquas.h"
 #include "assets/ast_great_fox.h"
@@ -966,7 +967,10 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
     }
 
     if ((gLevelMode == LEVELMODE_ALL_RANGE) && (shot->sourceId < 110)) {
-        for (i = 0, scenery360 = gScenery360; i < 200; i++, scenery360++) {
+        const f32 checkDist =
+            ((gCurrentLevel == LEVEL_KATINA) || (gCurrentLevel == LEVEL_SECTOR_Y)) ? 5000.0f : 2000.0f;
+
+        FOR_SCENERY360_NEAR(i, scenery360, shot->obj.pos.x, shot->obj.pos.z, checkDist) {
             if (scenery360->obj.status == OBJ_ACTIVE) {
                 if ((scenery360->obj.id == OBJ_SCENERY_AQ_CORAL_REEF_1) ||
                     (scenery360->obj.id == OBJ_SCENERY_VS_PYRAMID_2) ||

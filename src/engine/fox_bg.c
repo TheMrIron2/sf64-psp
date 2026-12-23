@@ -296,6 +296,7 @@ void Background_DrawBackdrop(void) {
     s32 levelId;
 #ifdef TARGET_PSP
     s32 wideSpaceBackdrop;
+    Gfx* backdropDL;
 #endif
 
     if (gDrawBackdrop == 0) {
@@ -344,25 +345,35 @@ void Background_DrawBackdrop(void) {
                         Matrix_Translate(gGfxMatrix, 0.0f, -2500.0f, 0, MTXF_APPLY);
                     }
 #ifdef TARGET_PSP
-                    if (PspDisplay_IsWidescreen() &&
-                        ((gCurrentLevel == LEVEL_FORTUNA) || (gCurrentLevel == LEVEL_KATINA))) {
-                        Matrix_Translate(gGfxMatrix, -14560.0f, 0.0f, 0.0f, MTXF_APPLY);
+                    switch (gCurrentLevel) {
+                        case LEVEL_FORTUNA:
+                            backdropDL = aFoBackdropDL;
+                            break;
+                        case LEVEL_KATINA:
+                            backdropDL = aKaBackdropDL;
+                            break;
+                        case LEVEL_VENOM_2:
+                            backdropDL = aVe2BackdropDL;
+                            break;
+                        default:
+                            backdropDL = (gVersusStage == VS_STAGE_CORNERIA) ? aVsCorneriaBackdropDL
+                                         : (gVersusStage == VS_STAGE_KATINA) ? aVsKatinaBackdropDL
+                                                                             : aVsSectorZBackdropDL;
+                            break;
+                    }
+                    // three copies cover the rolled widescreen view with room for a fast turn
+                    // a fixed count keeps every copy paired between ticks
+                    while (bgXpos2 > -2860.0f) {
+                        bgXpos2 -= 7280.0f;
+                        Matrix_Translate(gGfxMatrix, -7280.0f, 0.0f, 0.0f, MTXF_APPLY);
+                    }
+                    for (i = 0; i < 3; i++) {
                         Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_FORTUNA) {
-                            gSPDisplayList(gMasterDisp++, aFoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aKaBackdropDL);
-                        }
-                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
-                        Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_FORTUNA) {
-                            gSPDisplayList(gMasterDisp++, aFoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aKaBackdropDL);
-                        }
+                        gSPDisplayList(gMasterDisp++, backdropDL);
                         Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
                     }
-#endif
+                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
+#else
                     Matrix_SetGfxMtx(&gMasterDisp);
 
                     switch (gCurrentLevel) {
@@ -408,27 +419,6 @@ void Background_DrawBackdrop(void) {
                             gSPDisplayList(gMasterDisp++, aVe2BackdropDL);
                             break;
                     }
-#ifdef TARGET_PSP
-                    if (PspDisplay_IsWidescreen() &&
-                        ((gCurrentLevel == LEVEL_FORTUNA) || (gCurrentLevel == LEVEL_KATINA))) {
-                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
-                        Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_FORTUNA) {
-                            gSPDisplayList(gMasterDisp++, aFoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aKaBackdropDL);
-                        }
-                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
-                        Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_FORTUNA) {
-                            gSPDisplayList(gMasterDisp++, aFoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aKaBackdropDL);
-                        }
-                    }
-#endif
-#ifdef TARGET_PSP
-                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
 #endif
                     break;
 
