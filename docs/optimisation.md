@@ -1126,6 +1126,10 @@ to GU. The startup dispatcher binds one backend before graphics initialization,
 and device initialization touches only that backend. Audio mode remains a
 separate live setting.
 
+Graphics & Display also switches the CPU and bus between 222/111 and
+333/166 MHz. The change applies straight away and is saved as
+`cpu_clock=222` or `cpu_clock=333`. The default is 333.
+
 `make psp` builds the unified EBOOT. `PSP_GFX_BACKEND=gu` and
 `PSP_GFX_BACKEND=pspgl` remain useful for standalone builds. In the unified
 build, Fast3D calls use the selected operations table; draw submission remains
@@ -4401,3 +4405,33 @@ from 51 to 44. Matched Fresh traversal fell by 0.402 ms. Replay rose
 by 0.284 ms, including 0.225 ms in objects. The measured result
 supports removing the Fresh glyph work while retaining the existing
 same-task Replay path.
+
+### Locked 60 FPS campaign at 222 MHz
+
+These changes came from the search for the frames that still missed at
+222/111 MHz in GU Fast widescreen. The
+[replay runs](replay-runs.md) note holds the largest one and the results.
+
+- **Keep a matrix record together.** Interpolation kept its fields in
+  separate arrays, so each matrix touched several cache lines. One 16-byte
+  record for each matrix, plus skipping the match check on later
+  presentations of the same tick, made recording cheaper.
+- **Check a candidate list before a full scan.** Each shot tested every
+  scenery, sprite, actor and effect slot. Lists of live targets are rebuilt
+  only when an object is created or the tick changes. Sector Y simulation
+  fell from 9.3 to 5.6 ms in its introduction.
+- **Let the GE tint.** Meshes coloured by the primitive colour were lit on
+  the CPU. Scaling the GE lights by that colour gives the same product and
+  keeps the mesh static. Sector Y Fresh traversal fell from 21.4 to 17.5 ms.
+  The CPU path had also lit these meshes with a stale matrix on GU. PSPGL
+  matches the new, brighter picture.
+- **Use the VFPU for aligned matrix helpers.** Copy, rotate, translate and
+  scale take the VFPU path when the matrix is aligned to 16 bytes. The
+  matrix stacks now are.
+- **Watch for library square roots.** The toolchain `sqrtf` did not compile
+  to the FPU instruction. [sqrtf.c](../src/psp/sqrtf.c) does.
+- **Put the train atlas in VRAM.** The gain held in both run orders on
+  Macbeth.
+
+Find the heaviest seconds first. A level can average 19 ms and still miss
+on a few ticks, and those ticks rarely share a cause.
