@@ -15,6 +15,9 @@
 #include "src/psp/net_stats.h"
 #include "src/psp/settings.h"
 #include "src/psp/overlay.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_gu_device.h"
+#endif
 
 #include <n64psp/trig.h>
 #include <pspkernel.h>
@@ -44,6 +47,7 @@ static u32 sPerfGfxMsTenths;
 static u32 sPerfGfxPeakTenths;
 static u32 sPerfSkipped;
 static int sPerfReady;
+static u32 sPerfRevision;
 
 #endif
 
@@ -131,10 +135,21 @@ unsigned PspRenderer_RepeatTextureBlock(const Gfx* list, unsigned prefixCommands
     return i;
 }
 
+#if PSP_GFX_BACKEND_GU && PSP_FPS_OVERLAY && !PROFILE_GPROF && !PROFILE_PHASES && !PROFILE_HW_COUNTERS
+#define PSP_RENDERER_KEEP_PERF_LIST 1
+#else
+#define PSP_RENDERER_KEEP_PERF_LIST 0
+#endif
+
 static int psp_renderer_draw_overlays(int appendToList) {
     char text[96];
     int menu = PspMenu_Visible();
     int perf = PspSettings_PerformanceVisible();
+#if PSP_RENDERER_KEEP_PERF_LIST
+    static u32 sPerfList[2048] __attribute__((aligned(64)));
+    static u32 sPerfListRevision;
+    int keep = 0;
+#endif
     (void) text;
 #if PROFILE_GPROF || PROFILE_PHASES
     if (!menu && (PspProfiler_IsCapturing() || PspProfiler_NeedsService())) return 0;
@@ -144,7 +159,24 @@ static int psp_renderer_draw_overlays(int appendToList) {
 #endif
     if (!menu && !perf && !PROFILE_GPROF && !PROFILE_PHASES && !PROFILE_HW_COUNTERS &&
         !(PSP_NATIVE_COVERAGE_AB && !PSP_GFX_BACKEND_GU)) return 0;
-    if (!(appendToList ? PspOverlay_BeginMenuFrame() : PspOverlay_Begin())) return 0;
+#if PSP_RENDERER_KEEP_PERF_LIST
+    // the counter only changes once a second so its commands are kept
+    if (appendToList && !menu && sPerfReady) {
+        if (sPerfListRevision == sPerfRevision) {
+            PspGfxGuDevice_CallSublist(sPerfList);
+            return 1;
+        }
+        keep = PspGfxGuDevice_CanAppendOverlay(sizeof(sPerfList)) &&
+               PspGfxGuDevice_BeginSublist(sPerfList, sizeof(sPerfList) / sizeof(sPerfList[0]), NULL);
+    }
+#endif
+    if (!(appendToList ? PspOverlay_BeginMenuFrame() : PspOverlay_Begin())) {
+#if PSP_RENDERER_KEEP_PERF_LIST
+        if (keep) PspGfxGuDevice_EndSublist(NULL);
+        sPerfListRevision = 0;
+#endif
+        return 0;
+    }
     if (menu) {
         PspMenu_Draw();
         PspOverlay_MenuEnd();
@@ -179,6 +211,9 @@ static int psp_renderer_draw_overlays(int appendToList) {
     }
 #endif
     PspOverlay_End();
+#if PSP_RENDERER_KEEP_PERF_LIST
+    if (keep) sPerfListRevision = PspGfxGuDevice_EndSublist(NULL) ? sPerfRevision : 0;
+#endif
     return 1;
 }
 
@@ -228,6 +263,7 @@ static void psp_renderer_perf_frame_complete(u64 renderUs) {
                renderDenominator);
     sPerfGfxPeakTenths = (sPerfRenderPeakUs + 50) / 100;
     sPerfSkipped = sPerfWindowSkipped;
+    if (++sPerfRevision == 0) sPerfRevision = 1;
 
     sPerfWindowStart = now;
     sPerfWindowFrames = 0;
@@ -273,6 +309,9 @@ void PspRenderer_Init(void) {
     PspGfxDevice_Present();
 }
 
+// just above the thread that simulates
+#define PSP_RENDERER_FINISH_PRIORITY 39
+
 static volatile int sTaskInputsLocked;
 static SceUID sTaskDrawn = -1;
 static u32 sTaskDrawStart;
@@ -284,9 +323,8 @@ void PspRenderer_LockTaskInputs(void) {
     sTaskInputsLocked = 1;
 }
 
-// the image is complete but may still wait for its turn on the display
+// the next tick may start once this image no longer needs its inputs
 static void psp_renderer_task_drawn(void) {
-    sTaskDrawUs = sceKernelGetSystemTimeLow() - sTaskDrawStart;
     sceKernelSignalSema(sTaskDrawn, 1);
 }
 
@@ -305,6 +343,7 @@ int PspRenderer_TaskInputsLocked(void) {
 int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
     const Gfx* dl;
     int presented;
+    int priority = 0;
     int measure = PspNetStats_Active();
     u32 measureStarted = 0;
 #if PSP_GFX_BACKEND_GU
@@ -374,7 +413,13 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
             overlaysDrawn = psp_renderer_draw_overlays(1);
         }
         // GU uses converted vertices and textures once traversal ends
-        if (PspGfxBackend_IsGu()) sTaskInputsLocked = 0;
+        if (PspGfxBackend_IsGu()) {
+            sTaskInputsLocked = 0;
+            // simulate while the ge finishes but queue the image as soon as it is done
+            priority = sceKernelGetThreadCurrentPriority();
+            sceKernelChangeThreadPriority(0, PSP_RENDERER_FINISH_PRIORITY);
+            psp_renderer_task_drawn();
+        }
 #endif
 
         PspHwCounterProfile_ScopeEnd(PSP_HW_SCOPE_FRONTEND);
@@ -395,7 +440,8 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
 #else
         psp_renderer_draw_overlays(0);
 #endif
-        psp_renderer_task_drawn();
+        sTaskDrawUs = sceKernelGetSystemTimeLow() - sTaskDrawStart;
+        if (!priority) psp_renderer_task_drawn();
         PspHwCounterProfile_ScopeBegin(PSP_HW_SCOPE_PRESENT);
         PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_PRESENT_SWAP);
         if (measure) measureStarted = PspNetStats_NowUs();
@@ -407,6 +453,7 @@ int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex) {
         }
         PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_PRESENT_SWAP);
         PspHwCounterProfile_ScopeEnd(PSP_HW_SCOPE_PRESENT);
+        if (priority) sceKernelChangeThreadPriority(0, priority);
         PspCensus_End(presented);
         PspProfiler_ComponentTaskEnd();
 
