@@ -8,6 +8,7 @@
 #include "global.h"
 #include "fox_map.h"
 #include "fox_option.h"
+#include "fox_map_planets.h"
 #include "sf64save.h"
 #include "prevent_bss_reordering.h"
 #include "prevent_bss_reordering2.h"
@@ -329,8 +330,6 @@ s32 D_menu_801CEEAC;
 Vec3f D_menu_801CEEB0;
 f32 D_menu_801CEEBC;
 f32 D_menu_801CEEC0;
-s32 D_menu_801CEEC4;
-s32 D_menu_801CEEC8;
 s32 D_menu_801CEECC;
 s32 D_menu_801CEED0;
 s32 D_menu_801CEED4;
@@ -855,240 +854,10 @@ Vtx gMapPlanetVTX[] = {
     VTX(-30, -30, 0, 0, 256, 255, 255, 255, 255), VTX(30, -30, 0, 3072, 256, 255, 255, 255, 255),
 };
 
-#define MAP_PLANET_BLOCK_VERTEX_ROW(y, t) \
-    VTX(30, y, 0, 3072, t, 255, 255, 255, 255), VTX(-30, y, 0, 0, t, 255, 255, 255, 255)
-
-Vtx gMapPlanetBlockVTX[] = {
-    MAP_PLANET_BLOCK_VERTEX_ROW(30, 0),    MAP_PLANET_BLOCK_VERTEX_ROW(25, 256),
-    MAP_PLANET_BLOCK_VERTEX_ROW(20, 512),  MAP_PLANET_BLOCK_VERTEX_ROW(15, 768),
-    MAP_PLANET_BLOCK_VERTEX_ROW(10, 1024), MAP_PLANET_BLOCK_VERTEX_ROW(5, 1280),
-    MAP_PLANET_BLOCK_VERTEX_ROW(0, 1536),  MAP_PLANET_BLOCK_VERTEX_ROW(0, 0),
-    MAP_PLANET_BLOCK_VERTEX_ROW(-5, 256),  MAP_PLANET_BLOCK_VERTEX_ROW(-10, 512),
-    MAP_PLANET_BLOCK_VERTEX_ROW(-15, 768), MAP_PLANET_BLOCK_VERTEX_ROW(-20, 1024),
-    MAP_PLANET_BLOCK_VERTEX_ROW(-25, 1280), MAP_PLANET_BLOCK_VERTEX_ROW(-30, 1536),
-};
-
-#undef MAP_PLANET_BLOCK_VERTEX_ROW
-
-static Vtx sMapPlanetShadowVtx[] = {
-    VTX(20, 20, 0, 4096, 0, 0, 0, 119, 255), VTX(-20, 20, 0, 0, 0, 0, 0, 119, 255),
-    VTX(-20, 0, 0, 0, 2048, 0, 0, 119, 255), VTX(20, 0, 0, 4096, 2048, 0, 0, 119, 255),
-    VTX(20, 0, 0, 4096, 0, 0, 0, 119, 255), VTX(-20, 0, 0, 0, 0, 0, 0, 119, 255),
-    VTX(-20, -20, 0, 0, 2048, 0, 0, 119, 255), VTX(20, -20, 0, 4096, 2048, 0, 0, 119, 255),
-};
-
-static u8 sMapPlanetShadowTopTex[128 * 64];
-static u8 sMapPlanetShadowBottomTex[128 * 64];
-static bool sMapPlanetShadowTexturesReady;
-
-static Gfx sMapPlanetShadowDL[] = {
-    gsSPVertex(sMapPlanetShadowVtx, 4, 0),
-    gsDPLoadTextureBlock(sMapPlanetShadowTopTex, G_IM_FMT_IA, G_IM_SIZ_8b, 128, 64, 0,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK,
-                         G_TX_NOLOD, G_TX_NOLOD),
-    gsSP1Quadrangle(1, 2, 3, 0, 0),
-    gsSPVertex(&sMapPlanetShadowVtx[4], 4, 0),
-    gsDPLoadTextureBlock(sMapPlanetShadowBottomTex, G_IM_FMT_IA, G_IM_SIZ_8b, 128, 64, 0,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK,
-                         G_TX_NOLOD, G_TX_NOLOD),
-    gsSP1Quadrangle(1, 2, 3, 0, 0),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapPlanetShadowTopSetupDL[] = {
-    gsDPLoadTextureBlock(sMapPlanetShadowTopTex, G_IM_FMT_IA, G_IM_SIZ_8b, 128, 64, 0,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK,
-                         G_TX_NOLOD, G_TX_NOLOD),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapPlanetShadowBottomSetupDL[] = {
-    gsDPLoadTextureBlock(sMapPlanetShadowBottomTex, G_IM_FMT_IA, G_IM_SIZ_8b, 128, 64, 0,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK,
-                         G_TX_NOLOD, G_TX_NOLOD),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapPlanetShadowTopGeometryDL[] = {
-    gsSPVertex(sMapPlanetShadowVtx, 4, 0),
-    gsSP1Quadrangle(1, 2, 3, 0, 0),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapPlanetShadowBottomGeometryDL[] = {
-    gsSPVertex(&sMapPlanetShadowVtx[4], 4, 0),
-    gsSP1Quadrangle(1, 2, 3, 0, 0),
-    gsSPEndDisplayList(),
-};
-
-static Vtx sMapSolarVtx[] = {
-    VTX(40, 40, 0, 4096, 0, 0, 0, 119, 255), VTX(-40, 40, 0, 0, 0, 0, 0, 119, 255),
-    VTX(-40, 0, 0, 0, 2048, 0, 0, 119, 255), VTX(40, 0, 0, 4096, 2048, 0, 0, 119, 255),
-    VTX(40, 0, 0, 4096, 0, 0, 0, 119, 255), VTX(-40, 0, 0, 0, 0, 0, 0, 119, 255),
-    VTX(-40, -40, 0, 0, 2048, 0, 0, 119, 255), VTX(40, -40, 0, 4096, 2048, 0, 0, 119, 255),
-};
-
-static u8 sMapSolarTopTex[128 * 64];
-static u8 sMapSolarBottomTex[128 * 64];
-static bool sMapSolarTexturesReady;
 static f32 sMapSolarRayAngle;
-
-static Gfx sMapSolarFullDL[] = {
-    gsSPVertex(sMapSolarVtx, 4, 0),
-    gsDPLoadTextureBlock(sMapSolarTopTex, G_IM_FMT_IA, G_IM_SIZ_8b, 128, 64, 0, G_TX_NOMIRROR | G_TX_CLAMP,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD),
-    gsSP1Quadrangle(1, 2, 3, 0, 0),
-    gsSPVertex(&sMapSolarVtx[4], 4, 0),
-    gsDPLoadTextureBlock(sMapSolarBottomTex, G_IM_FMT_IA, G_IM_SIZ_8b, 128, 64, 0, G_TX_NOMIRROR | G_TX_CLAMP,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD),
-    gsSP1Quadrangle(1, 2, 3, 0, 0),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapSolarTopSetupDL[] = {
-    gsDPLoadTextureBlock(sMapSolarTopTex, G_IM_FMT_IA, G_IM_SIZ_8b, 128, 64, 0, G_TX_NOMIRROR | G_TX_CLAMP,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapSolarBottomSetupDL[] = {
-    gsDPLoadTextureBlock(sMapSolarBottomTex, G_IM_FMT_IA, G_IM_SIZ_8b, 128, 64, 0, G_TX_NOMIRROR | G_TX_CLAMP,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapSolarTopGeometryDL[] = {
-    gsSPVertex(sMapSolarVtx, 4, 0),
-    gsSP1Quadrangle(1, 2, 3, 0, 0),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapSolarBottomGeometryDL[] = {
-    gsSPVertex(&sMapSolarVtx[4], 4, 0),
-    gsSP1Quadrangle(1, 2, 3, 0, 0),
-    gsSPEndDisplayList(),
-};
-
-#define MAP_AREA6_ATLAS_WIDTH 96
-#define MAP_AREA6_ATLAS_HEIGHT 56
-#define MAP_BOLSE_ATLAS_WIDTH 72
-#define MAP_BOLSE_ATLAS_HEIGHT 56
-#define MAP_AREA6_SHIP_ATLAS_WIDTH 128
-#define MAP_AREA6_SHIP_ATLAS_HEIGHT 64
-#define MAP_AREA6_SHIP_TRIANGLE_COUNT 47
-#define MAP_AREA6_SHIP_GEOMETRY_DL_CAPACITY 64
-
-typedef char MapArea6AtlasSizeCheck[((MAP_AREA6_ATLAS_WIDTH * MAP_AREA6_ATLAS_HEIGHT) <= 8192) ? 1 : -1];
-typedef char MapBolseAtlasSizeCheck[((MAP_BOLSE_ATLAS_WIDTH * MAP_BOLSE_ATLAS_HEIGHT) <= 8192) ? 1 : -1];
-typedef char MapArea6ShipAtlasSizeCheck[
-    ((MAP_AREA6_SHIP_ATLAS_WIDTH * MAP_AREA6_SHIP_ATLAS_HEIGHT) <= 8192) ? 1 : -1];
-
-static u8 sMapArea6AtlasTex[MAP_AREA6_ATLAS_WIDTH * MAP_AREA6_ATLAS_HEIGHT];
-static u16 sMapArea6AtlasTLUT[256];
-static Vtx sMapArea6Vtx1[32];
-static Vtx sMapArea6Vtx2[32];
-static Vtx sMapArea6Vtx3[32];
-static Vtx sMapArea6Vtx4[20];
-static Vtx sMapArea6Vtx5[18];
-
-static Gfx sMapArea6FullDL[] = {
-    gsDPLoadTLUT_pal256(sMapArea6AtlasTLUT),
-    gsDPLoadTextureBlock(sMapArea6AtlasTex, G_IM_FMT_CI, G_IM_SIZ_8b, MAP_AREA6_ATLAS_WIDTH,
-                         MAP_AREA6_ATLAS_HEIGHT, 0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP,
-                         G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD),
-    gsDPSetTextureLUT(G_TT_RGBA16),
-    gsSPVertex(sMapArea6Vtx1, 32, 0),
-    gsSP2Triangles(0, 1, 2, 0, 1, 3, 2, 0),
-    gsSP2Triangles(4, 5, 6, 0, 7, 4, 6, 0),
-    gsSP2Triangles(8, 9, 10, 0, 9, 11, 10, 0),
-    gsSP2Triangles(12, 13, 14, 0, 13, 15, 14, 0),
-    gsSP2Triangles(16, 17, 18, 0, 17, 19, 18, 0),
-    gsSP2Triangles(20, 21, 22, 0, 20, 22, 23, 0),
-    gsSP2Triangles(24, 25, 26, 0, 24, 26, 27, 0),
-    gsSP2Triangles(28, 29, 30, 0, 28, 30, 31, 0),
-    gsSPVertex(sMapArea6Vtx2, 32, 0),
-    gsSP2Triangles(3, 1, 2, 0, 3, 2, 0, 0),
-    gsSP2Triangles(3, 4, 5, 0, 3, 5, 1, 0),
-    gsSP2Triangles(7, 8, 9, 0, 7, 9, 6, 0),
-    gsSP2Triangles(10, 11, 9, 0, 10, 9, 8, 0),
-    gsSP2Triangles(13, 15, 14, 0, 13, 14, 12, 0),
-    gsSP2Triangles(19, 17, 18, 0, 19, 18, 16, 0),
-    gsSP2Triangles(21, 23, 22, 0, 21, 22, 20, 0),
-    gsSP2Triangles(24, 25, 26, 0, 24, 26, 27, 0),
-    gsSP2Triangles(28, 29, 30, 0, 28, 31, 29, 0),
-    gsSPVertex(sMapArea6Vtx3, 32, 0),
-    gsSP2Triangles(0, 1, 2, 0, 3, 4, 5, 0),
-    gsSP2Triangles(6, 7, 8, 0, 6, 8, 9, 0),
-    gsSP2Triangles(13, 11, 12, 0, 13, 12, 10, 0),
-    gsSP2Triangles(14, 15, 16, 0, 17, 18, 19, 0),
-    gsSP2Triangles(17, 20, 18, 0, 21, 22, 23, 0),
-    gsSP2Triangles(21, 23, 24, 0, 25, 26, 27, 0),
-    gsSP2Triangles(28, 29, 30, 0, 31, 28, 30, 0),
-    gsSPVertex(sMapArea6Vtx4, 20, 0),
-    gsSP2Triangles(0, 1, 2, 0, 3, 4, 5, 0),
-    gsSP2Triangles(4, 6, 5, 0, 7, 8, 9, 0),
-    gsSP2Triangles(10, 11, 12, 0, 13, 14, 15, 0),
-    gsSP2Triangles(16, 13, 15, 0, 17, 18, 19, 0),
-    gsSPVertex(sMapArea6Vtx5, 18, 0),
-    gsSP2Triangles(0, 1, 2, 0, 3, 1, 4, 0),
-    gsSP2Triangles(5, 1, 6, 0, 7, 1, 8, 0),
-    gsSP2Triangles(9, 10, 11, 0, 12, 10, 13, 0),
-    gsSP2Triangles(14, 10, 15, 0, 16, 10, 17, 0),
-    gsDPPipeSync(),
-    gsDPSetTextureLUT(G_TT_NONE),
-    gsSPEndDisplayList(),
-};
-
-static u8 sMapBolseAtlasTex[MAP_BOLSE_ATLAS_WIDTH * MAP_BOLSE_ATLAS_HEIGHT];
-static u16 sMapBolseAtlasTLUT[256];
-static Vtx sMapBolseVtx1[8];
-static Vtx sMapBolseVtx2[4];
-static Vtx sMapBolseVtx3[16];
-static Vtx sMapBolseVtx4[16];
-
-static Gfx sMapBolseFullDL[] = {
-    gsDPLoadTLUT_pal256(sMapBolseAtlasTLUT),
-    gsDPLoadTextureBlock(sMapBolseAtlasTex, G_IM_FMT_CI, G_IM_SIZ_8b, MAP_BOLSE_ATLAS_WIDTH,
-                         MAP_BOLSE_ATLAS_HEIGHT, 0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP,
-                         G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD),
-    gsDPSetTextureLUT(G_TT_RGBA16),
-    gsSPVertex(sMapBolseVtx1, 8, 0),
-    gsSP2Triangles(3, 1, 2, 0, 3, 2, 0, 0),
-    gsSP2Triangles(7, 5, 6, 0, 7, 6, 4, 0),
-    gsSPVertex(sMapBolseVtx2, 4, 0),
-    gsSP2Triangles(1, 2, 3, 0, 1, 3, 0, 0),
-    gsSPVertex(sMapBolseVtx3, 16, 0),
-    gsSP2Triangles(3, 1, 2, 0, 3, 2, 0, 0),
-    gsSP2Triangles(5, 6, 7, 0, 5, 7, 4, 0),
-    gsSP2Triangles(11, 9, 10, 0, 11, 10, 8, 0),
-    gsSP2Triangles(13, 14, 15, 0, 13, 15, 12, 0),
-    gsSPVertex(sMapBolseVtx4, 16, 0),
-    gsSP2Triangles(3, 1, 2, 0, 3, 2, 0, 0),
-    gsSP2Triangles(7, 5, 6, 0, 7, 6, 4, 0),
-    gsSP2Triangles(9, 10, 11, 0, 9, 11, 8, 0),
-    gsSP2Triangles(15, 13, 14, 0, 15, 14, 12, 0),
-    gsDPPipeSync(),
-    gsDPSetTextureLUT(G_TT_NONE),
-    gsSPEndDisplayList(),
-};
-
-static bool sMapStationTexturesReady;
-
-static u8 sMapArea6ShipAtlasTex[MAP_AREA6_SHIP_ATLAS_WIDTH * MAP_AREA6_SHIP_ATLAS_HEIGHT];
-static u16 sMapArea6ShipAtlasTLUT[256];
-static Vtx sMapArea6ShipTriangleVtx[MAP_AREA6_SHIP_TRIANGLE_COUNT * 3];
-static Gfx sMapArea6ShipGeometryDL[MAP_AREA6_SHIP_GEOMETRY_DL_CAPACITY];
-
-static Gfx sMapArea6ShipSetupDL[] = {
-    gsDPLoadTLUT_pal256(sMapArea6ShipAtlasTLUT),
-    gsDPLoadTextureBlock(sMapArea6ShipAtlasTex, G_IM_FMT_CI, G_IM_SIZ_8b, MAP_AREA6_SHIP_ATLAS_WIDTH,
-                         MAP_AREA6_SHIP_ATLAS_HEIGHT, 0, G_TX_NOMIRROR | G_TX_CLAMP,
-                         G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD),
-    gsDPSetTextureLUT(G_TT_RGBA16),
-    gsSPEndDisplayList(),
-};
-
-static bool sMapArea6ShipTexturesReady;
+static f32 sMapPlanetSpin;
+static f32 sMapCloudSpin;
+static s32 sMapVenomCloudStep;
 
 Gfx gMapPlanetCloudDL[] = {
     gsSPVertex(gMapPlanetVTX, 16, 0),
@@ -1134,20 +903,6 @@ Gfx gMapPlanetCloudDL[] = {
     gsSP1Quadrangle(13, 14, 15, 12, 0),
     gsDPPipeSync(),
     gsDPSetTextureLUT(G_TT_NONE),
-    gsSPEndDisplayList(),
-};
-
-Gfx gMapMeteorSetupDL[] = {
-    gsDPTileSync(),
-    gsDPSetTile(G_IM_FMT_RGBA, G_IM_SIZ_16b, 8, 0x0000, G_TX_RENDERTILE, 0, G_TX_NOMIRROR | G_TX_CLAMP, 5,
-                G_TX_NOLOD, G_TX_NOMIRROR | G_TX_CLAMP, 5, G_TX_NOLOD),
-    gsDPSetTileSize(G_TX_RENDERTILE, 0, 0, 0x007C, 0x007C),
-    gsDPSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, aMapMeteorTex),
-    gsDPTileSync(),
-    gsDPSetTile(G_IM_FMT_RGBA, G_IM_SIZ_16b, 0, 0x0000, G_TX_LOADTILE, 0, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK,
-                G_TX_NOLOD, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOLOD),
-    gsDPLoadSync(),
-    gsDPLoadBlock(G_TX_LOADTILE, 0, 0, 1023, 256),
     gsSPEndDisplayList(),
 };
 
@@ -1548,79 +1303,6 @@ Gfx gMapZonessDL[] = {
     gsSPEndDisplayList(),
 };
 
-#define MAP_PLANET_BLOCK_QUADS \
-    gsSP1Quadrangle(1, 3, 2, 0, 0), gsSP1Quadrangle(3, 5, 4, 2, 0), \
-        gsSP1Quadrangle(5, 7, 6, 4, 0), gsSP1Quadrangle(7, 9, 8, 6, 0), \
-        gsSP1Quadrangle(9, 11, 10, 8, 0), gsSP1Quadrangle(11, 13, 12, 10, 0)
-
-#define MAP_PLANET_FULL_DL(texture, tlut) \
-    gsDPLoadTLUT_pal256(tlut), \
-    gsSPVertex(gMapPlanetBlockVTX, 14, 0), \
-    gsDPLoadTextureBlock(texture, G_IM_FMT_CI, G_IM_SIZ_8b, 96, 48, 0, G_TX_NOMIRROR | G_TX_WRAP, \
-                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD), \
-    gsDPSetTextureLUT(G_TT_RGBA16), \
-    MAP_PLANET_BLOCK_QUADS, \
-    gsSPVertex(&gMapPlanetBlockVTX[14], 14, 0), \
-    gsDPLoadTextureBlock(texture + (96 * 48), G_IM_FMT_CI, G_IM_SIZ_8b, 96, 48, 0, \
-                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, \
-                         G_TX_NOLOD, G_TX_NOLOD), \
-    MAP_PLANET_BLOCK_QUADS, \
-    gsDPPipeSync(), gsDPSetTextureLUT(G_TT_NONE), gsSPEndDisplayList()
-
-Gfx gMapCorneriaFullDL[] = { MAP_PLANET_FULL_DL(gMapCorneriaTex, aMapCorneriaTLUT) };
-Gfx gMapFortunaFullDL[] = { MAP_PLANET_FULL_DL(gMapFortunaTex, aMapFortunaTLUT) };
-Gfx gMapAquasFullDL[] = { MAP_PLANET_FULL_DL(gMapAquasTex, aMapAquasTLUT) };
-Gfx gMapVenomFullDL[] = { MAP_PLANET_FULL_DL(gMapVenomTex, aMapVenomTLUT) };
-Gfx gMapTitaniaFullDL[] = { MAP_PLANET_FULL_DL(gMapTitaniaTex, aMapTitaniaTLUT) };
-Gfx gMapKatinaFullDL[] = { MAP_PLANET_FULL_DL(gMapKatinaTex, aMapKatinaTLUT) };
-Gfx gMapMacbethFullDL[] = { MAP_PLANET_FULL_DL(gMapMacbethTex, aMapMacbethTLUT) };
-Gfx gMapZonessFullDL[] = { MAP_PLANET_FULL_DL(gMapZonessTex, aMapZonessTLUT) };
-
-#undef MAP_PLANET_FULL_DL
-
-#define MAP_PLANET_CLOUD_FULL_DL(texture) \
-    gsSPVertex(gMapPlanetBlockVTX, 14, 0), \
-    gsDPLoadTextureBlock(texture, G_IM_FMT_IA, G_IM_SIZ_8b, 96, 48, 0, G_TX_NOMIRROR | G_TX_WRAP, \
-                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD), \
-    MAP_PLANET_BLOCK_QUADS, \
-    gsSPVertex(&gMapPlanetBlockVTX[14], 14, 0), \
-    gsDPLoadTextureBlock(texture + (96 * 48), G_IM_FMT_IA, G_IM_SIZ_8b, 96, 48, 0, \
-                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, \
-                         G_TX_NOLOD, G_TX_NOLOD), \
-    MAP_PLANET_BLOCK_QUADS, \
-    gsDPPipeSync(), gsDPSetTextureLUT(G_TT_NONE), gsSPEndDisplayList()
-
-Gfx gMapPlanetCloudFullDL[] = { MAP_PLANET_CLOUD_FULL_DL(gMapPlanetCloudTex) };
-
-static Gfx sMapPlanetCloudTopSetupDL[] = {
-    gsDPLoadTextureBlock(gMapPlanetCloudTex, G_IM_FMT_IA, G_IM_SIZ_8b, 96, 48, 0,
-                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
-                         G_TX_NOLOD, G_TX_NOLOD),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapPlanetCloudBottomSetupDL[] = {
-    gsDPLoadTextureBlock(gMapPlanetCloudTex + (96 * 48), G_IM_FMT_IA, G_IM_SIZ_8b, 96, 48, 0,
-                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
-                         G_TX_NOLOD, G_TX_NOLOD),
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapPlanetCloudTopGeometryDL[] = {
-    gsSPVertex(gMapPlanetBlockVTX, 14, 0),
-    MAP_PLANET_BLOCK_QUADS,
-    gsSPEndDisplayList(),
-};
-
-static Gfx sMapPlanetCloudBottomGeometryDL[] = {
-    gsSPVertex(&gMapPlanetBlockVTX[14], 14, 0),
-    MAP_PLANET_BLOCK_QUADS,
-    gsSPEndDisplayList(),
-};
-
-#undef MAP_PLANET_CLOUD_FULL_DL
-#undef MAP_PLANET_BLOCK_QUADS
-
 // BSS
 u8* gBSSMapPlanetTextures[9] = {
     gMapKatinaTex, gMapMacbethTex, gMapZonessTex, gMapCorneriaTex,    gMapTitaniaTex,
@@ -1634,9 +1316,27 @@ u8* gAssetMapPlanetTextures[9] = {
 };
 
 Gfx* sMapPlanets[PLANET_MAX] = {
-    aMapMeteorDL,  sMapArea6FullDL, sMapBolseFullDL, aMapSectorZDL, aMapSectorXDL,
-    aMapSectorYDL, gMapKatinaFullDL, gMapMacbethFullDL, gMapZonessFullDL, gMapCorneriaFullDL,
-    gMapTitaniaFullDL, gMapAquasFullDL, gMapFortunaFullDL, gMapVenomFullDL, sMapSolarFullDL,
+    aMapMeteorDL,         aMapArea6DL,       aMapBolseDL,         aMapSectorZDL,      aMapSectorXDL,
+    aMapSectorYDL,        gMapKatinaSphereDL, gMapMacbethSphereDL, gMapZonessSphereDL, gMapCorneriaSphereDL,
+    gMapTitaniaSphereDL,  gMapAquasSphereDL, gMapFortunaSphereDL, gMapVenomSphereDL,  aMapSolarDL,
+};
+
+static Gfx* sMapSmallPlanets[PLANET_MAX] = {
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    gMapKatinaSmallDL,
+    gMapMacbethSmallDL,
+    gMapZonessSmallDL,
+    gMapCorneriaSmallDL,
+    gMapTitaniaSmallDL,
+    gMapAquasSmallDL,
+    gMapFortunaSmallDL,
+    gMapVenomSmallDL,
+    NULL,
 };
 
 void Map_Setup(void);
@@ -1703,13 +1403,8 @@ s32 Map_CheckPlanetMedal(PlanetId planetId);
 void Map_PlanetAnim2(PlanetId planetId);
 void Map_PlanetAnim(PlanetId planetId);
 void Map_SolarRays_Draw(PlanetId);
-static void Map_SolarPair_Draw(PlanetId planetId);
 void Map_PlanetCloud_Draw(PlanetId planetId);
 void Map_PlanetShadow_Draw(PlanetId planetId);
-static void Map_PlanetShadowTextures_Init(void);
-static void Map_SolarTextures_Init(void);
-static void Map_StationTextures_Init(void);
-static void Map_Area6ShipTextures_Init(void);
 void Map_Titania_DrawRings1(PlanetId planetId);
 void Map_Titania_DrawRings2(PlanetId planetId);
 static void Map_VenomCloudPair_Draw(void);
@@ -1915,31 +1610,15 @@ void Map_Setup(void) {
 
     Map_PositionCursor();
 
-    for (i = 0; i < 96 * 96; i++) {
-        gMapCorneriaTex[i] = 106;
-        gMapFortunaTex[i] = 84;
-        gMapAquasTex[i] = 75;
-        gMapVenomTex[i] = 81;
-        gMapTitaniaTex[i] = 55;
-        gMapKatinaTex[i] = 82;
-        gMapMacbethTex[i] = 68;
-        gMapZonessTex[i] = 52;
-        gMapPlanetCloudTex[i] = 0;
-    }
-
-    for (i = 0; i < ARRAY_COUNT(gBSSMapPlanetTextures); i++) {
-        D_menu_801CD818[i] = 0.0f;
-        Map_Texture_Sphere(gBSSMapPlanetTextures[i], SEGMENTED_TO_VIRTUAL(gAssetMapPlanetTextures[i]),
-                           &D_menu_801CD818[i]);
-    }
+    sMapPlanetSpin = 0.0f;
+    sMapCloudSpin = 0.0f;
+    sMapVenomCloudStep = -1;
 
     sGralPepperFaceIndex = 0;
 
     gMapState = 2;
 
     sMapSubState = 0;
-    D_menu_801CEEC4 = 0;
-    D_menu_801CEEC8 = 5;
     D_menu_801CEFF4 = 255.0f;
     D_menu_801CEFF8 = 255.0f;
     D_menu_801CEEBC = 0.0f;
@@ -2523,29 +2202,23 @@ void Map_Draw(void) {
 #ifdef TARGET_PSP
     PSP_RENDERER_DL_VIEWPORT_AUTO_MARKER(gMasterDisp++);
 #endif
-    if (D_menu_801CEEC8 == 0) {
-        Map_Texture_Sphere(gBSSMapPlanetTextures[8], SEGMENTED_TO_VIRTUAL(gAssetMapPlanetTextures[8]),
-                           &D_menu_801CD818[8]);
-        D_menu_801CEEC8 = 5;
-    } else {
-        D_menu_801CEEC8--;
+    // half a turn covers the 95 texels that the original scrolled past
+    sMapPlanetSpin += 180.0f / 95.0f / 4.0f;
+    if (sMapPlanetSpin >= 360.0f) {
+        sMapPlanetSpin -= 360.0f;
     }
-
-    Map_Texture_Sphere(gBSSMapPlanetTextures[D_menu_801CEEC4 * 2],
-                       SEGMENTED_TO_VIRTUAL(gAssetMapPlanetTextures[D_menu_801CEEC4 * 2]),
-                       &D_menu_801CD818[D_menu_801CEEC4 * 2]);
-    Map_Texture_Sphere(gBSSMapPlanetTextures[(D_menu_801CEEC4 * 2) + 1],
-                       SEGMENTED_TO_VIRTUAL(gAssetMapPlanetTextures[(D_menu_801CEEC4 * 2) + 1]),
-                       &D_menu_801CD818[(D_menu_801CEEC4 * 2) + 1]);
-
-    D_menu_801CEEC4++;
-    if (D_menu_801CEEC4 > 3) {
-        D_menu_801CEEC4 = 0;
+    sMapCloudSpin += 180.0f / 95.0f / 6.0f;
+    if (sMapCloudSpin >= 360.0f) {
+        sMapCloudSpin -= 360.0f;
     }
 
     Map_AssetTrace_Check("before-venom-cloud-mottle");
     Map_AssetTrace_LogRange();
-    Lib_Texture_Mottle((u16*) gMapVenomCloudDestTex, (u16*) aMapVenomCloud1SrcTex, 5);
+    // the pattern only moves every fourth frame
+    if (sMapVenomCloudStep != (gGameFrameCount / 4)) {
+        sMapVenomCloudStep = gGameFrameCount / 4;
+        Lib_Texture_Mottle((u16*) gMapVenomCloudDestTex, (u16*) aMapVenomCloud1SrcTex, 5);
+    }
     Map_AssetTrace_Check("after-venom-cloud-mottle");
 }
 
@@ -5070,10 +4743,9 @@ static void Map_PlanetBase_Draw(PlanetId planetId) {
             Map_PlanetCleared_Draw(planetId);
         }
 
+        Map_PlanetAnim(planetId);
         if (planetId == PLANET_SOLAR) {
-            Map_SolarPair_Draw(planetId);
-        } else {
-            Map_PlanetAnim(planetId);
+            Map_SolarRays_Draw(planetId);
         }
         if ((planetId == PLANET_VENOM) && (sPlanets[planetId].anim == PL_ANIM_SPIN)) {
             Map_VenomCloudPair_Draw();
@@ -5179,30 +4851,40 @@ static bool Map_PlanetLayersCanBatch(void) {
     return true;
 }
 
-static void Map_PlanetCloudHalf_Draw(PlanetId planetId, Gfx* geometry) {
-    s32 color = 255;
-
-#ifdef TARGET_PSP
-    PspFrameInterpolation_SetMatrixIdentity(&sPlanets[planetId]);
-#endif
-    if (planetId == PLANET_MACBETH) {
-        color = 64;
-    }
-    gDPSetPrimColor(gMasterDisp++, 0, 0, color, color, color, sPlanets[planetId].alpha);
-
+// the sphere is squashed so its outline and depth match the flat disc of the original
+static void Map_PlanetSphere_SetMatrix(f32 angle) {
     Matrix_Push(&gGfxMatrix);
-    Matrix_Copy(gGfxMatrix, &D_menu_801CDE20[planetId]);
+    // the original disc stops one texel short of its square
+    Matrix_Scale(gGfxMatrix, 0.0097f, 0.0097f, 0.0005f, MTXF_APPLY);
+    Matrix_RotateY(gGfxMatrix, M_DTOR * angle, MTXF_APPLY);
     Matrix_SetGfxMtx(&gMasterDisp);
-    gSPDisplayList(gMasterDisp++, geometry);
     Matrix_Pop(&gGfxMatrix);
 }
 
-static void Map_PlanetShadowHalf_Draw(PlanetId planetId, Gfx* geometry) {
+// true below roughly twelve pixels of radius
+static bool Map_PlanetIsSmall(PlanetId planetId) {
+    return (sPlanets[planetId].scale * 30.0f) < (fabsf(sPlanetPositions[planetId].z) * 0.036f);
+}
+
+static void Map_PlanetCloudLayer_Draw(PlanetId planetId) {
 #ifdef TARGET_PSP
     PspFrameInterpolation_SetMatrixIdentity(&sPlanets[planetId]);
 #endif
-    gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, sPlanets[planetId].alpha);
+    Matrix_Push(&gGfxMatrix);
+    Matrix_Copy(gGfxMatrix, &D_menu_801CDE20[planetId]);
+    Map_PlanetSphere_SetMatrix(sMapCloudSpin);
+    if (Map_PlanetIsSmall(planetId)) {
+        gSPDisplayList(gMasterDisp++, gMapCloudSmallDL);
+    } else {
+        gSPDisplayList(gMasterDisp++, gMapCloudSphereDL);
+    }
+    Matrix_Pop(&gGfxMatrix);
+}
 
+static void Map_PlanetShadowLayer_Draw(PlanetId planetId) {
+#ifdef TARGET_PSP
+    PspFrameInterpolation_SetMatrixIdentity(&sPlanets[planetId]);
+#endif
     Matrix_Push(&gGfxMatrix);
     Matrix_Copy(gGfxMatrix, &D_menu_801CDE20[planetId]);
     if ((planetId == PLANET_TITANIA) || (planetId == PLANET_MACBETH) || (planetId == PLANET_ZONESS)) {
@@ -5211,55 +4893,41 @@ static void Map_PlanetShadowHalf_Draw(PlanetId planetId, Gfx* geometry) {
     Matrix_RotateZ(gGfxMatrix, M_DTOR * sPlanets[planetId].orbit.tilt, MTXF_APPLY);
     Matrix_Scale(gGfxMatrix, 1.6f, 1.6f, 1.6f, MTXF_APPLY);
     Matrix_SetGfxMtx(&gMasterDisp);
-    gSPDisplayList(gMasterDisp++, geometry);
+    gSPDisplayList(gMasterDisp++, aMapPlanetShadowDL);
     Matrix_Pop(&gGfxMatrix);
+}
+
+static void Map_PlanetLayerColor(PlanetId planetId, s32 color, s32* last) {
+    s32 rgba = (color << 8) | sPlanets[planetId].alpha;
+
+    if (rgba != *last) {
+        gDPSetPrimColor(gMasterDisp++, 0, 0, color, color, color, sPlanets[planetId].alpha);
+        *last = rgba;
+    }
 }
 
 static void Map_PlanetSharedLayers_Draw(void) {
     s32 i;
     PlanetId planetId;
-    bool clouds = false;
-    bool shadows = false;
+    s32 color = -1;
 
+    RCP_SetupDL(&gMasterDisp, SETUPDL_64);
+    gSPSetGeometryMode(gMasterDisp++, G_CULL_BACK);
     for (i = 0; i < PLANET_MAX; i++) {
-        clouds |= Map_PlanetCloudEnabled(i);
-        shadows |= Map_PlanetShadowEnabled(i);
-    }
-
-    if (clouds) {
-        RCP_SetupDL(&gMasterDisp, SETUPDL_64);
-        gSPDisplayList(gMasterDisp++, sMapPlanetCloudTopSetupDL);
-        for (i = 0; i < PLANET_MAX; i++) {
-            planetId = D_menu_801CD8A0[i];
-            if (Map_PlanetCloudEnabled(planetId)) {
-                Map_PlanetCloudHalf_Draw(planetId, sMapPlanetCloudTopGeometryDL);
-            }
-        }
-        gSPDisplayList(gMasterDisp++, sMapPlanetCloudBottomSetupDL);
-        for (i = 0; i < PLANET_MAX; i++) {
-            planetId = D_menu_801CD8A0[i];
-            if (Map_PlanetCloudEnabled(planetId)) {
-                Map_PlanetCloudHalf_Draw(planetId, sMapPlanetCloudBottomGeometryDL);
-            }
+        planetId = D_menu_801CD8A0[i];
+        if (Map_PlanetCloudEnabled(planetId)) {
+            Map_PlanetLayerColor(planetId, (planetId == PLANET_MACBETH) ? 64 : 255, &color);
+            Map_PlanetCloudLayer_Draw(planetId);
         }
     }
 
-    if (shadows) {
-        Map_PlanetShadowTextures_Init();
-        RCP_SetupDL(&gMasterDisp, SETUPDL_64);
-        gSPDisplayList(gMasterDisp++, sMapPlanetShadowTopSetupDL);
-        for (i = 0; i < PLANET_MAX; i++) {
-            planetId = D_menu_801CD8A0[i];
-            if (Map_PlanetShadowEnabled(planetId)) {
-                Map_PlanetShadowHalf_Draw(planetId, sMapPlanetShadowTopGeometryDL);
-            }
-        }
-        gSPDisplayList(gMasterDisp++, sMapPlanetShadowBottomSetupDL);
-        for (i = 0; i < PLANET_MAX; i++) {
-            planetId = D_menu_801CD8A0[i];
-            if (Map_PlanetShadowEnabled(planetId)) {
-                Map_PlanetShadowHalf_Draw(planetId, sMapPlanetShadowBottomGeometryDL);
-            }
+    RCP_SetupDL(&gMasterDisp, SETUPDL_64);
+    color = -1;
+    for (i = 0; i < PLANET_MAX; i++) {
+        planetId = D_menu_801CD8A0[i];
+        if (Map_PlanetShadowEnabled(planetId)) {
+            Map_PlanetLayerColor(planetId, 255, &color);
+            Map_PlanetShadowLayer_Draw(planetId);
         }
     }
 #ifdef TARGET_PSP
@@ -5343,8 +5011,6 @@ void Map_PlanetAnim2(PlanetId planetId) {
 
     Matrix_Scale(gGfxMatrix, sPlanets[planetId].scale, sPlanets[planetId].scale, sPlanets[planetId].scale, MTXF_APPLY);
 
-    Matrix_SetGfxMtx(&gMasterDisp);
-
     if (sPlanets[planetId].anim == PL_ANIM_ROTATE_Y) {
         x2 = sPlanetPositions[PLANET_SOLAR].x - sPlanetPositions[planetId].x;
         y2 = sPlanetPositions[PLANET_SOLAR].y - sPlanetPositions[planetId].y;
@@ -5401,6 +5067,9 @@ void Map_PlanetAnim(PlanetId planetId) {
         case PL_ANIM_BILLBOARD:
         case PL_ANIM_SPIN:
             RCP_SetupDL(&gMasterDisp, SETUPDL_64);
+            if (sPlanets[planetId].anim == PL_ANIM_SPIN) {
+                gSPSetGeometryMode(gMasterDisp++, G_CULL_BACK);
+            }
             gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, sPlanets[planetId].alpha);
             break;
 
@@ -5417,14 +5086,16 @@ void Map_PlanetAnim(PlanetId planetId) {
     Matrix_Push(&gGfxMatrix);
 
     Matrix_Copy(gGfxMatrix, &D_menu_801CDE20[planetId]);
-    Matrix_SetGfxMtx(&gMasterDisp);
-
-    if (planetId == PLANET_SOLAR) {
-        Map_SolarTextures_Init();
-    } else if ((planetId == PLANET_AREA_6) || (planetId == PLANET_BOLSE)) {
-        Map_StationTextures_Init();
+    if (sPlanets[planetId].anim == PL_ANIM_SPIN) {
+        Map_PlanetSphere_SetMatrix(sMapPlanetSpin);
+    } else {
+        Matrix_SetGfxMtx(&gMasterDisp);
     }
-    gSPDisplayList(gMasterDisp++, sMapPlanets[sPlanets[planetId].id]);
+    if ((sPlanets[planetId].anim == PL_ANIM_SPIN) && Map_PlanetIsSmall(planetId)) {
+        gSPDisplayList(gMasterDisp++, sMapSmallPlanets[sPlanets[planetId].id]);
+    } else {
+        gSPDisplayList(gMasterDisp++, sMapPlanets[sPlanets[planetId].id]);
+    }
 
     Matrix_Pop(&gGfxMatrix);
 }
@@ -5456,60 +5127,21 @@ void Map_SolarRays_Draw(PlanetId planetId) {
     sMapSolarRayAngle -= 0.2f;
 }
 
-static void Map_SolarHalf_Draw(PlanetId planetId, Gfx* geometry, bool rays, f32 angle, s32 alpha) {
-    if (rays) {
-        gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, alpha);
-    } else {
-        gDPSetPrimColor(gMasterDisp++, 0, 0, 240, 0, 0, alpha);
-    }
-    gDPSetEnvColor(gMasterDisp++, 31, 0, 0, 0);
-
-    Matrix_Push(&gGfxMatrix);
-    Matrix_Copy(gGfxMatrix, &D_menu_801CDE20[planetId]);
-    if (rays) {
-        Matrix_RotateZ(gGfxMatrix, M_DTOR * angle, MTXF_APPLY);
-        Matrix_Scale(gGfxMatrix, 0.8f, 0.8f, 0.8f, MTXF_APPLY);
-    }
-    Matrix_SetGfxMtx(&gMasterDisp);
-    gSPDisplayList(gMasterDisp++, geometry);
-    Matrix_Pop(&gGfxMatrix);
-}
-
-static void Map_SolarPair_Draw(PlanetId planetId) {
-    s32 rayAlpha = sPlanets[PLANET_VENOM].alpha;
-
-    if (sPlanets[planetId].alpha > 128) {
-        rayAlpha = 128;
-    }
-
-    Map_SolarTextures_Init();
-    RCP_SetupDL(&gMasterDisp, SETUPDL_67);
-    gSPDisplayList(gMasterDisp++, sMapSolarTopSetupDL);
-    Map_SolarHalf_Draw(planetId, sMapSolarTopGeometryDL, false, sMapSolarRayAngle, sPlanets[planetId].alpha);
-    Map_SolarHalf_Draw(planetId, sMapSolarTopGeometryDL, true, sMapSolarRayAngle, rayAlpha);
-    gSPDisplayList(gMasterDisp++, sMapSolarBottomSetupDL);
-    Map_SolarHalf_Draw(planetId, sMapSolarBottomGeometryDL, false, sMapSolarRayAngle, sPlanets[planetId].alpha);
-    Map_SolarHalf_Draw(planetId, sMapSolarBottomGeometryDL, true, sMapSolarRayAngle, rayAlpha);
-
-    sPlanets[planetId].orbit.tilt += 0.1f;
-    sMapSolarRayAngle -= 0.2f;
-}
-
 void Map_PlanetCloud_Draw(PlanetId planetId) {
+    s32 color = -1;
+
     RCP_SetupDL(&gMasterDisp, SETUPDL_64);
-    gSPDisplayList(gMasterDisp++, sMapPlanetCloudTopSetupDL);
-    Map_PlanetCloudHalf_Draw(planetId, sMapPlanetCloudTopGeometryDL);
-    gSPDisplayList(gMasterDisp++, sMapPlanetCloudBottomSetupDL);
-    Map_PlanetCloudHalf_Draw(planetId, sMapPlanetCloudBottomGeometryDL);
+    gSPSetGeometryMode(gMasterDisp++, G_CULL_BACK);
+    Map_PlanetLayerColor(planetId, (planetId == PLANET_MACBETH) ? 64 : 255, &color);
+    Map_PlanetCloudLayer_Draw(planetId);
 }
 
 void Map_PlanetShadow_Draw(PlanetId planetId) {
-    Map_PlanetShadowTextures_Init();
+    s32 color = -1;
+
     RCP_SetupDL(&gMasterDisp, SETUPDL_64);
-    gSPDisplayList(gMasterDisp++, sMapPlanetShadowTopSetupDL);
-    Map_PlanetShadowHalf_Draw(planetId, sMapPlanetShadowTopGeometryDL);
-    gSPDisplayList(gMasterDisp++, sMapPlanetShadowBottomSetupDL);
-    Map_PlanetShadowHalf_Draw(planetId, sMapPlanetShadowBottomGeometryDL);
+    Map_PlanetLayerColor(planetId, 255, &color);
+    Map_PlanetShadowLayer_Draw(planetId);
 }
 
 void Map_Titania_DrawRings1(PlanetId planetId) {
@@ -5606,16 +5238,12 @@ void Map_PlanetCleared2_Draw(PlanetId planetId) {
     Matrix_Translate(gGfxMatrix, D_menu_801AFFB8[planetId], 0.0f, 0.0f, MTXF_APPLY);
     Matrix_RotateY(gGfxMatrix, M_DTOR * -D_menu_801CEAF8[planetId], MTXF_APPLY);
 
-    Matrix_SetGfxMtx(&gMasterDisp);
-
     Matrix_Copy(&D_menu_801CE5A0[planetId], gGfxMatrix);
     Matrix_RotateZ(gGfxMatrix, M_DTOR * D_menu_801CEAB8[planetId], MTXF_APPLY);
     Matrix_Scale(gGfxMatrix, scale, scale, scale, MTXF_APPLY);
     Matrix_MultVec3f(gGfxMatrix, &src, &dest);
 
     D_menu_801CEA18[planetId] = dest.z;
-
-    Matrix_SetGfxMtx(&gMasterDisp);
 
     Matrix_Copy(&D_menu_801CE1E0[planetId], gGfxMatrix);
 
@@ -6007,6 +5635,9 @@ void Map_PositionCursor(void) {
 }
 
 void Map_MeteoMeteors_Draw(void) {
+    Matrix* facing;
+    Vec3f offset;
+    Vec3f position;
     s32 i;
     s32 mask;
 
@@ -6025,25 +5656,29 @@ void Map_MeteoMeteors_Draw(void) {
         }
 
         if ((gGameFrameCount & mask) != 0) {
-            gSPDisplayList(gMasterDisp++, gMapMeteorSetupDL);
+            // every meteor faces the camera so they share one rotation
+            Matrix_Push(&gGfxMatrix);
+            Map_CamMatrixRot();
+            facing = gGfxMatrix;
             for (i = 0; i < ARRAY_COUNT(sMapMeteors); i++) {
+                offset.x = sMapMeteors[i].x * COS_DEG(sMapMeteors[i].angle);
+                offset.y = sMapMeteors[i].y;
+                offset.z = -sMapMeteors[i].x * SIN_DEG(sMapMeteors[i].angle);
+                Matrix_MultVec3f(facing - 1, &offset, &position);
+
                 Matrix_Push(&gGfxMatrix);
-
-                Matrix_RotateY(gGfxMatrix, M_DTOR * sMapMeteors[i].angle, MTXF_APPLY);
-                Matrix_Translate(gGfxMatrix, sMapMeteors[i].x, sMapMeteors[i].y, 0.0f, MTXF_APPLY);
-                Matrix_RotateY(gGfxMatrix, M_DTOR * -sMapMeteors[i].angle, MTXF_APPLY);
-
-                Map_CamMatrixRot();
-
+                gGfxMatrix->m[3][0] = position.x;
+                gGfxMatrix->m[3][1] = position.y;
+                gGfxMatrix->m[3][2] = position.z;
                 Matrix_Scale(gGfxMatrix, sMapMeteors[i].scale, sMapMeteors[i].scale, sMapMeteors[i].scale, MTXF_APPLY);
 
                 Matrix_SetGfxMtx(&gMasterDisp);
 
-                gSPVertex(gMasterDisp++, ast_map_seg6_vtx_60668, 3, 0);
-                gSP1Triangle(gMasterDisp++, 0, 1, 2, 0);
+                gSPDisplayList(gMasterDisp++, aMapMeteorDL);
 
                 Matrix_Pop(&gGfxMatrix);
             }
+            Matrix_Pop(&gGfxMatrix);
         }
     }
 }
@@ -6082,9 +5717,6 @@ void Map_Area6Ships_Draw(void) {
     dest.z = 0.0f;
 
     if ((gGameFrameCount & mask) != 0) {
-        Map_Area6ShipTextures_Init();
-        gSPDisplayList(gMasterDisp++, sMapArea6ShipSetupDL);
-
         for (i = 0; i < ARRAY_COUNT(sMapArea6Ships); i++) {
             Matrix_Push(&gGfxMatrix);
 
@@ -6119,13 +5751,10 @@ void Map_Area6Ships_Draw(void) {
             Matrix_MultVec3f(gCalcMatrix, &dest, &src);
             Lights_SetOneLight(&gMasterDisp, src.x, src.y, src.z, 80, 80, 60, 0, 0, 0);
 
-            gSPDisplayList(gMasterDisp++, sMapArea6ShipGeometryDL);
+            gSPDisplayList(gMasterDisp++, aMapArea6ShipDL);
 
             Matrix_Pop(&gGfxMatrix);
         }
-
-        gDPPipeSync(gMasterDisp++);
-        gDPSetTextureLUT(gMasterDisp++, G_TT_NONE);
     }
 }
 
@@ -6476,136 +6105,6 @@ void Map_PathInfo_Draw(s32 missionIdx, f32 x, f32 y, s32 idx) {
     }
 }
 
-static s32 Map_AtlasWrapTexel(s32 coord, s32 size) {
-    s32 texel = coord / 32;
-
-    if ((coord < 0) && ((coord % 32) != 0)) {
-        texel--;
-    }
-    texel %= size;
-    if (texel < 0) {
-        texel += size;
-    }
-    return texel;
-}
-
-static u8 Map_AtlasCI4Texel(const u8* texture, s32 width, s32 height, s32 s, s32 t) {
-    s32 x = Map_AtlasWrapTexel(s, width);
-    s32 y = Map_AtlasWrapTexel(t, height);
-    s32 index = (y * width) + x;
-    u8 value = texture[index >> 1];
-
-    if ((index & 1) == 0) {
-        value >>= 4;
-    }
-    return value & 0xF;
-}
-
-static void Map_AtlasBakeCI4(u8* atlas, s32 atlasWidth, const u8* texture, s32 textureWidth, s32 textureHeight,
-                            s32 paletteBase, s32 x, s32 y, s32 width, s32 height, s32 minS, s32 maxS,
-                            s32 minT, s32 maxT) {
-    s32 i;
-    s32 j;
-    s32 sourceS;
-    s32 sourceT;
-
-    for (j = 0; j < height; j++) {
-        sourceT = minT + (((j * 2) + 1) * (maxT - minT)) / (height * 2);
-        for (i = 0; i < width; i++) {
-            sourceS = minS + (((i * 2) + 1) * (maxS - minS)) / (width * 2);
-            atlas[((y + j) * atlasWidth) + x + i] =
-                paletteBase + Map_AtlasCI4Texel(texture, textureWidth, textureHeight, sourceS, sourceT);
-        }
-    }
-
-    for (j = 0; j < height; j++) {
-        atlas[((y + j) * atlasWidth) + x - 1] = atlas[((y + j) * atlasWidth) + x];
-        atlas[((y + j) * atlasWidth) + x + width] = atlas[((y + j) * atlasWidth) + x + width - 1];
-    }
-    memcpy(&atlas[((y - 1) * atlasWidth) + x - 1], &atlas[(y * atlasWidth) + x - 1], width + 2);
-    memcpy(&atlas[((y + height) * atlasWidth) + x - 1],
-           &atlas[((y + height - 1) * atlasWidth) + x - 1], width + 2);
-}
-
-static void Map_AtlasRemapVertices(Vtx* dest, const Vtx* source, s32 count, s32 x, s32 y, s32 width, s32 height,
-                                   s32 minS, s32 maxS, s32 minT, s32 maxT) {
-    s32 i;
-    s32 rangeS = maxS - minS;
-    s32 rangeT = maxT - minT;
-
-    memcpy(dest, source, count * sizeof(Vtx));
-    for (i = 0; i < count; i++) {
-        dest[i].v.tc[0] = (x * 32) + (((source[i].v.tc[0] - minS) * width * 32) + (rangeS / 2)) / rangeS;
-        dest[i].v.tc[1] = (y * 32) + (((source[i].v.tc[1] - minT) * height * 32) + (rangeT / 2)) / rangeT;
-    }
-}
-
-static void Map_StationTextures_Init(void) {
-    if (sMapStationTexturesReady) {
-        return;
-    }
-
-    memset(sMapArea6AtlasTex, 0, sizeof(sMapArea6AtlasTex));
-    memset(sMapArea6AtlasTLUT, 0, sizeof(sMapArea6AtlasTLUT));
-    memcpy(&sMapArea6AtlasTLUT[0], aMapArea6Tex1TLUT, 16 * sizeof(u16));
-    memcpy(&sMapArea6AtlasTLUT[16], aMapArea6Tex2TLUT, 16 * sizeof(u16));
-    Map_AtlasBakeCI4(sMapArea6AtlasTex, MAP_AREA6_ATLAS_WIDTH, aMapArea6Tex1, 32, 32, 0, 1, 1, 89, 34,
-                     -1072, 4585, -1107, 1034);
-    Map_AtlasBakeCI4(sMapArea6AtlasTex, MAP_AREA6_ATLAS_WIDTH, aMapArea6Tex2, 16, 16, 16, 1, 38, 16, 16, 0,
-                     493, -2, 511);
-    Map_AtlasRemapVertices(sMapArea6Vtx1, ast_map_seg6_vtx_1E098, ARRAY_COUNT(sMapArea6Vtx1), 1, 1, 89, 34,
-                           -1072, 4585, -1107, 1034);
-    Map_AtlasRemapVertices(sMapArea6Vtx2, ast_map_seg6_vtx_1E298, ARRAY_COUNT(sMapArea6Vtx2), 1, 1, 89, 34,
-                           -1072, 4585, -1107, 1034);
-    Map_AtlasRemapVertices(sMapArea6Vtx3, ast_map_seg6_vtx_1E498, ARRAY_COUNT(sMapArea6Vtx3), 1, 1, 89, 34,
-                           -1072, 4585, -1107, 1034);
-    Map_AtlasRemapVertices(sMapArea6Vtx4, ast_map_seg6_vtx_1E698, ARRAY_COUNT(sMapArea6Vtx4), 1, 1, 89, 34,
-                           -1072, 4585, -1107, 1034);
-    Map_AtlasRemapVertices(sMapArea6Vtx5, ast_map_seg6_vtx_1E7D8, ARRAY_COUNT(sMapArea6Vtx5), 1, 38, 16, 16, 0,
-                           493, -2, 511);
-
-    memset(sMapBolseAtlasTex, 0, sizeof(sMapBolseAtlasTex));
-    memset(sMapBolseAtlasTLUT, 0, sizeof(sMapBolseAtlasTLUT));
-    memcpy(&sMapBolseAtlasTLUT[0], aMapBolseTex1TLUT, 16 * sizeof(u16));
-    memcpy(&sMapBolseAtlasTLUT[16], aMapBolseTex2TLUT, 16 * sizeof(u16));
-    memcpy(&sMapBolseAtlasTLUT[32], aMapBolseTex3TLUT, 16 * sizeof(u16));
-    memcpy(&sMapBolseAtlasTLUT[48], aMapBolseTex4TLUT, 16 * sizeof(u16));
-    Map_AtlasBakeCI4(sMapBolseAtlasTex, MAP_BOLSE_ATLAS_WIDTH, aMapBolseTex1, 32, 32, 0, 1, 1, 32, 32, 0,
-                     2062, -1038, 1024);
-    Map_AtlasBakeCI4(sMapBolseAtlasTex, MAP_BOLSE_ATLAS_WIDTH, aMapBolseTex2, 32, 32, 16, 36, 1, 32, 32, 0,
-                     2049, -1025, 1024);
-    Map_AtlasBakeCI4(sMapBolseAtlasTex, MAP_BOLSE_ATLAS_WIDTH, aMapBolseTex3, 32, 32, 32, 1, 37, 17, 16, -26,
-                     1024, 0, 1024);
-    Map_AtlasBakeCI4(sMapBolseAtlasTex, MAP_BOLSE_ATLAS_WIDTH, aMapBolseTex4, 16, 16, 48, 22, 37, 25, 13, -549,
-                     1061, -291, 512);
-    Map_AtlasRemapVertices(sMapBolseVtx1, ast_map_seg6_vtx_4B988, ARRAY_COUNT(sMapBolseVtx1), 1, 1, 32, 32, 0,
-                           2062, -1038, 1024);
-    Map_AtlasRemapVertices(sMapBolseVtx2, ast_map_seg6_vtx_4BA08, ARRAY_COUNT(sMapBolseVtx2), 36, 1, 32, 32, 0,
-                           2049, -1025, 1024);
-    Map_AtlasRemapVertices(sMapBolseVtx3, ast_map_seg6_vtx_4BA48, ARRAY_COUNT(sMapBolseVtx3), 1, 37, 17, 16, -26,
-                           1024, 0, 1024);
-    Map_AtlasRemapVertices(sMapBolseVtx4, ast_map_seg6_vtx_4BB48, ARRAY_COUNT(sMapBolseVtx4), 22, 37, 25, 13, -549,
-                           1061, -291, 512);
-    sMapStationTexturesReady = true;
-}
-
-static void Map_AtlasBakeCI4Repeat(u8* atlas, s32 atlasWidth, const u8* texture, s32 textureWidth,
-                                   s32 textureHeight, s32 paletteBase, s32 x, s32 y) {
-    s32 i;
-    s32 j;
-    s32 sourceX;
-    s32 sourceY;
-
-    for (j = 0; j < textureHeight * 2; j++) {
-        sourceY = (j + (textureHeight / 2)) % textureHeight;
-        for (i = 0; i < textureWidth * 2; i++) {
-            sourceX = (i + (textureWidth / 2)) % textureWidth;
-            atlas[((y + j) * atlasWidth) + x + i] =
-                paletteBase + Map_AtlasCI4Texel(texture, textureWidth, textureHeight, sourceX * 32, sourceY * 32);
-        }
-    }
-}
-
 static void Map_Area6ShipRemapAxis(s16* a, s16* b, s16* c, s32 textureSize, s32 atlasOffset) {
     s32 period = textureSize * 32;
     s32 values[3];
@@ -6683,210 +6182,8 @@ static void Map_Area6ShipRemapAxis(s16* a, s16* b, s16* c, s32 textureSize, s32 
     *c = (atlasOffset * 32) + best[2] + (period / 2);
 }
 
-static void Map_Area6ShipAppendTriangle(s32* count, const Vtx* source, s32 a, s32 b, s32 c, s32 textureWidth,
-                                        s32 textureHeight, s32 atlasX, s32 atlasY) {
-    Vtx* dest = &sMapArea6ShipTriangleVtx[*count];
-
-    dest[0] = source[a];
-    dest[1] = source[b];
-    dest[2] = source[c];
-    Map_Area6ShipRemapAxis(&dest[0].v.tc[0], &dest[1].v.tc[0], &dest[2].v.tc[0], textureWidth, atlasX);
-    Map_Area6ShipRemapAxis(&dest[0].v.tc[1], &dest[1].v.tc[1], &dest[2].v.tc[1], textureHeight, atlasY);
-    *count += 3;
-}
-
-static void Map_Area6ShipTextures_Init(void) {
-    const Gfx* source;
-    const Vtx* vertices = NULL;
-    Gfx* dest;
-    u32 w0;
-    u32 w1;
-    u8 opcode;
-    s32 textureWidth = 0;
-    s32 textureHeight = 0;
-    s32 atlasX = 0;
-    s32 atlasY = 0;
-    s32 vertexCount = 0;
-    s32 packedCount = 0;
-    s32 chunkStart = 0;
-    s32 chunkVertexCount = 0;
-    s32 triangleIndex;
-    s32 indices[3];
-    s32 pending[3];
-    s32 missing;
-    s32 i;
-    s32 j;
-    bool found;
-    bool hasPending = false;
-    Vtx triangle[3];
-    Gfx* vertexCommand;
-
-    if (sMapArea6ShipTexturesReady) {
-        return;
-    }
-
-    memset(sMapArea6ShipAtlasTex, 0, sizeof(sMapArea6ShipAtlasTex));
-    memset(sMapArea6ShipAtlasTLUT, 0, sizeof(sMapArea6ShipAtlasTLUT));
-    memcpy(&sMapArea6ShipAtlasTLUT[0], aMapArea6Tex1TLUT, 16 * sizeof(u16));
-    memcpy(&sMapArea6ShipAtlasTLUT[16], aMapArea6Tex3TLUT, 16 * sizeof(u16));
-    memcpy(&sMapArea6ShipAtlasTLUT[32], aMapArea6Tex4TLUT, 16 * sizeof(u16));
-    memcpy(&sMapArea6ShipAtlasTLUT[48], aMapArea6Tex5TLUT, 16 * sizeof(u16));
-    Map_AtlasBakeCI4Repeat(sMapArea6ShipAtlasTex, MAP_AREA6_SHIP_ATLAS_WIDTH, aMapArea6Tex1, 32, 32, 0, 0, 0);
-    Map_AtlasBakeCI4Repeat(sMapArea6ShipAtlasTex, MAP_AREA6_SHIP_ATLAS_WIDTH, aMapArea6Tex3, 16, 16, 16, 64, 0);
-    Map_AtlasBakeCI4Repeat(sMapArea6ShipAtlasTex, MAP_AREA6_SHIP_ATLAS_WIDTH, aMapArea6Tex4, 16, 16, 32, 64, 32);
-    Map_AtlasBakeCI4Repeat(sMapArea6ShipAtlasTex, MAP_AREA6_SHIP_ATLAS_WIDTH, aMapArea6Tex5, 16, 16, 48, 96, 0);
-
-    for (source = aMapArea6ShipDL;; source++) {
-        w0 = source->words.w0;
-        w1 = source->words.w1;
-        opcode = w0 >> 24;
-        if (opcode == (u8) G_ENDDL) {
-            break;
-        }
-        if (opcode == G_SETTIMG) {
-            if ((const u8*) w1 == aMapArea6Tex1) {
-                textureWidth = textureHeight = 32;
-                atlasX = atlasY = 0;
-            } else if ((const u8*) w1 == aMapArea6Tex3) {
-                textureWidth = textureHeight = 16;
-                atlasX = 64;
-                atlasY = 0;
-            } else if ((const u8*) w1 == aMapArea6Tex4) {
-                textureWidth = textureHeight = 16;
-                atlasX = 64;
-                atlasY = 32;
-            } else if ((const u8*) w1 == aMapArea6Tex5) {
-                textureWidth = textureHeight = 16;
-                atlasX = 96;
-                atlasY = 0;
-            }
-        } else if (opcode == G_VTX) {
-            vertices = (const Vtx*) w1;
-        } else if (opcode == (u8) G_TRI1) {
-            Map_Area6ShipAppendTriangle(&vertexCount, vertices, ((w1 >> 16) & 0xFF) / 2,
-                                        ((w1 >> 8) & 0xFF) / 2, (w1 & 0xFF) / 2, textureWidth, textureHeight, atlasX,
-                                        atlasY);
-        } else if (opcode == (u8) G_TRI2) {
-            Map_Area6ShipAppendTriangle(&vertexCount, vertices, ((w0 >> 16) & 0xFF) / 2,
-                                        ((w0 >> 8) & 0xFF) / 2, (w0 & 0xFF) / 2, textureWidth, textureHeight, atlasX,
-                                        atlasY);
-            Map_Area6ShipAppendTriangle(&vertexCount, vertices, ((w1 >> 16) & 0xFF) / 2,
-                                        ((w1 >> 8) & 0xFF) / 2, (w1 & 0xFF) / 2, textureWidth, textureHeight, atlasX,
-                                        atlasY);
-        }
-    }
-
-    dest = sMapArea6ShipGeometryDL;
-    vertexCommand = dest++;
-    for (triangleIndex = 0; triangleIndex < vertexCount; triangleIndex += 3) {
-        memcpy(triangle, &sMapArea6ShipTriangleVtx[triangleIndex], sizeof(triangle));
-        missing = 0;
-        for (i = 0; i < 3; i++) {
-            found = false;
-            for (j = 0; j < chunkVertexCount; j++) {
-                if (memcmp(&triangle[i], &sMapArea6ShipTriangleVtx[chunkStart + j], sizeof(Vtx)) == 0) {
-                    found = true;
-                    break;
-                }
-            }
-            for (j = 0; !found && (j < i); j++) {
-                if (memcmp(&triangle[i], &triangle[j], sizeof(Vtx)) == 0) {
-                    found = true;
-                }
-            }
-            if (!found) {
-                missing++;
-            }
-        }
-
-        if ((chunkVertexCount + missing) > 32) {
-            if (hasPending) {
-                gSP1Triangle(dest++, pending[0], pending[1], pending[2], 0);
-                hasPending = false;
-            }
-            gSPVertex(vertexCommand, &sMapArea6ShipTriangleVtx[chunkStart], chunkVertexCount, 0);
-            chunkStart = packedCount;
-            chunkVertexCount = 0;
-            vertexCommand = dest++;
-        }
-
-        for (i = 0; i < 3; i++) {
-            found = false;
-            for (j = 0; j < chunkVertexCount; j++) {
-                if (memcmp(&triangle[i], &sMapArea6ShipTriangleVtx[chunkStart + j], sizeof(Vtx)) == 0) {
-                    indices[i] = j;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                sMapArea6ShipTriangleVtx[packedCount] = triangle[i];
-                indices[i] = chunkVertexCount;
-                packedCount++;
-                chunkVertexCount++;
-            }
-        }
-
-        if (hasPending) {
-            gSP2Triangles(dest++, pending[0], pending[1], pending[2], 0, indices[0], indices[1], indices[2], 0);
-            hasPending = false;
-        } else {
-            pending[0] = indices[0];
-            pending[1] = indices[1];
-            pending[2] = indices[2];
-            hasPending = true;
-        }
-    }
-
-    if (hasPending) {
-        gSP1Triangle(dest++, pending[0], pending[1], pending[2], 0);
-    }
-    gSPVertex(vertexCommand, &sMapArea6ShipTriangleVtx[chunkStart], chunkVertexCount, 0);
-    gSPEndDisplayList(dest);
-    sMapArea6ShipTexturesReady = true;
-}
-
-static void Map_PlanetShadowTextures_Init(void) {
-    s32 row;
-
-    if (sMapPlanetShadowTexturesReady) {
-        return;
-    }
-
-    for (row = 0; row < 32; row++) {
-        memcpy(&sMapPlanetShadowTopTex[row * 128], &aMapPlanetShadowTex7[row * 64], 64);
-        memcpy(&sMapPlanetShadowTopTex[(row * 128) + 64], &aMapPlanetShadowTex8[row * 64], 64);
-        memcpy(&sMapPlanetShadowTopTex[(row + 32) * 128], &aMapPlanetShadowTex5[row * 64], 64);
-        memcpy(&sMapPlanetShadowTopTex[((row + 32) * 128) + 64], &aMapPlanetShadowTex6[row * 64], 64);
-        memcpy(&sMapPlanetShadowBottomTex[row * 128], &aMapPlanetShadowTex3[row * 64], 64);
-        memcpy(&sMapPlanetShadowBottomTex[(row * 128) + 64], &aMapPlanetShadowTex4[row * 64], 64);
-        memcpy(&sMapPlanetShadowBottomTex[(row + 32) * 128], &aMapPlanetShadowTex1[row * 64], 64);
-        memcpy(&sMapPlanetShadowBottomTex[((row + 32) * 128) + 64], &aMapPlanetShadowTex2[row * 64], 64);
-    }
-
-    sMapPlanetShadowTexturesReady = true;
-}
-
-static void Map_SolarTextures_Init(void) {
-    if (sMapSolarTexturesReady) {
-        return;
-    }
-
-    memcpy(sMapSolarTopTex, aMapSolarTex1, 128 * 32);
-    memcpy(&sMapSolarTopTex[128 * 32], aMapSolarTex2, 128 * 32);
-    memcpy(sMapSolarBottomTex, aMapSolarTex3, 128 * 32);
-    memcpy(&sMapSolarBottomTex[128 * 32], aMapSolarTex4, 128 * 32);
-    sMapSolarTexturesReady = true;
-}
-
 void Map_PathPlanet_Draw(s32 missionIdx, f32 x, f32 y, PlanetId planetId) {
     s32 mask = 0xFFFFFFFF;
-
-    if (planetId == PLANET_SOLAR) {
-        Map_SolarTextures_Init();
-    } else if ((planetId == PLANET_AREA_6) || (planetId == PLANET_BOLSE)) {
-        Map_StationTextures_Init();
-    }
 
     if ((gGameState == GSTATE_MAP) && (planetId == sCurrentPlanetId)) {
         mask = 0x00000010;
@@ -7014,6 +6311,7 @@ void Map_PathPlanet_Draw(s32 missionIdx, f32 x, f32 y, PlanetId planetId) {
         default:
             if ((gGameFrameCount & mask) != 0) {
                 RCP_SetupDL(&gMasterDisp, SETUPDL_62);
+                gSPSetGeometryMode(gMasterDisp++, G_CULL_BACK);
 
                 gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
 
@@ -7023,24 +6321,23 @@ void Map_PathPlanet_Draw(s32 missionIdx, f32 x, f32 y, PlanetId planetId) {
                 Matrix_RotateZ(gGfxMatrix, M_DTOR * sPlanets[planetId].orbit.tilt, MTXF_APPLY);
                 Matrix_Scale(gGfxMatrix, 0.1f, 0.1f, 0.1f, MTXF_APPLY);
 
-                Matrix_SetGfxMtx(&gMasterDisp);
-
-                gSPDisplayList(gMasterDisp++, sMapPlanets[sPlanets[planetId].id]);
+                Map_PlanetSphere_SetMatrix(sMapPlanetSpin);
+                gSPDisplayList(gMasterDisp++, sMapSmallPlanets[sPlanets[planetId].id]);
 
                 if (sPlanets[planetId].anim == PL_ANIM_SPIN) {
                     if (planetId != PLANET_VENOM && planetId != PLANET_AQUAS) {
-                        Matrix_SetGfxMtx(&gMasterDisp);
                         if (planetId == PLANET_MACBETH) {
                             gDPSetPrimColor(gMasterDisp++, 0, 0, 64, 64, 64, 255);
                         } else {
                             gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
                         }
-                        gSPDisplayList(gMasterDisp++, gMapPlanetCloudFullDL);
+                        Map_PlanetSphere_SetMatrix(sMapCloudSpin);
+                        gSPDisplayList(gMasterDisp++, gMapCloudSmallDL);
                     }
+                    gSPClearGeometryMode(gMasterDisp++, G_CULL_BACK);
                     Matrix_Scale(gGfxMatrix, 1.6f, 1.6f, 1.6f, MTXF_APPLY);
                     Matrix_SetGfxMtx(&gMasterDisp);
-                    Map_PlanetShadowTextures_Init();
-                    gSPDisplayList(gMasterDisp++, sMapPlanetShadowDL);
+                    gSPDisplayList(gMasterDisp++, aMapPlanetShadowDL);
                 }
                 Matrix_Pop(&gGfxMatrix);
             }

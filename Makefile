@@ -753,7 +753,7 @@ $(BUILD_DIR)/native_assets.inc.c: $(NATIVE_ASSET_OBJECTS) $(NATIVE_ASSET_HEADERS
 ifeq ($(PSP_GFX_HAS_GU),1)
 RETAINED_ASSET_SOURCES := $(shell $(PYTHON) src/psp/gfx/native_asset_compile.py --retained-sources)
 RETAINED_ASSET_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(RETAINED_ASSET_SOURCES))
-RETAINED_ASSET_HEADERS := $(addprefix include/assets/,$(notdir $(RETAINED_ASSET_SOURCES:.c=.h)))
+RETAINED_ASSET_HEADERS := $(addprefix include/assets/,$(notdir $(patsubst %.c,%.h,$(filter src/assets/%,$(RETAINED_ASSET_SOURCES)))))
 RETAINED_AUDIT_SOURCES := $(wildcard src/assets/*/ast_*.c) $(filter-out include/mods.h,$(shell rg --files src include -g '*.c' -g '*.h' -g '*.S' -g '*.s' -g '!src/assets/**'))
 $(BUILD_DIR)/retained_assets.h $(BUILD_DIR)/retained_assets.inc.c &: $(RETAINED_ASSET_OBJECTS) $(RETAINED_ASSET_HEADERS) $(RETAINED_AUDIT_SOURCES) $(BUILD_DIR)/src/engine/fox_rcp.o src/engine/fox_rcp_setup.c src/psp/gfx/native_asset_compile.py $(NATIVE_ASSET_MANIFEST) include/PR/gbi.h
 	$(PYTHON) src/psp/gfx/native_asset_compile.py --retained --build-dir $(BUILD_DIR) $(NATIVE_RETAINED_ARGS)

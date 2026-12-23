@@ -365,7 +365,7 @@ def generate_tree(names, indent=4, coverage_ab=True):
 
 def asset_object_order():
     source = (Path(__file__).resolve().parents[3] / 'src/psp/sources.mk').read_text()
-    names = re.findall(r'^\s+(src/assets/[A-Za-z_0-9]+/[A-Za-z_0-9]+\.c)\s*', source, re.M)
+    names = re.findall(r'^\s+(src/(?:assets|overlays)/[A-Za-z_0-9]+/[A-Za-z_0-9]+\.c)\s*', source, re.M)
     if not names or len(names) != len(set(names)):
         raise ValueError('expected unique asset sources in PSP link order')
     return {name: index for index, name in enumerate(names)}
@@ -1058,7 +1058,13 @@ def retained_payloads(build, row, snapshot=None):
 
 
 def automatic_retained_sources(config):
-    return [f'src/assets/{group}/{group}.c' for group in config.get('automatic_groups', [])]
+    return ([f'src/assets/{group}/{group}.c' for group in config.get('automatic_groups', [])]
+            + config.get('automatic_sources', []))
+
+
+def retained_header(source):
+    folder = 'include/assets' if source.is_relative_to('src/assets') else 'include'
+    return Path(folder) / (source.stem + '.h')
 
 
 def automatic_retained_uses(names, build=None):
@@ -1105,9 +1111,10 @@ def automatic_readonly_table_sites():
         (Path('src/engine/fox_enmy2.c'), r'\bEventActorInfo\s+(sEventActorInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
         (Path('src/psp/gfx/gfx_psp_skinned_models.inc.c'),
          r'\bstatic\s+const\s+PspSkinnedPart\s+(\w+)\s*\[\s*\]\s*=\s*\{'),
+        (Path('src/overlays/ovl_menu/fox_map.c'), r'\bu8\s*\*\s*(gAssetMapPlanetTextures)\s*\[\s*\d*\s*\]\s*=\s*\{'),
         (Path('src/overlays/ovl_i1/fox_ve1.c'), r'\bUnkStruct_i1_8019A748\s+(\w+)\s*\[\s*\d*\s*\]\s*=\s*\{'),
     ]
-    gfx_table_re = r'\bGfx\s*\*\s*(\w+)\s*(?:\[\s*\d*\s*\])+\s*=\s*\{'
+    gfx_table_re = r'\bGfx\s*\*\s*(\w+)\s*(?:\[\s*\w*\s*\])+\s*=\s*\{'
     for folder in ('src/engine', 'src/overlays'):
         root = Path(folder)
         if not root.exists():
@@ -1167,7 +1174,7 @@ def automatic_retained(build, config, excluded, skipped):
     moved = set(config.get('moved_vertices', []))
     for source in automatic_retained_sources(config):
         source_path = Path(source)
-        header = Path('include/assets') / (source_path.stem + '.h')
+        header = retained_header(source_path)
         snapshot = read_symbols(Path(build) / source_path.with_suffix('.o'))
         for name in re.findall(r'extern Gfx (\w+)\[[^\]]*\];', header.read_text()):
             if name in excluded or name in deny:
@@ -1191,7 +1198,8 @@ def automatic_retained(build, config, excluded, skipped):
         has_init_site = False
         blocked = False
         for path, use in uses[name]:
-            if use['kind'] in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read',
+            # listed sources only hold constant meshes built from macros
+            if str(path) in config.get('automatic_sources', []) or use['kind'] in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read',
                                'pointer_read'):
                 continue
             if use['kind'] == 'initializer_alias' and use['line'] in init_sites.get((path, name), ()):
@@ -1205,11 +1213,14 @@ def automatic_retained(build, config, excluded, skipped):
         if not has_init_site and not any(use['kind'] in ('display_list_read', 'pointer_read') for _, use in uses[name]):
             continue
         if any(use['kind'] not in ('definition', 'declaration', 'size_read')
+               and str(path) not in config.get('automatic_sources', [])
                and not (path.is_relative_to('src/assets') and use['kind'] == 'vertex_read')
                for vertex in row['vertex_sha256'] if vertex not in moved for path, use in uses[vertex]):
             skipped['automatic vertex alias or writer'] += 1
             continue
         if any(use['kind'] not in ('definition', 'declaration', 'size_read', 'texture_read')
+               and str(path) not in config.get('automatic_sources', [])
+               and not (use['kind'] == 'initializer_alias' and use['line'] in init_sites.get((path, image), ()))
                for image in row['cost']['texture_symbols'] for path, use in uses[image]):
             skipped['automatic texture alias or writer'] += 1
             continue

@@ -876,6 +876,23 @@ static void psp_gfx_gu_texture_decode_ia8(const PspGfxTextureRequest* request, u
         rgb[value] = (u32) color[0] | ((u32) color[1] << 8) | ((u32) color[2] << 16);
         alpha[value] = (u32) opacity << 24;
     }
+    // whole textures fill each tile of four by eight texels in order
+    if (request->width == uploadWidth && request->height == uploadHeight && !(uploadWidth & 3U) &&
+        !(uploadHeight & 7U)) {
+        const u8* row = (const u8*) request->pixels;
+
+        for (y = 0; y < uploadHeight; y++, row += uploadWidth) {
+            u32* out = (u32*) output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 4U;
+
+            for (x = 0; x < uploadWidth; x += 4, out += 32) {
+                out[0] = rgb[row[x] >> 4] | alpha[row[x] & 15U];
+                out[1] = rgb[row[x + 1] >> 4] | alpha[row[x + 1] & 15U];
+                out[2] = rgb[row[x + 2] >> 4] | alpha[row[x + 2] & 15U];
+                out[3] = rgb[row[x + 3] >> 4] | alpha[row[x + 3] & 15U];
+            }
+        }
+        return;
+    }
     while ((1U << log2UploadByteWidth) < (uploadWidth * 4U)) {
         log2UploadByteWidth++;
     }

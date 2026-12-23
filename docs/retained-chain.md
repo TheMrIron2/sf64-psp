@@ -81,3 +81,45 @@ cause.
   two ticks out of roughly every 140. The boss fight still repeats only the
   image at tick 778.
 - Keep any long running offset small before it reaches the GE.
+
+## Title screen and world map
+
+Menus tick 30 times a second, so simulation, the Fresh image and one Replay
+share 33.3 ms. Both screens missed that at 222 MHz in GU Fast at 16:9.
+
+| Scene | Before | After |
+| --- | --- | --- |
+| Title, PRESS START | 32.7 ms, 112 missed in 320 ticks | 26.7 ms, 0 missed |
+| World map, idle | about 46 ms, 39.5 FPS | 27.2 ms, worst 30.9, 0 missed in 500 ticks |
+| Prologue | not measured | 22.6 ms, 1 missed in 500 ticks |
+| Briefing | not measured | 16.6 ms, 1 missed in 500 ticks |
+
+The two misses are the first use of large pictures.
+
+- **Title.** A leftover 4:3 projection around the scene cut off the 64 logo
+  and made the chain refuse every character limb. Removing it fixed both.
+- **Planets are spheres.** The CPU used to warp each 96 by 96 texture onto a
+  disc every tick for 1.9 ms, but never told the texture cache, so the planets
+  did not spin. A squashed sphere now samples the original texture and its
+  matrix does the spinning. Nothing is repainted or uploaded.
+- **Use few triangles.** Fifteen spheres of 400 triangles made the GE the
+  bottleneck. Planets under about 12 pixels of radius use 144, which with the
+  cloud change below took the tick from 32.5 to 26.9 ms.
+- **Original lists beat merged ones.** The runtime atlases and split halves
+  saved CPU transforms but kept the map out of the retained registry. The
+  `ast_map` lists qualify as they are.
+- **Venom's cloud** only changes every fourth frame but was decoded every
+  tick. The IA8 decoder also writes whole tiles in order now.
+- `automatic_sources` in `native_assets.json` lists hand written meshes that
+  hold only constants.
+- **PSPGL is slower on the map**, from 34 to 22 FPS, because it transforms the
+  spheres on the CPU. PSPGL is a legacy backend, so this waits for its repair
+  closer to release.
+
+Editing `fox_map.c` or `fox_title.c` makes their checksums in
+`native_assets.json` stale, which quietly returns twelve models to the slow
+path. The build prints a warning when that happens.
+
+The fixtures in `experiments/locked-60/scenes.h` use level 101 for the title,
+102 for the map and 104 for the prologue. A start of 2 on the map opens the
+briefing.

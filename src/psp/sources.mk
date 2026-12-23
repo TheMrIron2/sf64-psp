@@ -230,6 +230,7 @@ PSP_GAME_C_FILES := \
     src/overlays/ovl_i6/fox_ve2.c \
     src/overlays/ovl_menu/fox_i_menu.c \
     src/overlays/ovl_menu/fox_map.c \
+    src/overlays/ovl_menu/fox_map_planets.c \
     src/overlays/ovl_menu/fox_option.c \
     src/overlays/ovl_menu/fox_title.c \
     src/overlays/ovl_unused/fox_unused.c \
