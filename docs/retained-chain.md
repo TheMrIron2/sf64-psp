@@ -160,8 +160,7 @@ images share 33.3 ms. Fortuna and Sector Z missed frames.
 | Venom 2, 800 ticks | not measured | 0 | | 17.3 ms |
 
 Before this change Katina (21.6 ms) and Area 6 (16.7 ms) already missed nothing.
-The Fortuna misses left are in heavy combat near tick 870, where the HUD is the
-largest item at about 4 ms. Solar's are near tick 1321.
+The misses left in Fortuna and Solar are covered under HUD and text below.
 
 ### Red models near lasers
 
@@ -177,3 +176,49 @@ fault in every level, found by comparing the Great Fox on both paths.
 `samples.py` now also ranks the renderer's time by the part of the game that
 sent the commands. Functions alone hid the Great Fox because its cost was
 spread over a dozen of them.
+
+## HUD and text
+
+The HUD has no single hot spot. In Fortuna's combat the radio box took 1.2 ms,
+the edge arrows 0.5 ms, the reticle 0.4 ms and the markers 0.2 ms of each fresh
+image. The rest is spread thinly, so the changes remove work around it.
+
+- **Simulation starts before the GE finishes.** Traversal is the last step that
+  reads the tick's inputs. After it the next tick may start while the GE fills,
+  and the render thread runs above the simulation so the image is still queued
+  on time.
+- **Speaker names are drawn as one word.** Each letter used to be a separate
+  texture and rectangle. `Graphics_DisplaySmallWord` builds the word once.
+- **The radio portrait is one rectangle** instead of three strips.
+- **The performance counter is kept as a GE list** and rebuilt once a second.
+- **Smoke quads** are built from a centre and two edges, straight into the
+  vertex buffer.
+- **16-bit textures have their own decoder.** Four-bit palette textures went
+  through a loop costing about 118 cycles a pixel. The radio font alone took
+  17.5 ms, plus 3.3 ms to build, on the first message of every level. The font
+  is now built at startup. The decoder matched the old one in 137,264
+  combinations of size, format, mirroring and premultiplication.
+
+At 222 MHz in GU Fast, 16:9, without input:
+
+| Level | Ticks | Missed before | Missed after |
+| --- | --- | --- | --- |
+| Fortuna | 300 to 1100 | 6 | 2 |
+| Solar | 300 to 1400 | 4 | 2 |
+| Aquas | 300 to 900 | 1 | 0 |
+
+The title, map, Corneria and Sector Z were scanned with the new code and missed
+nothing.
+
+What is left:
+
+- **Fortuna, ticks 896 and 899.** Heavy combat, bound by the CPU.
+- **Solar, tick 1331.** The ship sits in the lava under several full-screen
+  layers of fire. The GE finishes 5.3 ms after the CPU and 0.8 ms too late.
+- **Solar, near tick 480.** The work is only 23 ms. Until a tick first takes
+  more than one refresh no image is waiting in the queue, so that tick repeats
+  one picture. The queue then stays one image ahead. Something in each level can
+  trigger this once, and removing the font hitch only moved it.
+
+Since the simulation now overlaps the GE wait, the fresh and simulation times in
+a scan count some time twice. Compare missed frames, not sums.

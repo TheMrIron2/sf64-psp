@@ -2404,6 +2404,12 @@ s32 ActorMissileSeek_ModeCheck(ActorMissileSeekMode mode) {
     return ret;
 }
 
+#ifdef TARGET_PSP
+#define HUD_RadioName_Draw(x, name) Graphics_DisplaySmallWord(x, 173, name)
+#else
+#define HUD_RadioName_Draw(x, name) Graphics_DisplaySmallText(x, 173, 1.0f, 1.0f, name)
+#endif
+
 void HUD_RadioCharacterName_Draw(void) {
     if (gGameState == GSTATE_PLAY) {
         s32 namePosX = 73;
@@ -2417,47 +2423,47 @@ void HUD_RadioCharacterName_Draw(void) {
 
         switch ((s32) gRadioMsgRadioId) {
             case RCID_FOX:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "FOX");
+                HUD_RadioName_Draw(namePosX, "FOX");
                 break;
 
             case RCID_FALCO:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "FALCO");
+                HUD_RadioName_Draw(namePosX, "FALCO");
                 break;
 
             case RCID_SLIPPY:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "SLIPPY");
+                HUD_RadioName_Draw(namePosX, "SLIPPY");
                 break;
 
             case RCID_PEPPY:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "PEPPY");
+                HUD_RadioName_Draw(namePosX, "PEPPY");
                 break;
 
             case RCID_WOLF:
             case RCID_WOLF_2:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "WOLF");
+                HUD_RadioName_Draw(namePosX, "WOLF");
                 break;
 
             case RCID_LEON:
             case RCID_LEON_2:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "LEON");
+                HUD_RadioName_Draw(namePosX, "LEON");
                 break;
 
             case RCID_PIGMA:
             case RCID_PIGMA_2:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "PIGMA");
+                HUD_RadioName_Draw(namePosX, "PIGMA");
                 break;
 
             case RCID_ANDREW:
             case RCID_ANDREW_2:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "ANDREW");
+                HUD_RadioName_Draw(namePosX, "ANDREW");
                 break;
 
             case RCID_BILL:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "BILL");
+                HUD_RadioName_Draw(namePosX, "BILL");
                 break;
 
             case RCID_KATT:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "KATT");
+                HUD_RadioName_Draw(namePosX, "KATT");
                 break;
         }
 #ifdef TARGET_PSP

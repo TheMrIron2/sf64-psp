@@ -243,28 +243,25 @@ static void psp_effect_tracks_tri(PspGfxVertex* vertices, const Matrix* matrix, 
     }
 }
 
-static void psp_effect_firesmoke_quad(PspGfxVertex* vertices, const Matrix* matrix, unsigned frame, u32 color) {
-    static const u8 corners[6] = { 0, 1, 2, 0, 2, 3 };
-    static const float pos[4][2] = { { -20.0f, -20.0f }, { 20.0f, -20.0f }, { 20.0f, 20.0f }, { -20.0f, 20.0f } };
+static void psp_effect_firesmoke_quad(PspGfxVertex* out, const Matrix* matrix, unsigned frame, u32 color) {
     const float end = 32.0f * (65535.0f / 65536.0f);
-    float u0 = (float)((frame % FIRESMOKE_COLS) * FIRESMOKE_TILE + 1);
-    float v0 = (float)((frame / FIRESMOKE_COLS) * FIRESMOKE_TILE + 1);
-    PspGfxVertex quad[4];
-    unsigned i;
+    const float u0 = (float)((frame % FIRESMOKE_COLS) * FIRESMOKE_TILE + 1) / FIRESMOKE_WIDTH;
+    const float v0 = (float)((frame / FIRESMOKE_COLS) * FIRESMOKE_TILE + 1) / FIRESMOKE_HEIGHT;
+    const float u1 = u0 + end / FIRESMOKE_WIDTH, v1 = v0 + end / FIRESMOKE_HEIGHT;
+    // the corners are the centre plus or minus two edges
+    const float ax = 20.0f * matrix->m[0][0], ay = 20.0f * matrix->m[0][1], az = 20.0f * matrix->m[0][2];
+    const float bx = 20.0f * matrix->m[1][0], by = 20.0f * matrix->m[1][1], bz = 20.0f * matrix->m[1][2];
+    const float cx = matrix->m[3][0], cy = matrix->m[3][1];
+    const float cz = matrix->m[3][2] + PSP_GFX_DL_DEPTH_BIAS_VIEW;
+    const float lx = cx - ax, ly = cy - ay, lz = cz - az;
+    const float rx = cx + ax, ry = cy + ay, rz = cz + az;
 
-    for (i = 0; i < 4; i++) {
-        float x = pos[i][0];
-        float y = pos[i][1];
-
-        quad[i].u = (u0 + (x > 0.0f ? end : 0.0f)) / FIRESMOKE_WIDTH;
-        quad[i].v = (v0 + (y < 0.0f ? end : 0.0f)) / FIRESMOKE_HEIGHT;
-        quad[i].color = color;
-        quad[i].x = x * matrix->m[0][0] + y * matrix->m[1][0] + matrix->m[3][0];
-        quad[i].y = x * matrix->m[0][1] + y * matrix->m[1][1] + matrix->m[3][1];
-        quad[i].z = x * matrix->m[0][2] + y * matrix->m[1][2] + matrix->m[3][2]
-                    + PSP_GFX_DL_DEPTH_BIAS_VIEW;
-    }
-    for (i = 0; i < 6; i++) vertices[i] = quad[corners[i]];
+    out[0] = (PspGfxVertex) { .u = u0, .v = v1, .color = color, .x = lx - bx, .y = ly - by, .z = lz - bz };
+    out[1] = (PspGfxVertex) { .u = u1, .v = v1, .color = color, .x = rx - bx, .y = ry - by, .z = rz - bz };
+    out[2] = (PspGfxVertex) { .u = u1, .v = v0, .color = color, .x = rx + bx, .y = ry + by, .z = rz + bz };
+    out[3] = (PspGfxVertex) { .u = u0, .v = v1, .color = color, .x = lx - bx, .y = ly - by, .z = lz - bz };
+    out[4] = (PspGfxVertex) { .u = u1, .v = v0, .color = color, .x = rx + bx, .y = ry + by, .z = rz + bz };
+    out[5] = (PspGfxVertex) { .u = u0, .v = v0, .color = color, .x = lx + bx, .y = ly + by, .z = lz + bz };
 }
 
 static void psp_effect_clouds_quad(PspGfxVertex* vertices, const Matrix* matrix, unsigned alpha) {
