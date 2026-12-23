@@ -487,12 +487,12 @@ fallback:
 }
 
 static const Gfx* __attribute__((noinline)) psp_effect_firesmoke(PspGfxDlContext* ctx, const Gfx* first, u32 depth) {
-    static const float bounds[2][3] = { {-20.0f, -20.0f, 0.0f}, {20.0f, 20.0f, 0.0f} };
+    static const float center[3] = { 0.0f, 0.0f, 0.0f }, extent[3] = { 20.0f, 20.0f, 0.0f };
     PspGfxVertexReservation reservation;
     PspGfxDrawState state = {0};
     const Gfx* next = first;
     const Gfx* records[EFFECT_BATCH_MAX];
-    unsigned count = 0, accepted = 0;
+    unsigned count = 0, accepted = 0, drawn = 0;
     float guardSide;
 
     if (!psp_effect_batch_eligible(ctx, depth) ||
@@ -527,13 +527,19 @@ static const Gfx* __attribute__((noinline)) psp_effect_firesmoke(PspGfxDlContext
         u32 op = record->words.w0 & PSP_EFFECT_SUB_MASK;
         unsigned frame;
         u32 color;
+        int visible;
 
         if (PspFrameInterpolation_ResolveMatrix(source, G_MTX_LOAD | G_MTX_MODELVIEW, &interpolated)) {
             matrix = &interpolated;
         }
-        if (!n64psp_aabb_inside_clip_affine_sides(bounds, (const n64psp_mat4f*)matrix, &ctx->alignedMatrices.projection,
-                                                  0.0f, 0.001f, 0.0005f, guardSide)) break;
-        if (accepted == 0) {
+        visible = psp_gfx_dl_retained_classify_bounds(center, extent, (const n64psp_mat4f*)matrix,
+                                                      &ctx->alignedMatrices.projection, guardSide);
+        if (visible == RETAINED_FALLBACK) break;
+        if (visible == RETAINED_CULL) {
+            accepted++;
+            continue;
+        }
+        if (drawn == 0) {
             if (!PspGfxBackendGu_ReserveVertices(count * 6, &reservation)) goto fallback;
         }
         if (op == PSP_EFFECT_SMOKE14) {
@@ -555,7 +561,8 @@ static const Gfx* __attribute__((noinline)) psp_effect_firesmoke(PspGfxDlContext
                 psp_gfx_color_transfer_u8(sEffectFireSmokeColors[preset][2]),
                 sEffectFireSmokeColors[preset][3], 1);
         }
-        psp_effect_firesmoke_quad(reservation.vertices + accepted * 6, matrix, frame, color);
+        psp_effect_firesmoke_quad(reservation.vertices + drawn * 6, matrix, frame, color);
+        drawn++;
         accepted++;
     }
     if (accepted) {
@@ -566,7 +573,7 @@ static const Gfx* __attribute__((noinline)) psp_effect_firesmoke(PspGfxDlContext
         state.textureEnv = PSP_GFX_TEX_MODULATE;
         state.wrapS = state.wrapT = PSP_GFX_WRAP_CLAMP;
         state.blend = state.premultiplied = state.depthTest = 1;
-        PspGfxBackendGu_DrawReservedTriangles(&reservation, accepted * 6, &state);
+        if (drawn) PspGfxBackendGu_DrawReservedTriangles(&reservation, drawn * 6, &state);
         if (lastOp == PSP_EFFECT_SMOKE14 || lastOp == PSP_EFFECT_SMOKE10) {
             ctx->primitiveR = ctx->primitiveG = ctx->primitiveB = 255;
             ctx->primitiveA = last->words.w0 & 255;

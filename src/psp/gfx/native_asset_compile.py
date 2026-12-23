@@ -1168,6 +1168,7 @@ def automatic_readonly_table_sites():
 
 
 def automatic_retained(build, config, excluded, skipped):
+    # asset files hold no code so a vertex passed to a macro there is only read
     candidates = []
     deny = set(config.get('automatic_deny', []))
     # their writers report each change with PspRenderer_MeshMoved
@@ -1214,7 +1215,7 @@ def automatic_retained(build, config, excluded, skipped):
             continue
         if any(use['kind'] not in ('definition', 'declaration', 'size_read')
                and str(path) not in config.get('automatic_sources', [])
-               and not (path.is_relative_to('src/assets') and use['kind'] == 'vertex_read')
+               and not (path.is_relative_to('src/assets') and use['kind'] in ('vertex_read', 'call_alias'))
                for vertex in row['vertex_sha256'] if vertex not in moved for path, use in uses[vertex]):
             skipped['automatic vertex alias or writer'] += 1
             continue

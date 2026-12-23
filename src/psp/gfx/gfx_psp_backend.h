@@ -320,6 +320,7 @@ typedef struct {
 
 // Each allocation starts one model instance shared by the following mesh spans
 void* PspGfxBackendGu_AllocateMeshVertices(u32 count, u32 draws, u32 vertexSize);
+void* PspGfxBackendGu_CopyVertices(const void* vertices, u32 bytes);
 int PspGfxBackendGu_BeginStaticMesh(u32 draws);
 int PspGfxBackendGu_MeshViewportSupported(PspGfxViewportPolicy policy);
 int PspGfxBackendGu_TerrainGuardLimits(PspGfxViewportPolicy policy, float side[2]);

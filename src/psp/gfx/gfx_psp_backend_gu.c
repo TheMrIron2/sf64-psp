@@ -1032,6 +1032,14 @@ void* PspGfxBackendGu_AllocateMeshVertices(u32 count, u32 draws, u32 vertexSize)
     return sceGuGetMemory((int) (count * vertexSize));
 }
 
+// the caller has already reserved the space with its draws
+void* PspGfxBackendGu_CopyVertices(const void* vertices, u32 bytes) {
+    void* copy = sceGuGetMemory((int) bytes);
+
+    if (copy) __builtin_memcpy(copy, vertices, bytes);
+    return copy;
+}
+
 int PspGfxBackendGu_BeginStaticMesh(u32 draws) {
     return psp_gfx_gu_begin_mesh(0, draws, 1);
 }
@@ -1277,7 +1285,7 @@ void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 
                                   const PspGfxDrawState* state, const PspGfxGuMeshUv* uv, int hasColor, u32 color) {
     int textured;
 
-    if (!vertices || !indices || !count || (count % 3) != 0) return;
+    if (!vertices || (!indices && (flags & GU_INDEX_16BIT)) || !count || (count % 3) != 0) return;
     textured = PspGfxTextureHandle_IsValid(state->texture);
     if (textured && !psp_gfx_gu_prepare_texture(state)) return;
     psp_gfx_gu_set_capability(GU_TEXTURE_2D, textured, &sPspGfxGuState.textureEnabled);
@@ -1302,7 +1310,8 @@ void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 
         sPspGfxGuState.texUvCustom = 0;
     }
     if (hasColor) {
-        sceGuColor(color);
+        // the full colour call also replaces the diffuse colour of every lit mesh drawn later
+        sceGuAmbientColor(color);
     }
     sceGuDrawArray(GU_TRIANGLES, flags, count, indices, vertices);
     PspProfiler_CountDrawCall(count);

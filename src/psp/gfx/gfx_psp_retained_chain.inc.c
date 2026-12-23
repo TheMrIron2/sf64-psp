@@ -366,7 +366,7 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
         if (leaf->list == list ? !leaf->spans : !chain_possible(list)) return NULL;
     }
     if (!ctx->hasProjection || !ctx->textureEnabled || (geometry & G_TEXTURE_GEN) ||
-        !((geometry & G_ZBUFFER) || (ctx->otherModeL & Z_UPD)) || (geometry & G_CULL_BOTH) == G_CULL_BOTH ||
+        !psp_gfx_dl_retained_depth_allowed(ctx) || (geometry & G_CULL_BOTH) == G_CULL_BOTH ||
         psp_gfx_dl_has_subviewport(ctx) ||
         ctx->hudCanvasScaleX != 1.0f) {
         return NULL;

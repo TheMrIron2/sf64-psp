@@ -901,6 +901,12 @@ static __attribute__((noinline)) const PspGfxGuMeshUv* psp_gfx_dl_retained_span_
     return uvTransform;
 }
 
+// pending triangles always draw first so opaque meshes without depth keep their order
+static inline int psp_gfx_dl_retained_depth_allowed(PspGfxDlContext* ctx) {
+    return (ctx->geometryMode & G_ZBUFFER) || (ctx->otherModeL & Z_UPD) ||
+           (!(ctx->otherModeL & Z_CMP) && !psp_gfx_dl_blend_enabled(ctx));
+}
+
 static int psp_gfx_dl_retained_skip_deferred(u32 depth) {
     const n64psp_mesh_command* next;
     u32 op;
@@ -980,6 +986,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_stream_span_slow(
 }
 
 #include "src/psp/gfx/gfx_psp_retained_replay.inc.c"
+#include "src/psp/gfx/gfx_psp_retained_partial.inc.c"
 
 static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     PspGfxDlContext* ctx, u32 slot, u8* stream,
@@ -1029,10 +1036,14 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     if (!PspGfxBackendGu_BeginMeshDraw(&state, &modelview->m[0][0],
                                        (ctx->geometryMode & G_CULL_FRONT) != 0,
                                        (ctx->geometryMode & G_CULL_BACK) != 0, lighting)) {
+        sPartialActive = NULL;
         return;
     }
     drawsBefore = gPspGfxGuDraws;
-    if (sRun.mode == RUNS_RECORD) {
+    if (sPartialActive) {
+        // the crossing triangles change with the camera so a replay has to draw them again
+        sRun.mixed = 1;
+    } else if (sRun.mode == RUNS_RECORD) {
         runs_patch(gPspGfxGuModelWords, sRun.matrix,
                    (const void*) modelview == (const void*) ctx->modelview ? 0.0f : PSP_GFX_DL_DEPTH_BIAS_VIEW, RUNS_MODEL);
     }
@@ -1144,9 +1155,14 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                                                  vertexFirst, vertexCount, spanPremul);
         }
 
-        PspGfxBackendGu_DrawMeshSpan(vertices, sRetainedCache->mesh.indices + indexFirst, indexCount,
-                                     spanFlags, &state, uv, hasMeshColor, meshColor);
+        if (sPartialActive) {
+            partial_draw_span(span, vertices, spanFlags, &state, uv, hasMeshColor, meshColor);
+        } else {
+            PspGfxBackendGu_DrawMeshSpan(vertices, sRetainedCache->mesh.indices + indexFirst, indexCount,
+                                         spanFlags, &state, uv, hasMeshColor, meshColor);
+        }
     }
+    sPartialActive = NULL;
 
     sRun.meshDraws += gPspGfxGuDraws - drawsBefore;
     if (skippedMaterial && !texturePrefix && program->hasExitMaterial) {
@@ -1201,7 +1217,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     sRetainedStats.fallbacks++;
     if (depth >= PSP_GFX_DL_MAX_DEPTH || ctx->stats.commandCount > PSP_GFX_DL_MAX_COMMANDS - commandsCount ||
         !ctx->hasProjection || (ctx->geometryMode & G_TEXTURE_GEN) ||
-        !((ctx->geometryMode & G_ZBUFFER) || (ctx->otherModeL & Z_UPD) || extraDepth) ||
+        !(psp_gfx_dl_retained_depth_allowed(ctx) || extraDepth) ||
         ((ctx->geometryMode & G_CULL_BOTH) == G_CULL_BOTH)) {
         sRetainedStats.rejects[MESH_REJECT_STATE]++;
         return RETAINED_REJECT("material-state");
@@ -1269,9 +1285,9 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         psp_gfx_dl_retained_cull_exit(ctx, slot, program, depth, texturePrefix);
         return 1;
     }
-    if (boundsResult != RETAINED_ADMIT) {
+    if (boundsResult != RETAINED_ADMIT && !sideClipOk) {
         sRetainedStats.rejects[MESH_REJECT_BOUNDS]++;
-        return RETAINED_REJECT(sideClipOk ? "clip-guard-band" : "clip-viewport");
+        return RETAINED_REJECT("clip-viewport");
     }
 
     if (!(program->support ? (!ctx->textureEnabled ||
@@ -1326,6 +1342,23 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         if (!staticVertices && tinted) lighting = NULL;
     }
 
+    if (boundsResult != RETAINED_ADMIT) {
+        int draws = staticVertices
+            ? partial_begin(ctx, slot, program, staticVertices,
+                            posUvStatic ? sizeof(PspGfxGuPosUvVertex) : lighting ? sizeof(PspGfxGuLitVertex) : sizeof(PspGfxVertex),
+                            drawModelview)
+            : -1;
+
+        if (!draws) {
+            psp_gfx_dl_retained_cull_exit(ctx, slot, program, depth, texturePrefix);
+            return 1;
+        }
+        if (draws < 0 || !PspGfxBackendGu_BeginStaticMesh((u32) draws)) {
+            sPartialActive = NULL;
+            sRetainedStats.rejects[MESH_REJECT_BOUNDS]++;
+            return RETAINED_REJECT("clip-guard-band");
+        }
+    }
     if (!staticVertices && (unlitPrim || unlitEnvBlend)) {
         sRetainedStats.rejects[MESH_REJECT_ALLOCATE]++;
         return RETAINED_REJECT("list-space");
