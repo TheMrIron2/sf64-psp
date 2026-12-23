@@ -1,6 +1,8 @@
 #include "PR/R4300.h"
 
 int Sixty_Level(int* start);
+void Sixty_LogMine(int slot, int state, int status, float x, float y, float z, float ground);
+bool Ground_801B6E20(f32, f32, f32*, f32*, f32*);
 void Sixty_LogBoss(int state, int timer, int period, unsigned fcr);
 
 // sets the checkpoint before the level reads it and makes the boss leave the sand without being shot
@@ -19,6 +21,23 @@ void Sixty_Begin(void) {
         gSavedObjectLoadIndex = i;
         gSavedPathProgress = start;
     }
+    // a start ending in 3 records each land mine against the ground under it
+    // a start ending in 4 also keeps firing
+    if (gPlayState == PLAY_UPDATE && start % 10 == 4) {
+        gControllerHold[gMainController].button |= A_BUTTON;
+        if (gGameFrameCount % 4 == 0) gControllerPress[gMainController].button |= A_BUTTON;
+    }
+    if (gPlayState == PLAY_UPDATE && (start % 10 == 3 || start % 10 == 4)) {
+        for (int i = 0; i < ARRAY_COUNT(gActors); i++) {
+            const Actor* actor = &gActors[i];
+            f32 x, y, z;
+
+            if (actor->obj.status == OBJ_FREE || actor->obj.id != OBJ_ACTOR_TI_LANDMINE) continue;
+            Ground_801B6E20(actor->obj.pos.x, actor->obj.pos.z + gPathProgress, &x, &y, &z);
+            Sixty_LogMine(i, actor->state, actor->obj.status, actor->obj.pos.x, actor->obj.pos.y,
+                          actor->obj.pos.z + gPathProgress, y);
+        }
+    }
     if (gPlayState == PLAY_UPDATE && gCurrentLevel == LEVEL_TITANIA && gBosses[0].obj.id == OBJ_BOSS_TI_GORAS &&
         D_i5_801BBEF0) {
         static int last = -1;
@@ -27,11 +46,11 @@ void Sixty_Begin(void) {
         // a start ending in 1 shoots a claw before its shake period is set and 2 also traps the divide by zero
         if (start % 10 == 2) __asm__ volatile("ctc1 %0, $31" : : "r"(FPCSR_FS | FPCSR_EV | FPCSR_EZ));
         __asm__ volatile("cfc1 %0, $31" : "=r"(fcr));
-        if (start % 10 && (gBosses[0].state != last || D_i5_801BBEF0[33])) {
+        if (start % 10 && start % 10 < 3 && (gBosses[0].state != last || D_i5_801BBEF0[33])) {
             Sixty_LogBoss(gBosses[0].state, D_i5_801BBEF0[33], D_i5_801BBEF0[35], fcr);
         }
         last = gBosses[0].state;
-        if (gBosses[0].state == 2 && start % 10) {
+        if (gBosses[0].state == 2 && start % 10 && start % 10 < 3) {
             gBosses[0].dmgType = DMG_BEAM;
             for (gBosses[0].dmgPart = 0; D_i5_801B8C0C[gBosses[0].dmgPart] != 1; gBosses[0].dmgPart++) {}
         } else if (gBosses[0].state == 2) gBosses[0].swork[31] = 90;

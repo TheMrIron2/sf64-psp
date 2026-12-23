@@ -11,6 +11,8 @@ static s32 sTitaniaRowZ[PSP_TITANIA_ROWS];
 static s32 sTitaniaPrevFirst = -1;
 static unsigned sTitaniaSerial;
 
+enum { TITANIA_REBASE = 2048 };
+
 static void Ground_BoundNativeStrip(PspTitaniaBounds* bounds, const PspTitaniaVertex* vertices, unsigned count) {
     float lo[3] = { vertices->x, vertices->y, vertices->z };
     float hi[3] = { vertices->x, vertices->y, vertices->z };
@@ -66,6 +68,8 @@ static PspTitaniaPool* Ground_PublishNativeTerrain(unsigned first) {
     } else {
         expectZ = sTitaniaRowZ[first];
     }
+    // the ge keeps about 16 bits so large offsets make the ground jitter over objects
+    if (expectZ < -TITANIA_REBASE / 2) expectZ += TITANIA_REBASE;
     sTitaniaPrevFirst = (s32)first;
     row = first;
     for (i = 0; i < PSP_TITANIA_DRAW_ROWS; i++) {

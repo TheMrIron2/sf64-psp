@@ -36,7 +36,31 @@ static void Sixty_Start(void) {
     }
 }
 
+typedef struct {
+    u32 tick;
+    s16 slot, state, status, pad;
+    float x, y, z, ground;
+} SixtyMine;
+
+static SixtyMine sSixtyMines[12000];
+static int sSixtyMineCount;
+
+void Sixty_LogMine(int slot, int state, int status, float x, float y, float z, float ground) {
+    if (gPaceActive && sSixtyMineCount < 12000) {
+        sSixtyMines[sSixtyMineCount++] = (SixtyMine) { sGeTick, slot, state, status, 0, x, y, z, ground };
+    }
+}
+
 static void Sixty_Stop(void) {
+    if (sSixtyMineCount) {
+        FILE* file = fopen("host0:/mines.bin", "wb");
+
+        if (file) {
+            fwrite(sSixtyMines, sizeof(SixtyMine), sSixtyMineCount, file);
+            fclose(file);
+        }
+    }
+
     if (sSixtyResult) {
         FILE* file = fopen("host0:/samples.bin", "wb");
         // the link address of this function gives the module base

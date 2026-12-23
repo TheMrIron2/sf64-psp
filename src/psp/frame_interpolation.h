@@ -10,6 +10,8 @@ typedef enum {
     PSP_FRAME_INTERPOLATION_WRAP_X,
     PSP_FRAME_INTERPOLATION_WRAP_Y,
     PSP_FRAME_INTERPOLATION_WRAP_Z,
+    // the vertices moved so the result must stay with the current matrix
+    PSP_FRAME_INTERPOLATION_REBASE_Z,
 } PspFrameInterpolationWrapAxis;
 
 void PspFrameInterpolation_Reset(void);

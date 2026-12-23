@@ -688,7 +688,9 @@ static void Ground_DrawTerrainRows(Gfx** dlist, s32 firstRow) {
     if (native) {
         Matrix_Translate(gGfxMatrix, D_i5_801C62D8.x, D_i5_801C62D8.y, z - native->baseRowZ, MTXF_NEW);
         PspFrameInterpolation_SetMatrixIdentity(D_i5_801BE748);
+        PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_REBASE_Z, TITANIA_REBASE, 1.0f);
         Matrix_SetGfxMtxFlags(dlist, G_MTX_PUSH | G_MTX_MUL | G_MTX_MODELVIEW);
+        PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
     } else
 #endif
     for (i = 0; i < 26; i++) {

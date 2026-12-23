@@ -60,3 +60,24 @@ of those ticks costs a few ms more than its 50 ms.
 
 "Missed" counted slots the scheduler dropped. "Repeated" counts refreshes
 that showed the same image twice, which is stricter.
+
+## Titania ground and mines
+
+Land mines near the checkpoint sank into the sand on some frames. They sit
+one to three units above the ground. The native terrain kept adding to its
+row offset for the whole level, so near the checkpoint the vertices and the
+matrix that cancels them were both tens of thousands of units. The GE keeps
+about 16 bits of a coordinate, so the ground moved by around half a unit
+from one tick to the next while the mines did not.
+
+The offset now drops by 2048 units whenever it passes 1024. Forcing an extra
+34000 units onto the old code sank the mines on demand, which confirms the
+cause.
+
+- **Interpolation needs its own mode.** `REBASE_Z` keeps the result with the
+  current matrix because the vertices moved too. The existing wrap modes stay
+  with the previous one and drew the ground 2048 units away for one frame.
+- **Cost.** A rebase repacks all 26 rows in each task pool, about 2.5 ms on
+  two ticks out of roughly every 140. The boss fight still repeats only the
+  image at tick 778.
+- Keep any long running offset small before it reaches the GE.

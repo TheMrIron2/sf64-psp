@@ -165,7 +165,7 @@ void PspFrameInterpolation_ForgetIdentity(const void* identity) {
 }
 
 void PspFrameInterpolation_SetMatrixWrap(PspFrameInterpolationWrapAxis axis, f32 distance, f32 scale) {
-    if ((axis <= PSP_FRAME_INTERPOLATION_WRAP_NONE) || (axis > PSP_FRAME_INTERPOLATION_WRAP_Z) ||
+    if ((axis <= PSP_FRAME_INTERPOLATION_WRAP_NONE) || (axis > PSP_FRAME_INTERPOLATION_REBASE_Z) ||
         (distance == 0.0f) || (scale == 0.0f)) {
         sWrapAxis = PSP_FRAME_INTERPOLATION_WRAP_NONE;
         sWrapPeriod = 0.0f;
@@ -402,7 +402,7 @@ s32 PspFrameInterpolation_ResolveMatrix(const Mtx* currentMatrix, u32 flags, Mat
     PspFrameInterpolationPresentation* presentation = &sPresentation;
     const Matrix* currentValue;
     const Matrix* previousValue;
-    Matrix adjustedCurrent __attribute__((aligned(16)));
+    Matrix adjusted __attribute__((aligned(16)));
     f32 alpha;
     f32 rawDistanceSq;
     f32 negativeDistanceSq;
@@ -412,7 +412,7 @@ s32 PspFrameInterpolation_ResolveMatrix(const Mtx* currentMatrix, u32 flags, Mat
     f32 wrapDirection;
     u32 row;
     u32 column;
-    u32 wrapRow;
+    u32 wrapRow = 0;
     s32 pool;
     s32 index;
 
@@ -437,7 +437,8 @@ s32 PspFrameInterpolation_ResolveMatrix(const Mtx* currentMatrix, u32 flags, Mat
         /* A wrapped coordinate has equivalent transforms one period in either
          * direction. Interpolate from the copy closest to the previous frame
          * instead of crossing the discontinuity in the raw coordinate. */
-        wrapRow = current->matrices[index].wrapAxis - 1;
+        wrapRow = current->matrices[index].wrapAxis == PSP_FRAME_INTERPOLATION_REBASE_Z
+                      ? 2 : current->matrices[index].wrapAxis - 1;
         rawDistanceSq = negativeDistanceSq = positiveDistanceSq = 0.0f;
         for (column = 0; column < 3; column++) {
             difference = currentValue->m[3][column] - previousValue->m[3][column];
@@ -456,12 +457,18 @@ s32 PspFrameInterpolation_ResolveMatrix(const Mtx* currentMatrix, u32 flags, Mat
         wrapDirection = 0.0f;
     }
     if (wrapDirection != 0.0f) {
-        adjustedCurrent = *currentValue;
+        s32 rebase = current->matrices[index].wrapAxis == PSP_FRAME_INTERPOLATION_REBASE_Z;
+
+        wrapStep = current->matrices[index].wrapPeriod * (rebase ? -wrapDirection : wrapDirection);
+        adjusted = rebase ? *previousValue : *currentValue;
         for (column = 0; column < 4; column++) {
-            adjustedCurrent.m[3][column] += adjustedCurrent.m[wrapRow][column] *
-                                            current->matrices[index].wrapPeriod * wrapDirection;
+            adjusted.m[3][column] += currentValue->m[wrapRow][column] * wrapStep;
         }
-        currentValue = &adjustedCurrent;
+        if (rebase) {
+            previousValue = &adjusted;
+        } else {
+            currentValue = &adjusted;
+        }
     }
     alpha = presentation->alpha;
     if (presentation->vfpuMatrixLerp) {
