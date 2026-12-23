@@ -18,7 +18,7 @@ typedef struct {
 static SixtyTick sSixtyTicks[SIXTY_TICKS];
 static SixtySample sSixtySample[SIXTY_SAMPLES];
 static unsigned sSixtyCount;
-static volatile u32 sSixtyTag __attribute__((aligned(64)));
+volatile u32 sSixtyTag __attribute__((aligned(64)));
 static int sSixtyLevel, sSixtyStart, sSixtySamples, sSixtyResult;
 
 int Sampler_Start(SixtySample* out, u32 limit, const volatile u32* tag, u32 period);

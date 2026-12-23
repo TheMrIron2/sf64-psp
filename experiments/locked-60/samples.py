@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 PERIOD = 0.197
+SOURCES = "none starfield backdrop ground player reflection scenery boss sprite actor item shots effects reflected details hud".split()
 STAGES = {1: "simulation", 2: "fresh", 6: "replay", 0: "between"}
 
 
@@ -48,7 +49,7 @@ def load(folder, build=Path("build/experiments/locked-60/trial")):
         if at >= 0 and i >= 0 and at < table[i][0] + max(table[i][1], 4):
             return table[i][2]
         return "kernel" if pc < 0x08800000 else f"unknown"
-    return [(find(pc), tag >> 4, tag & 15) for pc, tag in rows[1:]]
+    return [(find(pc), tag >> 4 & 0xFFFFF, tag & 15, tag >> 24) for pc, tag in rows[1:]]
 
 
 if __name__ == "__main__":
@@ -58,8 +59,11 @@ if __name__ == "__main__":
     ticks = len({r[1] for r in rows})
     print(len(rows), "samples over", ticks, "ticks in ms per tick")
     for stage, title in STAGES.items():
-        count = Counter(name for name, _, s in rows if s == stage)
+        count = Counter(name for name, _, s, _ in rows if s == stage)
         total = sum(count.values())
         print(f"\n{title} {total * PERIOD / ticks:.2f}")
+        for source, n in Counter(r[3] for r in rows if r[2] == stage).most_common() if stage in (2, 6) else ():
+            top = Counter(r[0] for r in rows if r[2] == stage and r[3] == source).most_common(4)
+            print(f"  {n * PERIOD / ticks:6.3f} [{SOURCES[source]}]", ", ".join(f"{name} {k * PERIOD / ticks:.2f}" for name, k in top))
         for name, n in count.most_common(28):
             print(f"  {n * PERIOD / ticks:6.3f} {name}")

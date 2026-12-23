@@ -121,6 +121,10 @@ unsigned PspTrial_EdramUsed(void) {
 }
 """)
 
+# samples carry the part of the game that sent the commands
+edit("gfx_psp_dl", ("(PSP_COMMAND_SOURCE_TAG_ID(cmd->words.w1));", "(PSP_COMMAND_SOURCE_TAG_ID(cmd->words.w1));\n"
+     "            sSixtyTag = (sSixtyTag & 0xFFFFFFu) | PSP_COMMAND_SOURCE_TAG_ID(cmd->words.w1) << 24;"),
+     ("unsigned gPlacedDraws;", "extern volatile u32 sSixtyTag;\nunsigned gPlacedDraws;"))
 device = (out / "gfx_psp_gu_device.c")
 source = device.read_text()
 old = "    if (!sKeepsList) {\n        int used = sceGuCheckList();\n"
