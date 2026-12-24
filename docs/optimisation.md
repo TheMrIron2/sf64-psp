@@ -1,5 +1,8 @@
 Rules for optimising PSP code for Star Fox 64.
 
+See [GE utilisation](ge-utilisation.md) for which hardware features the renderer
+uses, which are left and the order to take them in.
+
 ## Measuring 222 MHz presentation
 
 Start with the [presentation campaign](presentation.md) and the earlier
