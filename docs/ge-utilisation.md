@@ -34,7 +34,7 @@ right work first, and how compactly we feed it second.
 | Texture placement | 8 | Swizzled, with VRAM first and RAM as overflow |
 | Skinning | 5 | Eight bones per draw, but every model is described by hand |
 | Texture coordinates | 7 | Scale and offset, plus generated coordinates for retained meshes. Other shiny models still use the CPU |
-| Texture formats | 3 | World textures become 16 or 32 bit. No palettes |
+| Texture formats | 5 | IA8 uses 8 bit palettes. CI and RGBA16 still become 16 or 32 bit |
 | Vertex formats | 3 | Positions and coordinates are 32 bit floats |
 | Primitives | 5 | Terrain uses strips. Most other meshes are indexed triangles |
 | Filtering | 4 | Bilinear or point. No mipmaps |
@@ -47,7 +47,7 @@ right work first, and how compactly we feed it second.
 | Four lights, fog, near plane clipping | Used | Keep |
 | Skinning with up to eight bones | Hand written models only | Expand first |
 | Texture matrix fed by normals | Shiny retained meshes | Extend to other shiny models |
-| 4 and 8 bit palettes | Overlay font only | Adopt for IA8 and CI textures |
+| 4 and 8 bit palettes | Overlay font and IA8 textures | Extend to CI4 and CI8 |
 | 8 and 16 bit vertex components | 8 bit normals and bone weights in the world | Adopt |
 | Strips | Terrain | Extend where measured |
 | Sprites | HUD, overlay and some rectangles | Extend to effects facing the screen |
@@ -164,8 +164,20 @@ textures in the US version:
 | RGBA32 | 23 | 32 bit | Unchanged | None |
 | IA16 | 15 | 32 bit | Unchanged | None |
 
-**Start with IA8.** An IA8 texel has only 256 possible values, so one shared
-palette holds them all and nothing is lost. CI4 and CI8 are also exact.
+**Start with IA8 (done).** An IA8 texel has only 256 possible values, so two
+shared 256 entry 32 bit palettes (normal and soft coverage) hold every non
+env-blended IA8 texture of size at least 16 x 8 with zero loss. At 222 MHz in
+GU Fast (16:9), switching IA8 from `GU_PSM_8888` to `GU_PSM_T8` cut:
+
+- Prologue (`300..800`): mean `29.21 -> 26.83 ms` (`-2.38 ms`), max `36.5 -> 34.0 ms`, EDRAM `412 -> 218 KiB` (`-47%`).
+- Solar lava (`1250..1400`): max `37.9 -> 33.5 ms` (`-4.4 ms` under heavy full-screen blending), EDRAM `437 -> 270 KiB`.
+- Bolse (`1100..2500`): mean `21.82 -> 21.47 ms`, max `38.0 -> 36.6 ms`, EDRAM `459 -> 342 KiB`.
+- Venom 1 and Solar (`300..1100`): `-0.45 ms` mean each, EDRAM `-67 to -70 KiB`.
+- World Map (`300..600`): max `32.3 -> 31.3 ms`, EDRAM `730 -> 601 KiB`.
+
+Pictures across Solar lava, World Map, Prologue and Meteo (Fast, 4:3 and
+Accurate, Fresh and Replay) were bit-for-bit identical outside the timing text.
+CI4 and CI8 palettes are next.
 
 **RGBA16 gains less than it seems.** Of its 935 textures, 226 have at most 16
 colours, 550 have between 17 and 256 and 159 have more. Choosing the smaller

@@ -118,6 +118,7 @@ typedef struct {
     int textureValid;
     int textureBound;
     int texturePsm;
+    const void* textureClut;
     PspGfxTextureHandle texture;
     int textureFunction;
     u32 textureEnvColor;
@@ -340,7 +341,7 @@ static int psp_gfx_gu_replay_textures_valid(void) {
         if (((packet->type == PSP_GFX_GU_REPLAY_TRIANGLES) ||
              (packet->type == PSP_GFX_GU_REPLAY_SPRITES)) &&
             PspGfxTextureHandle_IsValid(packet->state.texture) &&
-            !PspGfxGuTexture_Resolve(packet->state.texture, &pixels, &width, &height, &psm)) {
+            !PspGfxGuTexture_Resolve(packet->state.texture, &pixels, &width, &height, &psm, NULL)) {
             return 0;
         }
     }
@@ -562,8 +563,15 @@ static void psp_gfx_gu_set_matrices(const PspGfxDrawState* state, const float* m
     sPspGfxGuState.matrixValid = 1;
 }
 
+static __attribute__((noinline)) void psp_gfx_gu_load_clut(const void* clut) {
+    sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0);
+    sceGuClutLoad(32, clut);
+    sPspGfxGuState.textureClut = clut;
+}
+
 static int psp_gfx_gu_prepare_texture(const PspGfxDrawState* state) {
     const void* pixels;
+    const void* textureClut;
     u32 width;
     u32 height;
     int texturePsm;
@@ -572,7 +580,7 @@ static int psp_gfx_gu_prepare_texture(const PspGfxDrawState* state) {
     int textureFunction;
     int pointFilter = state->pointFilter != 0;
 
-    if (!PspGfxGuTexture_Resolve(state->texture, &pixels, &width, &height, &texturePsm)) {
+    if (!PspGfxGuTexture_Resolve(state->texture, &pixels, &width, &height, &texturePsm, &textureClut)) {
         return 0;
     }
 
@@ -586,6 +594,9 @@ static int psp_gfx_gu_prepare_texture(const PspGfxDrawState* state) {
         textureFunction = GU_TFX_REPLACE;
     }
 
+    if ((textureClut != NULL) && (sPspGfxGuState.textureClut != textureClut)) {
+        psp_gfx_gu_load_clut(textureClut);
+    }
     if (!sPspGfxGuState.textureValid || (sPspGfxGuState.texturePsm != texturePsm)) {
         sceGuTexMode(texturePsm, 0, 0, 1);
         sPspGfxGuState.texturePsm = texturePsm;

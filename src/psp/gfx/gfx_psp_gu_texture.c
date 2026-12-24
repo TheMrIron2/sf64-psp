@@ -792,10 +792,15 @@ static int psp_gfx_gu_texture_should_soften_alpha(const PspGfxTextureRequest* re
                                                    request->height);
 }
 
-static int psp_gfx_gu_texture_candidate_psm(const PspGfxTextureRequest* request, int softenAlpha) {
+static int psp_gfx_gu_texture_candidate_psm(const PspGfxTextureRequest* request, int softenAlpha,
+                                            u32 uploadWidth, u32 uploadHeight) {
     if ((request->format == PSP_GFX_TEXTURE_CI4) || (request->format == PSP_GFX_TEXTURE_CI8) ||
         ((request->format == PSP_GFX_TEXTURE_RGBA16) && !softenAlpha)) {
         return GU_PSM_5551;
+    }
+    if ((request->format == PSP_GFX_TEXTURE_IA8) && !request->envBlend &&
+        (uploadWidth >= 16U) && (uploadHeight >= 8U)) {
+        return GU_PSM_T8;
     }
     return GU_PSM_8888;
 }
@@ -803,6 +808,8 @@ static int psp_gfx_gu_texture_candidate_psm(const PspGfxTextureRequest* request,
 static u8 sPspGfxGuTextureTransformed5[32];
 static u16 sPspGfxGuTextureRedGreen[1024];
 static u16 sPspGfxGuTextureBlueAlpha[64];
+static u32 sPspGfxGuIa8Clut[256] __attribute__((aligned(64)));
+static u32 sPspGfxGuIa8SoftClut[256] __attribute__((aligned(64)));
 
 static void psp_gfx_gu_texture_init_transformed5(void) {
     u32 value;
@@ -820,6 +827,17 @@ static void psp_gfx_gu_texture_init_transformed5(void) {
         sPspGfxGuTextureBlueAlpha[value] = (sPspGfxGuTextureTransformed5[value >> 1] << 10) |
                                           ((value & 1) << 15);
     }
+    // every ia8 byte maps to one fixed palette entry for normal or soft alpha
+    for (value = 0; value < 256U; value++) {
+        u8 intensity = psp_gfx_color_transfer_u8((u8) ((value >> 4) * 17U));
+        u8 opacity = (u8) ((value & 15U) * 17U);
+        u32 rgb = (u32) intensity | ((u32) intensity << 8) | ((u32) intensity << 16);
+
+        sPspGfxGuIa8Clut[value] = rgb | ((u32) opacity << 24);
+        sPspGfxGuIa8SoftClut[value] = rgb | ((u32) psp_gfx_gu_texture_soft_coverage_alpha(opacity) << 24);
+    }
+    sceKernelDcacheWritebackRange(sPspGfxGuIa8Clut, sizeof(sPspGfxGuIa8Clut));
+    sceKernelDcacheWritebackRange(sPspGfxGuIa8SoftClut, sizeof(sPspGfxGuIa8SoftClut));
 }
 
 // Convert whole GE tiles in write order without per texel address calculations
@@ -1116,6 +1134,47 @@ static __attribute__((noinline)) void psp_gfx_gu_texture_decode_5551(
     }
 }
 
+// swizzle raw ia8 bytes into sixteen by eight tiles for the shared palette
+static void psp_gfx_gu_texture_decode_ia8_t8(const PspGfxTextureRequest* request, u32 uploadWidth,
+                                             u32 uploadHeight, u8* output) {
+    const u8* pixels = (const u8*) request->pixels;
+    u32 x, y;
+
+    if (request->width == uploadWidth && request->height == uploadHeight) {
+        const u8* row = pixels;
+
+        for (y = 0; y < uploadHeight; y++, row += uploadWidth) {
+            u8* out = output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 16U;
+
+            for (x = 0; x < uploadWidth; x += 16, out += 128) {
+                __builtin_memcpy(out, row + x, 16);
+            }
+        }
+        return;
+    }
+    {
+        u16 sourceX[PSP_GFX_GU_TEXTURE_MAX_DIMENSION];
+
+        for (x = 0; x < uploadWidth; x++) {
+            sourceX[x] = (u16) psp_gfx_gu_texture_mirror_source_coord(x, request->width, request->mirrorS);
+        }
+        for (y = 0; y < uploadHeight; y++) {
+            const u8* row = pixels + psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) *
+                                         request->width;
+            u8* out = output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 16U;
+
+            for (x = 0; x < uploadWidth; x += 16, out += 128) {
+                const u16* sx = &sourceX[x];
+                u32 i;
+
+                for (i = 0; i < 16U; i++) {
+                    out[i] = row[sx[i]];
+                }
+            }
+        }
+    }
+}
+
 static void psp_gfx_gu_texture_decode(const PspGfxTextureRequest* request, u32 uploadWidth, u32 uploadHeight,
                                       int psm,
                                       int softenAlpha, u8* output) {
@@ -1123,6 +1182,10 @@ static void psp_gfx_gu_texture_decode(const PspGfxTextureRequest* request, u32 u
     u32 y;
     u32 outputBytesPerPixel = PSP_GFX_GU_TEXTURE_BYTES_PER_PIXEL;
 
+    if (psm == GU_PSM_T8) {
+        psp_gfx_gu_texture_decode_ia8_t8(request, uploadWidth, uploadHeight, output);
+        return;
+    }
     if (request->format == PSP_GFX_TEXTURE_IA8) {
         psp_gfx_gu_texture_decode_ia8(request, uploadWidth, uploadHeight, output);
         return;
@@ -1433,9 +1496,11 @@ int PspGfxGuTexture_Create(const PspGfxTextureRequest* request, PspGfxTextureRes
     PspHwCounterProfile_TextureCreateBegin(request, &attribution);
 #endif
     softenAlpha = psp_gfx_gu_texture_should_soften_alpha(request);
-    psm = psp_gfx_gu_texture_candidate_psm(request, softenAlpha);
+    psm = psp_gfx_gu_texture_candidate_psm(request, softenAlpha, uploadWidth, uploadHeight);
     if (psm == GU_PSM_5551) {
         dataBytes = uploadWidth * uploadHeight * 2U;
+    } else if (psm == GU_PSM_T8) {
+        dataBytes = uploadWidth * uploadHeight;
     }
 
 #if PROFILE_PHASES
@@ -1630,7 +1695,7 @@ void PspGfxGuTexture_InvalidateRgba16(const u16* pixels) {
 }
 
 int PspGfxGuTexture_Resolve(PspGfxTextureHandle handle, const void** pixels, u32* width, u32* height,
-                            int* psm) {
+                            int* psm, const void** clut) {
     u32 index;
     PspGfxGuTextureEntry* entry;
 
@@ -1643,6 +1708,7 @@ int PspGfxGuTexture_Resolve(PspGfxTextureHandle handle, const void** pixels, u32
         *width = handle.opaque[2] >> 16;
         *height = handle.opaque[2] & 0xffffU;
         *psm = handle.opaque[3];
+        if (clut != NULL) *clut = NULL;
         return *pixels != NULL;
     }
     index = handle.opaque[0] - 1;
@@ -1659,6 +1725,9 @@ int PspGfxGuTexture_Resolve(PspGfxTextureHandle handle, const void** pixels, u32
     *width = entry->uploadWidth;
     *height = entry->uploadHeight;
     *psm = entry->psm;
+    if (clut != NULL) {
+        *clut = entry->psm == GU_PSM_T8 ? (entry->softCoverage ? sPspGfxGuIa8SoftClut : sPspGfxGuIa8Clut) : NULL;
+    }
     return 1;
 }
 
