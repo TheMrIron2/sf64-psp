@@ -137,6 +137,7 @@ typedef struct {
     int depthFunctionValid;
     int depthWrite;
     int fogValid;
+    int fogParamsValid;
     int fogEnabled;
     u32 fogColor;
     float fogColorF[4];
@@ -512,7 +513,7 @@ static void psp_gfx_gu_prepare_native_fog(const PspGfxDrawState* state) {
                   (state->fogEnd > state->fogStart);
 
     if (enabled) {
-        if (!sPspGfxGuState.fogValid || !sPspGfxGuState.fogEnabled ||
+        if (!sPspGfxGuState.fogParamsValid ||
             (sPspGfxGuState.fogStart != state->fogStart) || (sPspGfxGuState.fogEnd != state->fogEnd) ||
             (sPspGfxGuState.fogColorF[0] != state->fogColor[0]) ||
             (sPspGfxGuState.fogColorF[1] != state->fogColor[1]) ||
@@ -520,7 +521,7 @@ static void psp_gfx_gu_prepare_native_fog(const PspGfxDrawState* state) {
             (sPspGfxGuState.fogColorF[3] != state->fogColor[3])) {
             u32 color = psp_gfx_gu_fog_color(state->fogColor);
 
-            if (!sPspGfxGuState.fogValid || !sPspGfxGuState.fogEnabled ||
+            if (!sPspGfxGuState.fogParamsValid ||
                 (sPspGfxGuState.fogColor != color) || (sPspGfxGuState.fogStart != state->fogStart) ||
                 (sPspGfxGuState.fogEnd != state->fogEnd)) {
                 sceGuFog(state->fogStart, state->fogEnd, color);
@@ -532,6 +533,7 @@ static void psp_gfx_gu_prepare_native_fog(const PspGfxDrawState* state) {
             sPspGfxGuState.fogColorF[3] = state->fogColor[3];
             sPspGfxGuState.fogStart = state->fogStart;
             sPspGfxGuState.fogEnd = state->fogEnd;
+            sPspGfxGuState.fogParamsValid = 1;
         }
     }
     psp_gfx_gu_set_capability(GU_FOG, enabled, &sPspGfxGuState.fogEnabled);
@@ -1234,9 +1236,16 @@ static __attribute__((noinline)) int psp_gfx_gu_begin_mesh_draw_slow(const PspGf
         if (!psp_gfx_gu_select_viewport(state->viewport)) return 0;
     }
 
-    sPspGfxGuState.viewModelIdentity = -1;
-    psp_gfx_gu_set_matrices(state, modelview);
-    gPspGfxGuModelWords = (u32*) gu_list->current - 12;
+    if (sPspGfxGuState.matrixValid && !state->pretransformed && !sPspGfxGuState.projectionIdentity &&
+        sPspGfxGuState.projectionMatrix == state->projectionMatrix &&
+        sPspGfxGuState.projectionSerial == state->projectionSerial) {
+        psp_gfx_gu_write_model_inline(modelview);
+        sPspGfxGuState.viewModelIdentity = 0;
+    } else {
+        sPspGfxGuState.viewModelIdentity = -1;
+        psp_gfx_gu_set_matrices(state, modelview);
+        gPspGfxGuModelWords = (u32*) gu_list->current - 12;
+    }
     psp_gfx_gu_set_capability(GU_DEPTH_TEST, state->depthTest, &sPspGfxGuState.depthTestEnabled);
     if (state->depthTest && (!sPspGfxGuState.depthFunctionValid ||
                              (sPspGfxGuState.depthFunction != PSP_GFX_GU_DEPTH_FUNC))) {

@@ -470,13 +470,9 @@ static __attribute__((noinline)) void psp_gfx_dl_submit_skinned(PspGfxDlContext*
     }
 
     psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER);
-    psp_gfx_dl_retained_update_fog_cache(ctx, (ctx->otherModeL >> 30) == G_BL_CLR_FOG);
     state.depthTest = 1;
     state.depthWrite = 1;
-    state.fog = sRetainedFogCache.enabled;
-    state.fogColor = sRetainedFogCache.color;
-    state.fogStart = sRetainedFogCache.start;
-    state.fogEnd = sRetainedFogCache.end;
+    retained_apply_fog(ctx, &state);
     state.projectionMatrix = &ctx->projection[0][0];
     state.projectionSerial = ctx->projectionSerial;
     atlas->texture = PspGfxGuTexture_Place(atlas->texture, atlas->pixels, atlas->size, atlas->size);

@@ -13,8 +13,8 @@ enum { COMMANDS = 400, EVENTS = 4000 };
 
 static Vtx sVertices[4] = { { { { 1, 2, 3 } } } };
 // not zero so they are linked as data like the lists of the game
-static Gfx sPlain[2][3] = { { { { 1 } } } };
-static Gfx sChanges[4][3] = { { { { 1 } } } };
+static Gfx sPlain[4][5] = { { { { 1 } } } };
+static Gfx sChanges[5][3] = { { { { 1 } } } };
 static Lights7 sLights[6];
 static Mtx sMatrices[5];
 static Gfx sBuilt[2];
@@ -101,8 +101,8 @@ static Gfx* build(Gfx* out) {
             case 6: case 7: case 8: case 9:
                 PSP_RENDERER_DL_MTXF(out++, &sMatrices[pick(5)], G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
                 break;
-            case 10: case 11: gSPDisplayList(out++, sPlain[pick(2)]); break;
-            case 12: gSPDisplayList(out++, sChanges[pick(4)]); break;
+            case 10: case 11: gSPDisplayList(out++, sPlain[pick(4)]); break;
+            case 12: gSPDisplayList(out++, sChanges[pick(5)]); break;
             case 13: gDPSetPrimColor(out++, 0, 0, pick(2) * 255, 255, 255, 255); break;
             case 14: gDPSetEnvColor(out++, pick(2) * 255, 255, 255, 255); break;
             case 15: gDPSetFogColor(out++, pick(2) * 255, 255, 255, 255); break;
@@ -163,8 +163,17 @@ int main(void) {
     sLights[5].l[0].l.col[2] ^= 64;
     gSPVertex(&sPlain[0][0], sVertices, 4, 0);
     gSP1Triangle(&sPlain[0][1], 0, 1, 2, 0);
+    gSPEndDisplayList(&sPlain[0][2]);
     gDPPipeSync(&sPlain[1][0]);
     gSPDisplayList(&sPlain[1][1], sPlain[0]);
+    gSPEndDisplayList(&sPlain[1][2]);
+    gDPSetTextureLUT(&sPlain[2][0], G_TT_RGBA16);
+    gSP1Triangle(&sPlain[2][1], 0, 1, 2, 0);
+    gDPSetTextureLUT(&sPlain[2][2], G_TT_NONE);
+    gSPEndDisplayList(&sPlain[2][3]);
+    gDPSetTextureLUT(&sPlain[3][0], G_TT_RGBA16);
+    gSP1Triangle(&sPlain[3][1], 0, 1, 2, 0);
+    gSPEndDisplayList(&sPlain[3][2]);
     gSPClearGeometryMode(&sChanges[0][0], G_CULL_BACK | G_ZBUFFER);
     gSP1Triangle(&sChanges[0][1], 0, 1, 2, 0);
     gDPSetPrimColor(&sChanges[1][0], 0, 0, 9, 9, 9, 9);
@@ -173,8 +182,9 @@ int main(void) {
     gDPSetEnvColor(&sChanges[2][1], 7, 7, 7, 7);
     gSPLight(&sChanges[3][0], &sLights[4].l[0], 5);
     gSPVertex(&sChanges[3][1], sVertices, 4, 0);
-    for (i = 0; i < 4; i++) {
-        if (i < 2) gSPEndDisplayList(&sPlain[i][2]);
+    gSPDisplayList(&sChanges[4][0], gRcpSetupDLs[SETUPDL_60]);
+    gSP1Triangle(&sChanges[4][1], 0, 1, 2, 0);
+    for (i = 0; i < 5; i++) {
         gSPEndDisplayList(&sChanges[i][2]);
     }
     gSPSetGeometryMode(&sBuilt[0], G_LIGHTING);

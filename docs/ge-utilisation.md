@@ -33,7 +33,7 @@ right work first, and how compactly we feed it second.
 | List reuse | 9 | Replay calls the Fresh list again and patches only matrices |
 | Texture placement | 8 | Swizzled, with VRAM first and RAM as overflow |
 | Skinning | 5 | Eight bones per draw, but every model is described by hand |
-| Texture coordinates | 7 | Scale and offset, plus generated coordinates for retained meshes. Other shiny models still use the CPU |
+| Texture coordinates | 9 | Scale, offset and generated coordinates on the GE for both in-mesh and caller-set shiny meshes |
 | Texture formats | 5 | IA8 uses 8 bit palettes. CI and RGBA16 still become 16 or 32 bit |
 | Vertex formats | 3 | Positions and coordinates are 32 bit floats |
 | Primitives | 5 | Terrain uses strips. Most other meshes are indexed triangles |
@@ -46,8 +46,8 @@ right work first, and how compactly we feed it second.
 | World, view and projection transform | Used | Keep |
 | Four lights, fog, near plane clipping | Used | Keep |
 | Skinning with up to eight bones | Hand written models only | Expand first |
-| Texture matrix fed by normals | Shiny retained meshes | Extend to other shiny models |
-| 4 and 8 bit palettes | Overlay font and IA8 textures | Extend to CI4 and CI8 |
+| Texture matrix fed by normals | In-mesh and caller-set shiny retained meshes | Keep |
+| 4 and 8 bit palettes | Overlay font and IA8 textures | Keep IA8 only; CI4/CI8 rejected |
 | 8 and 16 bit vertex components | 8 bit normals and bone weights in the world | Adopt |
 | Strips | Terrain | Extend where measured |
 | Sprites | HUD, overlay and some rectangles | Extend to effects facing the screen |
@@ -98,7 +98,7 @@ state, split them into sets of eight bones and place their textures in an
 atlas. Hit flashes, near plane crossings and limbs that swap meshes need the
 ordinary path as a fallback.
 
-### 2. Generated coordinates for shiny meshes (done for retained meshes)
+### 2. Generated coordinates for shiny meshes (done)
 
 The compiler used to refuse any mesh with `G_TEXTURE_GEN` or its own texture
 scale, so the CPU transformed and lit it on every image. The two shell halves
@@ -129,8 +129,22 @@ of 0.22 in place of 0.25 keeps the error within about 0.03, where the full
 range is 0.5. On the shells that is up to 9 texels. The pattern moves slightly
 and keeps its look, so Fast uses the matrix and Accurate keeps the CPU.
 
-Shiny models outside retained meshes are next: rings, bombs, the checkpoint
-and the Macbeth locomotive.
+Caller-set `G_TEXTURE_GEN` meshes (Andross's 38 metallic hand/finger limbs,
+the Macbeth locomotive, rings, bombs, checkpoints and shiny World Map models)
+now use the same GE texture-matrix path and Replay `RUNS_TEXGEN` patching
+(spherical mode in both Accurate and Fast, linear mode in Fast, with
+`RUNS_TEXGENS` raised from 8 to 64). On Andross (`L9`, ticks `1100..2500`,
+222 MHz GU Fast 16:9):
+
+| | CPU | GE |
+| --- | ---: | ---: |
+| Mean tick | 24.20 ms | 16.23 ms |
+| Fresh / Replay | 12.22 / 8.52 ms | 7.86 / 4.57 ms |
+| Max tick | 50.7 ms | 27.2 ms |
+| Missed frames | 104 | 0 |
+
+Pictures on Andross (Fast 16:9, Fast 4:3, Fresh and Replay) matched visually
+with metallic reflections intact.
 
 `GU_ENVIRONMENT_MAP` is the wrong tool. It takes its directions from the light
 slots, which these meshes need for lighting.
@@ -177,7 +191,15 @@ GU Fast (16:9), switching IA8 from `GU_PSM_8888` to `GU_PSM_T8` cut:
 
 Pictures across Solar lava, World Map, Prologue and Meteo (Fast, 4:3 and
 Accurate, Fresh and Replay) were bit-for-bit identical outside the timing text.
-CI4 and CI8 palettes are next.
+
+**CI4 and CI8 palettes (rejected).** Storing CI4 as `GU_PSM_T4` (`>= 32 x 8`)
+and CI8 as `GU_PSM_T8` (`>= 16 x 8`) with per-slot 16-bit `GU_PSM_5551` CLUTs
+saved EDRAM (`-10` to `-144 KiB`) but regressed every tested scene at 222 MHz:
+Prologue `+1.53 ms`, World Map `+0.52 ms`, Solar lava `+0.42 ms`, Venom 1
+`+0.40 ms`, Solar `+0.32 ms`, Bolse `+0.29 ms`. Unlike IA8 (one shared CLUT),
+per-texture CI palettes repeatedly reload CLUT RAM against each other and
+against the 1 KiB IA8 CLUT between draws, and add CLUT metadata overhead to
+every `PspGfxGuTexture_Resolve` call. Keep CI4 and CI8 as `GU_PSM_5551`.
 
 **RGBA16 gains less than it seems.** Of its 935 textures, 226 have at most 16
 colours, 550 have between 17 and 256 and 159 have more. Choosing the smaller

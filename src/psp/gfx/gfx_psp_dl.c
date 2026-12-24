@@ -3177,42 +3177,52 @@ static void psp_gfx_dl_set_batch_fog_resolved(PspGfxDlContext* ctx, int fog, int
     ctx->batchFogEnd = end;
 }
 
-static void psp_gfx_dl_resolve_fog_values(PspGfxDlContext* ctx, int fog,
-                                          const PspGfxDlFogProjection* projection,
-                                          float color[4], float* start, float* end) {
+static __attribute__((noinline, noclone)) void psp_gfx_dl_resolve_fog_values(
+    PspGfxDlContext* ctx, int fog,
+    const PspGfxDlFogProjection* projection,
+    float color[4], float* start, float* end) {
     *start = 0.0f;
     *end = 0.0f;
     fog = fog && (ctx->fogMul != 0);
-    color[0] = (float) ctx->fogR / 255.0f;
-    color[1] = (float) ctx->fogG / 255.0f;
-    color[2] = (float) ctx->fogB / 255.0f;
-    color[3] = (float) ctx->fogA / 255.0f;
-    if (fog) {
+    if (!fog) {
+        color[0] = 0.0f;
+        color[1] = 0.0f;
+        color[2] = 0.0f;
+        color[3] = 0.0f;
+        return;
+    }
+    color[0] = (float) ctx->fogR * (1.0f / 255.0f);
+    color[1] = (float) ctx->fogG * (1.0f / 255.0f);
+    color[2] = (float) ctx->fogB * (1.0f / 255.0f);
+    color[3] = (float) ctx->fogA * (1.0f / 255.0f);
 #if PSP_ORIGINAL_FOG
-        float startNdc = -(float) ctx->fogOffset / (float) ctx->fogMul;
-        float endNdc = (255.0f - (float) ctx->fogOffset) / (float) ctx->fogMul;
+    {
+        float invFogMul = 1.0f / (float) ctx->fogMul;
+        float startNdc = -(float) ctx->fogOffset * invFogMul;
+        float endNdc = (255.0f - (float) ctx->fogOffset) * invFogMul;
 
         *start = psp_gfx_dl_fog_distance(projection, startNdc);
         *end = psp_gfx_dl_fog_distance(projection, endNdc);
+    }
 #else
-        if ((ctx->fogR == 0) && (ctx->fogG == 0) && (ctx->fogB == 0)) {
-            if (!psp_gfx_dl_get_black_fog_curve(projection, ctx->fogMul, ctx->fogOffset,
-                                                start, end)) {
-                *start = 0.0f;
-                *end = 0.0f;
-            }
-        } else {
-            float startNdc = -(float) ctx->fogOffset / (float) ctx->fogMul;
-            float endNdc = (255.0f - (float) ctx->fogOffset) / (float) ctx->fogMul;
-
-            *start = psp_gfx_dl_fog_distance(projection, startNdc) * 0.45f;
-            *end = psp_gfx_dl_fog_distance(projection, endNdc) * 0.5f;
-        }
-#endif
-        if ((*start < 0.0f) || (*end <= *start)) {
+    if ((ctx->fogR == 0) && (ctx->fogG == 0) && (ctx->fogB == 0)) {
+        if (!psp_gfx_dl_get_black_fog_curve(projection, ctx->fogMul, ctx->fogOffset,
+                                            start, end)) {
             *start = 0.0f;
             *end = 0.0f;
         }
+    } else {
+        float invFogMul = 1.0f / (float) ctx->fogMul;
+        float startNdc = -(float) ctx->fogOffset * invFogMul;
+        float endNdc = (255.0f - (float) ctx->fogOffset) * invFogMul;
+
+        *start = psp_gfx_dl_fog_distance(projection, startNdc) * 0.45f;
+        *end = psp_gfx_dl_fog_distance(projection, endNdc) * 0.5f;
+    }
+#endif
+    if ((*start < 0.0f) || (*end <= *start)) {
+        *start = 0.0f;
+        *end = 0.0f;
     }
 }
 
@@ -3269,6 +3279,9 @@ static void psp_gfx_dl_set_batch_fog(PspGfxDlContext* ctx, int fog,
     float end;
     int originalFog = PSP_ORIGINAL_FOG && fog;
 
+    if (!fog && !ctx->batchFog && !ctx->batchOriginalFog) {
+        return;
+    }
     psp_gfx_dl_resolve_fog_values(ctx, fog, projection, color, &start, &end);
     fog = fog && (ctx->fogMul != 0) && (end > start) && (start >= 0.0f);
     psp_gfx_dl_set_batch_fog_resolved(ctx, originalFog ? 0 : fog,

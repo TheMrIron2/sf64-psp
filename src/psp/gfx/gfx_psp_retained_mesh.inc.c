@@ -843,7 +843,6 @@ static void psp_gfx_dl_retained_alt_store(const n64psp_mesh_span* span, const Ps
 
 typedef struct {
     int valid;
-    int requestedFog;
     s32 fogMul;
     s32 fogOffset;
     u32 fogRgba;
@@ -855,41 +854,70 @@ typedef struct {
 } PspGfxRetainedFogCache;
 
 static PspGfxRetainedFogCache sRetainedFogCache;
+static PspGfxRetainedFogCache sRetainedFogHistory[3];
 
-static __attribute__((noinline)) void psp_gfx_dl_retained_update_fog_cache(PspGfxDlContext* ctx, int requestedFog) {
+static __attribute__((noinline)) void psp_gfx_dl_retained_update_fog_cache(PspGfxDlContext* ctx, u32 fogRgba) {
     PspGfxDlFogProjection fp;
+    PspGfxRetainedFogCache next;
+    u32 i;
+
     psp_gfx_dl_get_fog_projection(ctx->fogProjection, &fp);
+    for (i = 0; i < ARRAY_COUNT(sRetainedFogHistory); i++) {
+        PspGfxRetainedFogCache* h = &sRetainedFogHistory[i];
+
+        if (h->valid && h->fogMul == ctx->fogMul && h->fogOffset == ctx->fogOffset &&
+            h->fogRgba == fogRgba && h->p22 == fp.p22 && h->p23 == fp.p23 &&
+            h->p32 == fp.p32 && h->p33 == fp.p33) {
+            next = *h;
+            *h = sRetainedFogCache;
+            sRetainedFogCache = next;
+            return;
+        }
+    }
+    if (sRetainedFogCache.valid) {
+        sRetainedFogHistory[2] = sRetainedFogHistory[1];
+        sRetainedFogHistory[1] = sRetainedFogHistory[0];
+        sRetainedFogHistory[0] = sRetainedFogCache;
+    }
     sRetainedFogCache.p22 = fp.p22;
     sRetainedFogCache.p23 = fp.p23;
     sRetainedFogCache.p32 = fp.p32;
     sRetainedFogCache.p33 = fp.p33;
-    sRetainedFogCache.requestedFog = requestedFog;
     sRetainedFogCache.fogMul = ctx->fogMul;
     sRetainedFogCache.fogOffset = ctx->fogOffset;
-    sRetainedFogCache.fogRgba = ((u32) ctx->fogR) | ((u32) ctx->fogG << 8) |
-                                ((u32) ctx->fogB << 16) | ((u32) ctx->fogA << 24);
-    psp_gfx_dl_resolve_fog_values(ctx, requestedFog, &fp, sRetainedFogCache.color,
+    sRetainedFogCache.fogRgba = fogRgba;
+    psp_gfx_dl_resolve_fog_values(ctx, 1, &fp, sRetainedFogCache.color,
                                   &sRetainedFogCache.start, &sRetainedFogCache.end);
-    sRetainedFogCache.enabled = requestedFog && ctx->fogMul != 0 &&
-                                sRetainedFogCache.start >= 0.0f &&
+    sRetainedFogCache.enabled = sRetainedFogCache.start >= 0.0f &&
                                 sRetainedFogCache.end > sRetainedFogCache.start;
     sRetainedFogCache.valid = 1;
 }
 
-static inline void retained_refresh_fog(PspGfxDlContext* ctx) {
-    int requestedFog = (ctx->otherModeL >> 30) == G_BL_CLR_FOG;
-    u32 fogRgba = ((u32) ctx->fogR) | ((u32) ctx->fogG << 8) |
-                  ((u32) ctx->fogB << 16) | ((u32) ctx->fogA << 24);
+static inline void retained_apply_fog(PspGfxDlContext* ctx, PspGfxDrawState* state) {
+    u32 fogRgba;
 
-    if (!sRetainedFogCache.valid || sRetainedFogCache.requestedFog != requestedFog ||
+    if ((ctx->otherModeL >> 30) != G_BL_CLR_FOG || ctx->fogMul == 0) {
+        state->fog = 0;
+        state->fogColor = NULL;
+        state->fogStart = 0.0f;
+        state->fogEnd = 0.0f;
+        return;
+    }
+    fogRgba = ((u32) ctx->fogR) | ((u32) ctx->fogG << 8) |
+              ((u32) ctx->fogB << 16) | ((u32) ctx->fogA << 24);
+    if (!sRetainedFogCache.valid ||
         sRetainedFogCache.fogMul != ctx->fogMul || sRetainedFogCache.fogOffset != ctx->fogOffset ||
         sRetainedFogCache.fogRgba != fogRgba ||
         sRetainedFogCache.p22 != ctx->fogProjection[2][2] ||
         sRetainedFogCache.p23 != ctx->fogProjection[2][3] ||
         sRetainedFogCache.p32 != ctx->fogProjection[3][2] ||
         sRetainedFogCache.p33 != ctx->fogProjection[3][3]) {
-        psp_gfx_dl_retained_update_fog_cache(ctx, requestedFog);
+        psp_gfx_dl_retained_update_fog_cache(ctx, fogRgba);
     }
+    state->fog = sRetainedFogCache.enabled;
+    state->fogColor = sRetainedFogCache.color;
+    state->fogStart = sRetainedFogCache.start;
+    state->fogEnd = sRetainedFogCache.end;
 }
 
 static __attribute__((noinline)) const PspGfxGuMeshUv* psp_gfx_dl_retained_span_slow(
@@ -1087,11 +1115,13 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     int hasMeshColor = posUvStatic;
     u32 meshColor = (posUvStatic && !envBlend) ? psp_gfx_dl_primitive_color(ctx) : 0;
     int replayStream = sRetainedReplayPending;
+    u8 callerTexgen = (ctx->geometryMode & G_TEXTURE_GEN)
+                          ? (N64PSP_MESH_TEXGEN_ON |
+                             ((ctx->geometryMode & G_TEXTURE_GEN_LINEAR) ? N64PSP_MESH_TEXGEN_LINEAR : 0))
+                          : 0;
     int texgenActive;
     u32 drawsBefore;
     sRetainedReplayPending = 0;
-
-    retained_refresh_fog(ctx);
 
     if (psp_gfx_dl_texture_barrier_has_pending(ctx)) {
         psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER);
@@ -1100,10 +1130,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     state.pretransformed = 0;
     state.depthTest = (ctx->geometryMode & G_ZBUFFER) != 0;
     state.depthWrite = (ctx->otherModeL & Z_UPD) != 0;
-    state.fog = sRetainedFogCache.enabled;
-    state.fogColor = sRetainedFogCache.color;
-    state.fogStart = sRetainedFogCache.start;
-    state.fogEnd = sRetainedFogCache.end;
+    retained_apply_fog(ctx, &state);
     state.projectionMatrix = &ctx->projection[0][0];
     state.projectionSerial = ctx->projectionSerial;
     state.viewport = viewport;
@@ -1247,21 +1274,25 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                                                  vertexFirst, vertexCount, spanPremul);
         }
 
-        if (sc && (sc->texgen & N64PSP_MESH_TEXGEN_ON) && uv) {
-            Matrix texture __attribute__((aligned(16)));
-            PspReplayTexgen texgen = { *uv, sc->texgen & N64PSP_MESH_TEXGEN_LINEAR };
-            u32* words;
+        {
+            u8 spanTexgen = callerTexgen ? callerTexgen : (sc ? sc->texgen : 0);
 
-            runs_texgen_matrix(&texture, &texgen, (const Matrix*) modelview);
-            words = PspGfxBackendGu_BeginTexgen(&state, &texture.m[0][0]);
-            if (!words) continue;
-            texgenActive = 1;
-            if (sRun.mode == RUNS_RECORD) {
-                if (sRun.texgens < RUNS_TEXGENS) {
-                    sReplayTexgens[sRun.texgens] = texgen;
-                    runs_patch(words, sRun.matrix, 0.0f, RUNS_TEXGEN | sRun.texgens++);
-                } else {
-                    sRun.mixed = 1;
+            if ((spanTexgen & N64PSP_MESH_TEXGEN_ON) && uv) {
+                Matrix texture __attribute__((aligned(16)));
+                PspReplayTexgen texgen = { *uv, (spanTexgen & N64PSP_MESH_TEXGEN_LINEAR) != 0 };
+                u32* words;
+
+                runs_texgen_matrix(&texture, &texgen, (const Matrix*) modelview);
+                words = PspGfxBackendGu_BeginTexgen(&state, &texture.m[0][0]);
+                if (!words) continue;
+                texgenActive = 1;
+                if (sRun.mode == RUNS_RECORD) {
+                    if (sRun.texgens < RUNS_TEXGENS) {
+                        sReplayTexgens[sRun.texgens] = texgen;
+                        runs_patch(words, sRun.matrix, 0.0f, RUNS_TEXGEN | sRun.texgens++);
+                    } else {
+                        sRun.mixed = 1;
+                    }
                 }
             }
         }
@@ -1330,7 +1361,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
 
     sRetainedStats.fallbacks++;
     if (depth >= PSP_GFX_DL_MAX_DEPTH || ctx->stats.commandCount > PSP_GFX_DL_MAX_COMMANDS - commandsCount ||
-        !ctx->hasProjection || (ctx->geometryMode & G_TEXTURE_GEN) ||
+        !ctx->hasProjection ||
         !(psp_gfx_dl_retained_depth_allowed(ctx) || extraDepth) ||
         ((ctx->geometryMode & G_CULL_BOTH) == G_CULL_BOTH)) {
         sRetainedStats.rejects[MESH_REJECT_STATE]++;
@@ -1459,6 +1490,13 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     if (program->texgen && (!lighting || !staticVertices || !ctx->textureEnabled || !program->spanCache ||
                             !(ctx->geometryMode & G_LIGHTING) ||
                             ((program->texgen & N64PSP_MESH_TEXGEN_LINEAR) && !PspSettings_UseFastGraphics()))) {
+        sRetainedStats.rejects[MESH_REJECT_STATE]++;
+        return RETAINED_REJECT("generated-coordinates");
+    }
+    if ((ctx->geometryMode & G_TEXTURE_GEN) &&
+        (!lighting || !staticVertices || !ctx->textureEnabled || !(ctx->geometryMode & G_LIGHTING) ||
+         (program->exitMaterial.flags & N64PSP_MESH_TEXGEN) ||
+         ((ctx->geometryMode & G_TEXTURE_GEN_LINEAR) && !PspSettings_UseFastGraphics()))) {
         sRetainedStats.rejects[MESH_REJECT_STATE]++;
         return RETAINED_REJECT("generated-coordinates");
     }

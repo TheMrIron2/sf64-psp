@@ -660,10 +660,15 @@ static int psp_gfx_gu_texture_reserve_entry(u32 dataBytes, void** data, u32* are
     return index;
 }
 
-static u16 psp_gfx_gu_texture_read_u16(const void* pixels, u32 index) {
-    const u8* bytes = (const u8*) pixels + (index * 2);
+static inline u16 psp_gfx_gu_texture_read_u16(const void* pixels, u32 index) {
+    if (((uintptr_t) pixels & 1U) == 0) {
+        return ((const u16*) pixels)[index];
+    }
+    {
+        const u8* bytes = (const u8*) pixels + (index * 2);
 
-    return (u16) (bytes[0] | ((u16) bytes[1] << 8));
+        return (u16) (bytes[0] | ((u16) bytes[1] << 8));
+    }
 }
 
 static u32 psp_gfx_gu_texture_read_rgba32(const void* pixels, u32 index) {
@@ -843,15 +848,49 @@ static void psp_gfx_gu_texture_init_transformed5(void) {
 // Convert whole GE tiles in write order without per texel address calculations
 static __attribute__((noinline)) void psp_gfx_gu_texture_decode_rgba16_tiles(
     const void* pixels, u32 width, u32 height, u16* output) {
-    u32 x, y, row, col;
+    const u16* rg = sPspGfxGuTextureRedGreen;
+    const u16* ba = sPspGfxGuTextureBlueAlpha;
+    u32 x, y, row;
 
+    if (((uintptr_t) pixels & 3U) == 0) {
+        const u32* src32Base = (const u32*) pixels;
+        u32 stride32 = width >> 1;
+        u32* out32 = (u32*) output;
+
+        for (y = 0; y < height; y += 8) {
+            for (x = 0; x < stride32; x += 4) {
+                const u32* src = src32Base + y * stride32 + x;
+
+                for (row = 0; row < 8; row++, src += stride32) {
+                    u32 p0 = src[0], p1 = src[1], p2 = src[2], p3 = src[3];
+                    u32 c0 = p0 & 0xFFFFU, c1 = p0 >> 16;
+                    u32 c2 = p1 & 0xFFFFU, c3 = p1 >> 16;
+                    u32 c4 = p2 & 0xFFFFU, c5 = p2 >> 16;
+                    u32 c6 = p3 & 0xFFFFU, c7 = p3 >> 16;
+
+                    out32[0] = (u32) (rg[c0 >> 6] | ba[c0 & 63U]) |
+                               ((u32) (rg[c1 >> 6] | ba[c1 & 63U]) << 16);
+                    out32[1] = (u32) (rg[c2 >> 6] | ba[c2 & 63U]) |
+                               ((u32) (rg[c3 >> 6] | ba[c3 & 63U]) << 16);
+                    out32[2] = (u32) (rg[c4 >> 6] | ba[c4 & 63U]) |
+                               ((u32) (rg[c5 >> 6] | ba[c5 & 63U]) << 16);
+                    out32[3] = (u32) (rg[c6 >> 6] | ba[c6 & 63U]) |
+                               ((u32) (rg[c7 >> 6] | ba[c7 & 63U]) << 16);
+                    out32 += 4;
+                }
+            }
+        }
+        return;
+    }
     for (y = 0; y < height; y += 8) {
         for (x = 0; x < width; x += 8) {
             for (row = 0; row < 8; row++) {
                 u32 start = (y + row) * width + x;
+                u32 col;
+
                 for (col = 0; col < 8; col++) {
                     u16 color = psp_gfx_gu_texture_read_u16(pixels, start + col);
-                    *output++ = sPspGfxGuTextureRedGreen[color >> 6] | sPspGfxGuTextureBlueAlpha[color & 63];
+                    *output++ = rg[color >> 6] | ba[color & 63];
                 }
             }
         }
@@ -1034,8 +1073,11 @@ static __attribute__((noinline)) void psp_gfx_gu_texture_decode_ci8_5551(
 // four bit palettes and any direct colour that is not a whole power of two
 static __attribute__((noinline)) void psp_gfx_gu_texture_decode_5551(
     const PspGfxTextureRequest* request, u32 uploadWidth, u32 uploadHeight, u16* output) {
+    const u16* rg = sPspGfxGuTextureRedGreen;
+    const u16* ba = sPspGfxGuTextureBlueAlpha;
     u16 palette[16];
     u16 sourceX[PSP_GFX_GU_TEXTURE_MAX_DIMENSION];
+    u16 sourceY[PSP_GFX_GU_TEXTURE_MAX_DIMENSION];
     const int indexed = request->format == PSP_GFX_TEXTURE_CI4;
     const int premultiply = !indexed && request->premultiply;
     // small widths are stored in rows and the rest in tiles of eight by eight
@@ -1050,69 +1092,105 @@ static __attribute__((noinline)) void psp_gfx_gu_texture_decode_5551(
     for (x = 0; x < uploadWidth; x++) {
         sourceX[x] = (u16) psp_gfx_gu_texture_mirror_source_coord(x, request->width, request->mirrorS);
     }
-    if (uploadWidth >= 8U && !(uploadWidth & 7U)) {
+    for (y = 0; y < uploadHeight; y++) {
+        sourceY[y] = (u16) psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT);
+    }
+    // write eight by eight swizzle tiles sequentially to avoid cache line thrashing
+    if (uploadWidth > 8U && !((uploadWidth | uploadHeight) & 7U)) {
+        u32* out32 = (u32*) output;
+        u32 row;
+
         if (indexed) {
             const u8* pixels = (const u8*) request->pixels;
 
-            for (y = 0; y < uploadHeight; y++) {
-                const u32 first =
-                    psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;
-                u16* row = uploadWidth <= 8U ? output + y * uploadWidth
-                                             : output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 8U;
+            if (request->width == uploadWidth && !request->mirrorS) {
+                for (y = 0; y < uploadHeight; y += 8) {
+                    for (x = 0; x < uploadWidth; x += 8) {
+                        for (row = 0; row < 8; row++) {
+                            const u8* src = pixels + (((u32) sourceY[y + row] * request->width + x) >> 1);
+                            u8 b0 = src[0], b1 = src[1], b2 = src[2], b3 = src[3];
 
-                for (x = 0; x < uploadWidth; x += 8, row += tileStep) {
-                    const u16* sx = &sourceX[x];
+                            out32[0] = (u32) palette[b0 >> 4] | ((u32) palette[b0 & 15U] << 16);
+                            out32[1] = (u32) palette[b1 >> 4] | ((u32) palette[b1 & 15U] << 16);
+                            out32[2] = (u32) palette[b2 >> 4] | ((u32) palette[b2 & 15U] << 16);
+                            out32[3] = (u32) palette[b3 >> 4] | ((u32) palette[b3 & 15U] << 16);
+                            out32 += 4;
+                        }
+                    }
+                }
+            } else {
+                for (y = 0; y < uploadHeight; y += 8) {
+                    for (x = 0; x < uploadWidth; x += 8) {
+                        const u16* sx = &sourceX[x];
 
-                    for (i = 0; i < 8U; i++) {
-                        const u32 at = first + sx[i];
-                        const u8 pair = pixels[at >> 1];
+                        for (row = 0; row < 8; row++) {
+                            u32 first = (u32) sourceY[y + row] * request->width;
+                            u16* out = (u16*) out32;
 
-                        row[i] = palette[(at & 1U) ? (pair & 15U) : (pair >> 4)];
+                            for (i = 0; i < 8U; i++) {
+                                u32 at = first + sx[i];
+                                u8 pair = pixels[at >> 1];
+
+                                out[i] = palette[(at & 1U) ? (pair & 15U) : (pair >> 4)];
+                            }
+                            out32 += 4;
+                        }
                     }
                 }
             }
-        } else if (!premultiply) {
-            for (y = 0; y < uploadHeight; y++) {
-                const u32 first =
-                    psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;
-                u16* row = uploadWidth <= 8U ? output + y * uploadWidth
-                                             : output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 8U;
-
-                for (x = 0; x < uploadWidth; x += 8, row += tileStep) {
-                    const u16* sx = &sourceX[x];
-
-                    for (i = 0; i < 8U; i++) {
-                        const u16 color = psp_gfx_gu_texture_read_u16(request->pixels, first + sx[i]);
-
-                        row[i] = (u16) (sPspGfxGuTextureRedGreen[color >> 6] |
-                                        sPspGfxGuTextureBlueAlpha[color & 63U]);
-                    }
-                }
-            }
-        } else {
-            for (y = 0; y < uploadHeight; y++) {
-                const u32 first =
-                    psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;
-                u16* row = uploadWidth <= 8U ? output + y * uploadWidth
-                                             : output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 8U;
-
-                for (x = 0; x < uploadWidth; x += 8, row += tileStep) {
-                    const u16* sx = &sourceX[x];
-
-                    for (i = 0; i < 8U; i++) {
-                        const u16 color = psp_gfx_gu_texture_read_u16(request->pixels, first + sx[i]);
-
-                        row[i] = !(color & 1U) ? 0
-                                               : (u16) (sPspGfxGuTextureRedGreen[color >> 6] |
-                                                        sPspGfxGuTextureBlueAlpha[color & 63U]);
-                    }
-                }
-            }
+            return;
         }
-        return;
+        if (((uintptr_t) request->pixels & 1U) == 0) {
+            const u16* pixels = (const u16*) request->pixels;
+
+            if (!premultiply) {
+                for (y = 0; y < uploadHeight; y += 8) {
+                    for (x = 0; x < uploadWidth; x += 8) {
+                        const u16* sx = &sourceX[x];
+
+                        for (row = 0; row < 8; row++) {
+                            const u16* srcRow = pixels + (u32) sourceY[y + row] * request->width;
+                            u16 c0 = srcRow[sx[0]], c1 = srcRow[sx[1]];
+                            u16 c2 = srcRow[sx[2]], c3 = srcRow[sx[3]];
+                            u16 c4 = srcRow[sx[4]], c5 = srcRow[sx[5]];
+                            u16 c6 = srcRow[sx[6]], c7 = srcRow[sx[7]];
+
+                            out32[0] = (u32) (rg[c0 >> 6] | ba[c0 & 63U]) |
+                                       ((u32) (rg[c1 >> 6] | ba[c1 & 63U]) << 16);
+                            out32[1] = (u32) (rg[c2 >> 6] | ba[c2 & 63U]) |
+                                       ((u32) (rg[c3 >> 6] | ba[c3 & 63U]) << 16);
+                            out32[2] = (u32) (rg[c4 >> 6] | ba[c4 & 63U]) |
+                                       ((u32) (rg[c5 >> 6] | ba[c5 & 63U]) << 16);
+                            out32[3] = (u32) (rg[c6 >> 6] | ba[c6 & 63U]) |
+                                       ((u32) (rg[c7 >> 6] | ba[c7 & 63U]) << 16);
+                            out32 += 4;
+                        }
+                    }
+                }
+            } else {
+                for (y = 0; y < uploadHeight; y += 8) {
+                    for (x = 0; x < uploadWidth; x += 8) {
+                        const u16* sx = &sourceX[x];
+
+                        for (row = 0; row < 8; row++) {
+                            const u16* srcRow = pixels + (u32) sourceY[y + row] * request->width;
+                            u16* out = (u16*) out32;
+
+                            for (i = 0; i < 8U; i++) {
+                                u16 color = srcRow[sx[i]];
+
+                                out[i] = !(color & 1U) ? 0 : (u16) (rg[color >> 6] | ba[color & 63U]);
+                            }
+                            out32 += 4;
+                        }
+                    }
+                }
+            }
+            return;
+        }
     }
     for (y = 0; y < uploadHeight; y++) {
-        const u32 first = psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;
+        const u32 first = (u32) sourceY[y] * request->width;
         u16* row = uploadWidth <= 8U ? output + y * uploadWidth : output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 8U;
 
         for (x = 0; x < uploadWidth; x += 8, row += tileStep) {
@@ -1126,8 +1204,7 @@ static __attribute__((noinline)) void psp_gfx_gu_texture_decode_5551(
                 } else {
                     const u16 color = psp_gfx_gu_texture_read_u16(request->pixels, at);
 
-                    row[i] = premultiply && !(color & 1U) ? 0 : (u16) (sPspGfxGuTextureRedGreen[color >> 6] |
-                                                                      sPspGfxGuTextureBlueAlpha[color & 63U]);
+                    row[i] = premultiply && !(color & 1U) ? 0 : (u16) (rg[color >> 6] | ba[color & 63U]);
                 }
             }
         }

@@ -55,7 +55,9 @@ typedef struct {
 
 typedef struct {
     const Gfx* list;
-    int plain;
+    u8 plain;
+    u8 clobbers;
+    TidyState delta;
 } TidyList;
 
 static TidyState sTidySetups[SETUPDL_MAX];
@@ -141,20 +143,31 @@ static const TidyState* tidy_setup(u32 address) {
     return &sTidySetups[offset / sizeof(gRcpSetupDLs[0])];
 }
 
-// a plain list only loads textures and draws so the state after it is the state before it
-static int tidy_scan(const Gfx* list, u32 depth) {
+// static lists with known state deltas let the pass keep fog lights and unchanged setup state
+static int tidy_scan(const Gfx* list, u32 depth, TidyState* delta, u8* clobbers) {
     u32 i;
 
     for (i = 0; i < TIDY_LIST_COMMANDS; i++) {
-        switch (list[i].words.w0 >> 24) {
+        const Gfx* cmd = &list[i];
+
+        switch (cmd->words.w0 >> 24) {
             case (u8) G_ENDDL:
                 return 1;
-            case (u8) G_DL:
-                if (depth == TIDY_LIST_DEPTH || list[i].words.w0 >> 16 != TIDY_CALL ||
-                    !tidy_scan((const Gfx*) (uintptr_t) list[i].words.w1, depth + 1)) {
+            case (u8) G_DL: {
+                const TidyState* setup;
+
+                if (cmd->words.w0 >> 16 != TIDY_CALL) return 0;
+                setup = cmd->words.w0 & 0xFFFF ? NULL : tidy_setup(cmd->words.w1);
+                if (setup) {
+                    tidy_apply_setup(delta, setup);
+                    break;
+                }
+                if (depth == TIDY_LIST_DEPTH ||
+                    !tidy_scan((const Gfx*) (uintptr_t) cmd->words.w1, depth + 1, delta, clobbers)) {
                     return 0;
                 }
                 break;
+            }
             case (u8) G_VTX:
             case (u8) G_TRI1:
             case (u8) G_TRI2:
@@ -169,24 +182,33 @@ static int tidy_scan(const Gfx* list, u32 depth) {
             case (u8) G_RDPTILESYNC:
             case (u8) G_RDPFULLSYNC:
                 break;
+            case (u8) G_SETPRIMCOLOR:
+                *clobbers |= TIDY_PRIM;
+                break;
+            case (u8) G_SETENVCOLOR:
+                *clobbers |= TIDY_ENV;
+                break;
             default:
-                return 0;
+                if (!tidy_apply(delta, cmd)) return 0;
+                break;
         }
     }
     return 0;
 }
 
-static int tidy_plain(const Gfx* list) {
+static const TidyList* tidy_plain(const Gfx* list) {
     extern u8 _edata[];
     TidyList* entry = &sTidyLists[((uintptr_t) list >> 3 ^ (uintptr_t) list >> 11) & (TIDY_LISTS - 1)];
 
     // lists built while the game runs can change
-    if ((uintptr_t) list >= (uintptr_t) _edata || (uintptr_t) list & 3 || !list) return 0;
+    if ((uintptr_t) list >= (uintptr_t) _edata || (uintptr_t) list & 3 || !list) return NULL;
     if (entry->list != list) {
         entry->list = list;
-        entry->plain = tidy_scan(list, 0);
+        entry->clobbers = 0;
+        __builtin_memset(&entry->delta, 0, sizeof(entry->delta));
+        entry->plain = (u8) tidy_scan(list, 0, &entry->delta, &entry->clobbers);
     }
-    return entry->plain;
+    return entry->plain ? entry : NULL;
 }
 
 static int tidy_same(const Gfx* a, const Gfx* b) {
@@ -388,7 +410,20 @@ Gfx* PspDisplayList_Tidy(Gfx* first, Gfx* end) {
                     continue;
                 }
                 tidy_flush(&tidy);
-                if (!tidy_plain((const Gfx*) (uintptr_t) cmd.words.w1)) tidy_forget(&tidy);
+                {
+                    const TidyList* info = tidy_plain((const Gfx*) (uintptr_t) cmd.words.w1);
+
+                    if (!info) {
+                        tidy_forget(&tidy);
+                    } else {
+                        static const Gfx nothing;
+
+                        tidy_apply_setup(&tidy.current, &info->delta);
+                        tidy.wanted = tidy.current;
+                        if (info->clobbers & TIDY_PRIM) tidy.primCurrent = nothing;
+                        if (info->clobbers & TIDY_ENV) tidy.envCurrent = nothing;
+                    }
+                }
                 *tidy.out++ = cmd;
                 in++;
                 continue;

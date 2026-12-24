@@ -425,15 +425,11 @@ static __attribute__((noinline)) u32 chain_draw_copies(PspGfxDlContext* ctx, con
 #define CHAIN_PREPARE() \
     if (!prepared) { \
         prepared = 1; \
-        retained_refresh_fog(ctx); \
         if (psp_gfx_dl_texture_barrier_has_pending(ctx)) psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER); \
         state.pretransformed = 0; \
         state.depthTest = (geometry & G_ZBUFFER) != 0; \
         state.depthWrite = (ctx->otherModeL & Z_UPD) != 0; \
-        state.fog = sRetainedFogCache.enabled; \
-        state.fogColor = sRetainedFogCache.color; \
-        state.fogStart = sRetainedFogCache.start; \
-        state.fogEnd = sRetainedFogCache.end; \
+        retained_apply_fog(ctx, &state); \
         state.projectionMatrix = &ctx->projection[0][0]; \
         state.projectionSerial = ctx->projectionSerial; \
     }
