@@ -3,6 +3,7 @@
 
 #include "gfx_psp_dl.h"
 #include "gfx_psp_backend.h"
+#include "sf64dma.h"
 #include <n64psp/lighting.h>
 #include <n64psp/native_mesh.h>
 
@@ -13,6 +14,15 @@ typedef struct {
     const Gfx* commands;
     u32 count;
 } PspGfxDlRetainedSource;
+
+typedef struct {
+    u16 first, count;
+} PspGfxDlRetainedFile;
+
+typedef struct {
+    const Scene* scene;
+    u64 files;
+} PspGfxDlRetainedScene;
 
 typedef struct {
     n64psp_mesh_packet mesh;

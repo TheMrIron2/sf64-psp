@@ -174,6 +174,8 @@ edit("renderer_bridge",
      ("        sPaceSaved = 1;\n        Pace_Save();", "        sPaceSaved = 1;\n        Sixty_Stop();\n        Pace_Save();"),
      ('        fprintf(file, "hidden_tests=', """        extern unsigned gPlacedDraws;
         extern unsigned PspTrial_EdramUsed(void);
+        extern u32 sRetainedAllocatedBytes;
+        fprintf(file, "retained_bytes=%u\\n", (unsigned) sRetainedAllocatedBytes);
         fprintf(file, "placed_draws=%u\\nedram_used=%u\\nsamples=%d\\nsampler=%08x\\n",
                 gPlacedDraws, PspTrial_EdramUsed(), sSixtySamples, sSixtyResult);
         extern unsigned gRunFrames, gRunRegions, gRunPure, gRunCalls, gRunPatches, gRunState;
@@ -247,5 +249,14 @@ edit("gfx_psp_dl", ("    psp_gfx_dl_reset_context(ctx);\n    ctx->taskIndex = ta
                     "    psp_gfx_dl_reset_context(ctx);\n    ctx->taskIndex = taskIndex;\n    Sixty_Stream(dl);\n"),
      ("unsigned gPlacedDraws;", "void Sixty_Stream(const Gfx* dl);\nunsigned gPlacedDraws;"))
 
-# bit 12 keeps the state commands that change nothing
-edit("fox_game", ("        gMasterDisp = PspDisplayList_Tidy(", "        if (!(Pace_ActorOptions() & (1u << 12))) gMasterDisp = PspDisplayList_Tidy("))
+# bit 12 builds each mesh when it is first drawn
+source = Path("src/engine/fox_load.c").read_text()
+old = "    PspRenderer_SceneFiles(scene);"
+assert source.count(old) == 1
+source = source.replace(old, "    if (!(Pace_ActorOptions() & (1u << 12))) PspRenderer_SceneFiles(scene);")
+source = source.replace('#include "fox_load_inits.c"', '#include "src/engine/fox_load_inits.c"\nunsigned Pace_ActorOptions(void);')
+(out / "fox_load.c").write_text(source)
+source = Path("src/psp/gfx/gfx_psp_retained_sources.c").read_text()
+old = "static u32 sRetainedAllocatedBytes;"
+assert source.count(old) == 1
+(out / "gfx_psp_retained_sources.c").write_text(source.replace(old, old[len("static "):]))

@@ -40,7 +40,18 @@ build with the pass off and on. Times are means per tick.
 | Aquas | 300 to 6400 | 6.10 to 6.70 | 14.10 to 11.87 | 10.22 to 10.41 | 0 |
 | World map | 300 to 800 | 3.69 to 3.99 | 13.75 to 13.46 | see below | 0 |
 
-The pass itself is counted as simulation and costs 0.2 to 0.6 ms.
+The pass itself is counted as simulation and costs 0.2 to 0.6 ms. For the whole
+tick the saving is 1.9 ms in Zoness, 1.4 in Aquas, 0.9 in Fortuna and about 0.4
+in Titania, Macbeth and Corneria.
+
+Fresh alone can mislead. Audio takes a few ms on every second refresh, and it can
+fall on Fresh in one run and on Replay in the next. That moved Fresh by 4 ms in
+two runs that cost the same. Compare the whole tick first.
+
+These runs had one fault. The pass reads the setup table, and the mesh compiler
+took it for a new writer. It then kept the last vertices of every mesh to be
+safe. A test now checks the list of readers. Fixing it changed no picture and no
+time beyond noise.
 
 The map scan lost count of some Replays. The map sits near the point where the
 next tick [starts early](replay-runs.md#starting-the-next-tick-early), and the

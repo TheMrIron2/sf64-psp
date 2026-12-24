@@ -52,8 +52,8 @@ Measured at 222/111 MHz, GU Fast, 480 x 272 at 16:9, Async.
 | Aquas swarm, ticks 4000-4500 | 187 missed | 0 missed |
 | Aquas, ticks 200-6400 | about 317 missed | 58 repeated images in about 18,600 refreshes |
 
-The last build repeats one image in the Titania fight, at tick 778. The boss
-first appears there and its first Fresh takes about 25 ms.
+That build repeated one image in the Titania fight, at tick 778, where the boss
+first appears. [Building meshes ahead](#building-meshes-ahead) removed it.
 
 The 58 in Aquas were at ticks 693, 3061-3091, 5073-5108 and 5314-5480. Later
 work removed most of them, see [Aquas](#aquas).
@@ -81,6 +81,37 @@ cause.
   two ticks out of roughly every 140. The boss fight still repeats only the
   image at tick 778.
 - Keep any long running offset small before it reaches the GE.
+
+## Building meshes ahead
+
+A mesh is converted for the GE the first time it is drawn. When the Titania boss
+appeared, all his parts were converted in one image. That tick took 38.4 ms of
+the 33.3 ms it has and missed a frame.
+
+- **A cheaper converter.** n64psp cleared tables for 1,024 vertices several
+  times for every mesh and worked out each layout twice. It now clears only what
+  the mesh uses and plans the layout once.
+- **Meshes built early.** The game already lists the asset files of every scene
+  and setup, and Titania switches setup shortly before the boss. The mesh
+  compiler turns [those lists](../src/engine/fox_load_inits.c) into a table.
+  When the files change, the renderer spends up to 1 ms on each image building
+  their meshes until none are left. No level or actor is named.
+
+| Tick 778 | Whole tick ms | Fresh ms | Missed |
+| --- | ---: | ---: | ---: |
+| Before | 38.3 | 24.4 | 1 |
+| Cheaper converter | 33.7 | 20.3 | 0 |
+| Built early as well | 29.2 | 15.7 | 0 |
+
+Titania ticks 200 to 1700 now miss nothing. Fortuna, Macbeth, Zoness, Corneria,
+the title and the map still miss nothing. All of Aquas missed one frame, at tick
+392. Its times match older builds and three more runs did not repeat it.
+
+A level uses 0.3 to 0.55 MB of the 3 MB kept for meshes. Nothing is freed, so
+building ahead stops at half and leaves the rest for meshes that are drawn. A
+long game may reach that point. Later levels then build on first use as before.
+
+Textures are still prepared on first use, about 2.4 ms for this boss.
 
 ## Title screen and world map
 

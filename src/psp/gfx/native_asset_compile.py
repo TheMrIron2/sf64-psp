@@ -374,6 +374,44 @@ def asset_object_order():
     return {name: index for index, name in enumerate(names)}
 
 
+def scene_files(source):
+    # the asset files that each scene and setup of the game loads
+    source = re.sub(r'/\*.*?\*/', '', source, flags=re.S)
+    scenes = []
+    for name, count, body in re.findall(r'^Scene (\w+)\[(\d+)\] = \{(.*?)^\};', source, re.M | re.S):
+        setups = re.split(r'NO_OVERLAY|OVERLAY_OFFSETS\(\w+\)', body)[1:]
+        if len(setups) != int(count):
+            raise ValueError(f'expected {count} setups in {name}')
+        scenes.append((name, [re.findall(r'ROM_SEGMENT\((\w+)\)', setup) for setup in setups]))
+    if not scenes:
+        raise ValueError('expected scene file lists')
+    return scenes
+
+
+def retained_scenes(rows):
+    ranges = {}
+    for slot, row in enumerate(rows):
+        first, count = ranges.setdefault(Path(row['source']).stem, (slot, 0))
+        if first + count != slot:
+            raise ValueError('retained leaves of one file must be together')
+        ranges[Path(row['source']).stem] = (first, count + 1)
+    if len(ranges) > 64:
+        raise ValueError('too many retained files for the scene masks')
+    bits = {name: 1 << index for index, name in enumerate(ranges)}
+    root = Path(__file__).resolve().parents[3]
+    scenes = scene_files((root / 'src/engine/fox_load_inits.c').read_text())
+    source = '\nconst PspGfxDlRetainedFile sRetainedFiles[] = {\n'
+    source += (''.join(f'    {{ {first}, {count} }}, // {name}\n' for name, (first, count) in ranges.items())
+               or '    { 0, 0 },\n') + '};\n\n'
+    source += ''.join(f'extern Scene {name}[];\n' for name, _ in scenes)
+    source += '\nconst PspGfxDlRetainedScene sRetainedScenes[] = {\n'
+    for name, setups in scenes:
+        for index, files in enumerate(setups):
+            mask = sum(bits.get(file, 0) for file in set(files))
+            source += f'    {{ &{name}[{index}], 0x{mask:016x}ULL }},\n'
+    return source + '};\n'
+
+
 def ordered_groups(manifest):
     order = asset_object_order()
     if any(group['source'] not in order for group in manifest['objects']):
@@ -986,7 +1024,8 @@ def retained_runtime_users(names):
     expression = re.compile(r'\b(?:' + '|'.join(re.escape(n) for n in sorted(names)) + r')\b')
     for directory in ('src/engine', 'src/overlays', 'src/psp'):
         for path in sorted(Path(directory).rglob('*')):
-            if path.suffix not in ('.c', '.h', '.S', '.s'):
+            # host tests are not part of the game
+            if path.suffix not in ('.c', '.h', '.S', '.s') or 'tests' in path.parts:
                 continue
             text = path.read_text()
             if not expression.search(text):
@@ -1386,10 +1425,15 @@ def qualify_retained(build, row):
     return dict(row, cost=cost)
 
 
+def retained_setup_users():
+    # the renderer and the display list tidy only read the table
+    return {source for source in retained_runtime_users({'gRcpSetupDLs'}).get('gRcpSetupDLs', [])
+            if not source.startswith(('src/psp/gfx/', 'src/psp/dl_tidy.c'))}
+
+
 def retained_setup_rows(build, contract):
     expected_users = set(contract.get('setup_users', []))
-    users = {source for source in retained_runtime_users({'gRcpSetupDLs'}).get('gRcpSetupDLs', [])
-             if not source.startswith('src/psp/gfx/')}
+    users = retained_setup_users()
     if not expected_users or users != expected_users:
         raise ValueError('setup table consumers changed')
     proof = contract.get('setup_source_sha256', {})
@@ -1490,6 +1534,7 @@ def generate_retained(build, experiment=None, include_trials=False):
                        if row.get('persistent_actor') and row['name'] not in experiment_names) or '    0,\n') + '};\n'
     source += '\nconst PspGfxDlRetainedWrites sRetainedWrites[PSP_RETAINED_CACHE_SLOTS] = {\n'
     source += (''.join('    { { 0x%08x, 0x%08x }, %d },\n' % (*row['cost']['written_slots'], row['cost']['final']) for row in rows) or '    { { 0, 0 }, 0 },\n')+'};\n'
+    source += retained_scenes(rows)
     if experiment:
         source += '\nconst char* const sRetainedExperimentNames[PSP_RETAINED_CACHE_SLOTS] = {\n'
         source += ''.join(f'    [{slot}] = "{row["name"]}",\n'

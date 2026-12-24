@@ -4,6 +4,7 @@
 #include "PR/ultratypes.h"
 #include "PR/gbi.h"
 #include "sf64thread.h"
+#include "sf64dma.h"
 #include <n64psp/hud_types.h>
 
 #define PSP_RENDERER_DL_MARKER_MAGIC 0x50535200u /* "PSR" plus marker byte. */
@@ -111,6 +112,8 @@ u32 PspRenderer_GetTaskDrawUs(void);
 int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex);
 // call after moving the vertices of a mesh listed in moved_vertices
 void PspRenderer_MeshMoved(const Gfx* list);
+// the scene whose files are loaded now
+void PspRenderer_SceneFiles(const Scene* scene);
 void PspRenderer_RecordSimulationTicks(u32 ticks);
 typedef float (*PspVisualSine)(float radians);
 PspVisualSine PspRenderer_GetVisualSine(void);

@@ -1,5 +1,6 @@
 #include "gfx_psp_retained_sources.h"
 #include <malloc.h>
+#include <pspthreadman.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -11,12 +12,37 @@
 
 #include "retained_assets.inc.c"
 
+#define RETAINED_CHUNK_BYTES (32 * 1024)
+// time spent on each image while a scene still has meshes to build
+#define RETAINED_AHEAD_US 1000
+// the rest is kept for meshes that are drawn
+#define RETAINED_AHEAD_BYTES (PSP_RETAINED_CACHE_BYTES / 2)
+
 static u32 sRetainedAllocatedBytes;
 
+// nothing is freed so small requests share a chunk
 void* PspGfxRetainedSource_Allocate(u32 bytes) {
+    static u8* sChunk;
+    static u32 sChunkLeft;
     void* allocation;
+
+    bytes = (bytes + 15) & ~15U;
     if (bytes > PSP_RETAINED_CACHE_BYTES - sRetainedAllocatedBytes) return NULL;
-    allocation = memalign(16, bytes);
+    if (bytes > sChunkLeft && bytes < RETAINED_CHUNK_BYTES / 4) {
+        u8* chunk = memalign(64, RETAINED_CHUNK_BYTES);
+
+        if (chunk) {
+            sChunk = chunk;
+            sChunkLeft = RETAINED_CHUNK_BYTES;
+        }
+    }
+    if (bytes <= sChunkLeft) {
+        allocation = sChunk;
+        sChunk += bytes;
+        sChunkLeft -= bytes;
+    } else {
+        allocation = memalign(16, bytes);
+    }
     if (allocation) sRetainedAllocatedBytes += bytes;
     return allocation;
 }
@@ -333,32 +359,35 @@ const PspGfxVertex* PspGfxRetainedSource_GetDecalVertices(u32 slot) {
     return vertices;
 }
 
+static n64psp_mesh* psp_gfx_retained_scratch(void) {
+    static n64psp_mesh* sScratch;
+
+    if (!sScratch) sScratch = malloc(sizeof(*sScratch));
+    return sScratch;
+}
+
 static int psp_gfx_dl_retained_build(const Gfx* child, u32 commandsCount, u32 slot) {
     u32 i;
     PspGfxDlRetainedCache* cache;
-    size_t bytes, prefix = (sizeof(PspGfxDlRetainedCache) + 15) & ~(size_t) 15;
-    n64psp_mesh* mesh;
+    size_t prefix = (sizeof(PspGfxDlRetainedCache) + 15) & ~(size_t) 15;
+    n64psp_mesh* mesh = psp_gfx_retained_scratch();
+    n64psp_mesh_packet_plan plan;
     n64psp_mesh_command commands[N64PSP_MESH_COMMAND_LIMIT];
 
     sRetainedBuilt[slot] = -1;
-    mesh = malloc(sizeof(*mesh));
     if (!mesh) return 0;
     for (i = 0; i < commandsCount; i++) {
         commands[i].w0 = child[i].words.w0;
         commands[i].w1 = child[i].words.w1;
     }
-    if (!n64psp_mesh_build(mesh, commands, commandsCount, 1, psp_gfx_dl_retained_resolve, NULL)) {
-        free(mesh);
+    if (!n64psp_mesh_build(mesh, commands, commandsCount, 1, psp_gfx_dl_retained_resolve, NULL) ||
+        !n64psp_mesh_packet_plan_make(&plan, mesh)) {
         return 0;
     }
-    bytes = n64psp_mesh_packet_bytes(mesh);
-    cache = bytes ? PspGfxRetainedSource_Allocate(prefix + bytes) : NULL;
-    if (!cache || !n64psp_mesh_packet_pack(&cache->mesh,
-        (u8*) cache + prefix, bytes, mesh)) {
-        free(mesh);
+    cache = PspGfxRetainedSource_Allocate(prefix + plan.bytes);
+    if (!cache || !n64psp_mesh_packet_pack_planned(&cache->mesh, (u8*) cache + prefix, plan.bytes, mesh, &plan)) {
         return 0;
     }
-    free(mesh);
     sRetainedCaches[slot] = cache;
     for (i = 0; i < cache->mesh.vertex_count; i++) {
         u32 axis;
@@ -484,13 +513,12 @@ static int psp_gfx_retained_move(u32 slot) {
     PspGfxDlRetainedCache* cache = sRetainedCaches[slot];
     n64psp_mesh_command commands[N64PSP_MESH_COMMAND_LIMIT];
     n64psp_mesh_packet moved;
-    n64psp_mesh* mesh;
+    n64psp_mesh* mesh = psp_gfx_retained_scratch();
     void* storage = NULL;
     u32 i, axis, count;
     size_t bytes;
     int grew = 0;
 
-    mesh = malloc(sizeof(*mesh));
     if (!mesh) return 0;
     for (i = 0; i < sRetainedSources[slot].count; i++) {
         commands[i].w0 = sRetainedSources[slot].commands[i].words.w0;
@@ -526,8 +554,45 @@ static int psp_gfx_retained_move(u32 slot) {
         }
     }
     free(storage);
-    free(mesh);
     return grew;
+}
+
+static const Scene* volatile sRetainedScene;
+
+// may be called while an image is drawn
+void PspRenderer_SceneFiles(const Scene* scene) {
+    sRetainedScene = scene;
+}
+
+// build the meshes of the files a scene loads before anything draws them
+static void psp_gfx_retained_build_ahead(void) {
+    static const Scene* sScene;
+    static u64 sFiles;
+    static u32 sNext;
+    const Scene* scene = sRetainedScene;
+    u32 i, started;
+
+    if (scene != sScene) {
+        sScene = scene;
+        sFiles = 0;
+        sNext = 0;
+        for (i = 0; i < ARRAY_COUNT(sRetainedScenes); i++) {
+            if (sRetainedScenes[i].scene == scene) sFiles = sRetainedScenes[i].files;
+        }
+    }
+    if (!sFiles || sRetainedAllocatedBytes > RETAINED_AHEAD_BYTES) return;
+    started = sceKernelGetSystemTimeLow();
+    for (i = 0; i < ARRAY_COUNT(sRetainedFiles); i++, sNext = 0) {
+        if (!(sFiles >> i & 1)) continue;
+        while (sNext < sRetainedFiles[i].count) {
+            u32 slot = sRetainedFiles[i].first + sNext;
+
+            if (!sRetainedBuilt[slot] && sceKernelGetSystemTimeLow() - started >= RETAINED_AHEAD_US) return;
+            PspGfxRetainedSource_Get(slot);
+            sNext++;
+        }
+        sFiles &= ~(1ULL << i);
+    }
 }
 
 // returns whether any mesh now reaches further than before
@@ -544,6 +609,7 @@ int PspGfxRetainedSource_Prepare(void) {
         }
         sRetainedMoved[i] = NULL;
     }
+    psp_gfx_retained_build_ahead();
     sRetainedCallerLevels = 0;
     sRetainedStats = (PspGfxDlRetainedStats) { 0 };
     return grew;
