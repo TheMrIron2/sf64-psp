@@ -267,3 +267,16 @@ What did not work:
 - **Drawing batches again on Replay.** A region that cannot be reused also ends
   the run around it, so the next region is walked again too. A few arcs cost up
   to 3 ms. Anything added to the chain should be patchable.
+
+### Boss
+
+The two shell halves of the boss change the texture scale and use generated
+coordinates, so the compiler refused them. It now accepts both and the GE
+[makes the coordinates](ge-utilisation.md). At tick 6000 Fresh went from 17.30
+to 13.12 ms and Replay from 18.44 to 9.28 ms. With the busy functions
+[kept together](code-layout.md), ticks 300 to 6400 miss nothing.
+
+In Fast the shell is now lit by the GE like other meshes. The scene is almost
+dark, with a light of 0, 3, 5 out of 255. The CPU rounds the weakest values to
+zero and the GE does not, so faces turned away are up to 10 levels of green
+brighter. Accurate still lights it on the CPU.

@@ -1059,6 +1059,24 @@ u32* PspGfxBackendGu_SetBone(u32 index, const float* matrix) {
     return dst - 12;
 }
 
+u32* PspGfxBackendGu_BeginTexgen(const PspGfxDrawState* state, const float* matrix) {
+    u32* words;
+
+    // the first texture of a run resets the mapping so it has to be bound before
+    if (!psp_gfx_gu_prepare_texture(state)) return NULL;
+    sceGuTexProjMapMode(GU_NORMAL);
+    sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 0);
+    words = (u32*) gu_list->current;
+    *words++ = 0x40000000U;
+    PspGfxBackendGu_PatchMatrix(words, matrix, 0.0f, 0x41000000U);
+    gu_list->current = (unsigned int*) (words + 12);
+    return words;
+}
+
+void PspGfxBackendGu_EndTexgen(void) {
+    sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
+}
+
 void PspGfxBackendGu_WriteWord(u32 word) {
     *gu_list->current++ = word;
 }

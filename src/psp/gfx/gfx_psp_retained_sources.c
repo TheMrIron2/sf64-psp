@@ -81,7 +81,9 @@ static void psp_gfx_retained_program_support(PspGfxRetainedProgram* program) {
     const void* palette = NULL;
     n64psp_mesh_material exitMat = {0};
     u32 i, known = 0, format = 0, size = 0;
-    int supported = 1, complete = 1, hasExit = 0;
+    int supported = 1, complete = 1, hasExit = 0, ownScale = 0;
+    u16 scaleS = 0, scaleT = 0;
+    u8 texgen = 0;
     program->palette = 0;
     for (i = 0; i < program->count; i++) {
         const n64psp_mesh_span* span = &program->spans[i];
@@ -102,6 +104,16 @@ static void psp_gfx_retained_program_support(PspGfxRetainedProgram* program) {
             if (material->flags & N64PSP_MESH_TEXTURE_LUT) {
                 exitMat.texture_lut = material->texture_lut;
                 exitMat.flags |= N64PSP_MESH_TEXTURE_LUT;
+            }
+            if (material->flags & N64PSP_MESH_TEXTURE_SCALE) {
+                exitMat.scale_s = scaleS = material->scale_s;
+                exitMat.scale_t = scaleT = material->scale_t;
+                exitMat.flags |= N64PSP_MESH_TEXTURE_SCALE;
+                ownScale = 1;
+            }
+            if (material->flags & N64PSP_MESH_TEXGEN) {
+                exitMat.texgen = texgen = material->texgen;
+                exitMat.flags |= N64PSP_MESH_TEXGEN;
             }
             if (material->flags & (N64PSP_MESH_IMAGE | N64PSP_MESH_TILE)) {
                 exitMat.format = material->format;
@@ -161,6 +173,13 @@ static void psp_gfx_retained_program_support(PspGfxRetainedProgram* program) {
         }
         known |= material->flags;
         if (!span->count) continue;
+        if (cache) {
+            cache->ownScale = ownScale;
+            cache->ownScaleS = scaleS;
+            cache->ownScaleT = scaleT;
+            cache->texgen = texgen;
+        }
+        if (texgen & N64PSP_MESH_TEXGEN_ON) program->texgen |= texgen;
         if ((known & 7) != 7 || !spanComplete) {
             complete = 0;
             continue;

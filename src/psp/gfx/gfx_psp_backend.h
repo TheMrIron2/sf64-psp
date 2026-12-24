@@ -344,6 +344,9 @@ extern u32 gPspGfxGuDraws;
 void PspGfxBackendGu_WriteWord(u32 word);
 u32* PspGfxBackendGu_ListPosition(void);
 void PspGfxBackendGu_BeginRun(void);
+// texture coordinates come from the normal until the end call
+u32* PspGfxBackendGu_BeginTexgen(const PspGfxDrawState* state, const float* matrix);
+void PspGfxBackendGu_EndTexgen(void);
 void PspGfxBackendGu_PatchMatrix(u32* words, const float* matrix, float depthBias, u32 command);
 void PspGfxBackendGu_CallRun(const u32* list, u32* end);
 void PspGfxBackendGu_DrawPersistentSprites(const PspGfxVertex* vertices, u32 vertexCount,

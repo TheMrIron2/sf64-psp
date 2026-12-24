@@ -48,6 +48,9 @@ typedef struct {
     u8 valid;
     u8 complete;
     u8 needsExternalPalette;
+    // the texture scale and generated coordinates set by the mesh itself
+    u8 ownScale, texgen;
+    u16 ownScaleS, ownScaleT;
 } PspGfxRetainedSpanCache;
 
 typedef struct {
@@ -65,6 +68,7 @@ typedef struct {
     u8 support, palette;
     u8 hasZeroNormal, hasVertexAlpha;
     u8 hasExitMaterial;
+    u8 texgen;
     u8 geAttempted, opaqueGeAttempted, colorAttempted;
     u8 cpuAttempted, posUvAttempted, decalAttempted;
     n64psp_mesh_span spans[];

@@ -85,7 +85,7 @@ static __attribute__((noinline)) int chain_possible(const Gfx* list) {
         if (!PspGfxRetainedSource_Get(slot)) return 0;
         program = sRetainedPrograms[slot];
         if (!program || !program->spanCache) return 0;
-        if (program->support == 1 && !program->palette) return 1;
+        if (program->support == 1 && !program->palette && !program->texgen) return 1;
     }
     leaf->list = list;
     leaf->spans = NULL;

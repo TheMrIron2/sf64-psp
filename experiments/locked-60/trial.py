@@ -215,3 +215,29 @@ edit("fox_game", ("            Background_DrawStarfield();\n            OvlMenu_
                   "            if (!(gMapSkip & 2048)) Background_DrawStarfield();\n            OvlMenu_CallFunction(OVLCALL_MAP_DRAW, NULL);"),
      ("        if (fixtureLevel == SIXTY_TITLE) gGoToTitle = true;\n",
       "        if (fixtureLevel == SIXTY_TITLE) gGoToTitle = true;\n        if (fixtureLevel >= SIXTY_TITLE) gGameFrameCount = 0;\n"))
+
+# bit 14 shows the inside of both bacoon shells and an odd start gives them coordinates from the cpu
+edit("fox_aq", ("    Animation_DrawSkeleton(3, aAqBacoonSkel, this->vwork, Aquas_AqBacoon_OverrideLimbDraw, Aquas_AqBacoon_PostLimbDraw,\n",
+                """    extern unsigned Pace_ActorOptions(void);
+
+    if (Pace_ActorOptions() & (1u << 14)) {
+        static Lights1 shellLights = gdSPDefLights1(90, 90, 90, 160, 160, 160, 40, 60, 90);
+        s32 i;
+
+        for (i = 0; i < 2; i++) {
+            Matrix_Push(&gGfxMatrix);
+            Matrix_Copy(gGfxMatrix, &gIdentityMatrix);
+            Matrix_Translate(gGfxMatrix, i ? 1300.0f : -1300.0f, -900.0f, -4500.0f, MTXF_APPLY);
+            Matrix_RotateX(gGfxMatrix, (i ? -1.0f : 1.0f) * (M_PI / 2) + (gGameFrameCount % 40 - 20) * 0.03f, MTXF_APPLY);
+            Matrix_RotateZ(gGfxMatrix, (gGameFrameCount % 30 - 15) * 0.03f, MTXF_APPLY);
+            Matrix_SetGfxMtx(&gMasterDisp);
+            RCP_SetupDL(&gMasterDisp, SETUPDL_57);
+            gSPSetLights1(gMasterDisp++, shellLights);
+            gSPDisplayList(gMasterDisp++, i ? ast_aquas_seg6_gfx_171A0 : ast_aquas_seg6_gfx_17D60);
+            Matrix_Pop(&gGfxMatrix);
+        }
+        return;
+    }
+    Animation_DrawSkeleton(3, aAqBacoonSkel, this->vwork, Aquas_AqBacoon_OverrideLimbDraw, Aquas_AqBacoon_PostLimbDraw,
+"""))
+edit("gfx_psp_retained_mesh.inc", ("    if (program->texgen && (!lighting ||", "    int Sixty_Level(int* start);\n    int texgenStart = 0;\n    Sixty_Level(&texgenStart);\n    if (program->texgen && ((texgenStart & 1) || !lighting ||"))

@@ -269,6 +269,9 @@ def compile_asset(words, relocations, ordered_palette=False):
         elif ordered_palette and w0 == 0xf0000000 and not (w1 & ~0x073fc000):
             if image != (0, 2):
                 raise ValueError('palette load needs a local RGBA16 image')
+        elif ordered_palette and (w0 == 0xbb000001 or
+                                  w0 in (0xb6000000, 0xb7000000) and w1 and not w1 & ~0xc0000):
+            pass
         elif op == 0xb8:
             if i != len(words) - 1 or w0 != 0xb8000000 or w1:
                 raise ValueError('invalid list end')
@@ -941,7 +944,7 @@ def retained_cost(words, relocations):
             source_actions += 1
             source_span = False
             vertices.add(relocations[command][0])
-        elif op in (0xfd, 0xf5, 0xf2, 0xf0, 0xba):
+        elif op in (0xfd, 0xf5, 0xf2, 0xf0, 0xba, 0xb6, 0xb7, 0xbb):
             if op not in (0xf5, 0xf2) or not ((w1 >> 24) & 7):
                 actions += 1
                 source_actions += 1

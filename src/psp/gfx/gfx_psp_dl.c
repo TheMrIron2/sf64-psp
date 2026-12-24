@@ -593,7 +593,7 @@ static struct {
     const Gfx* savedNext;
     u32* savedList;
     u16 savedPatch, patch, patchCount, count;
-    u16 region, sinceSaved, copies;
+    u16 region, sinceSaved, copies, texgens;
     u8 mode, mixed, open, ready, likely, saved;
 } sRun __attribute__((aligned(64)));
 #define RUNS_MIXED() (sRun.mixed = 1)

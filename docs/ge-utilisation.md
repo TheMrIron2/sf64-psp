@@ -33,7 +33,7 @@ right work first, and how compactly we feed it second.
 | List reuse | 9 | Replay calls the Fresh list again and patches only matrices |
 | Texture placement | 8 | Swizzled, with VRAM first and RAM as overflow |
 | Skinning | 5 | Eight bones per draw, but every model is described by hand |
-| Texture coordinates | 5 | Scale and offset are used. Generated coordinates are not |
+| Texture coordinates | 7 | Scale and offset, plus generated coordinates for retained meshes. Other shiny models still use the CPU |
 | Texture formats | 3 | World textures become 16 or 32 bit. No palettes |
 | Vertex formats | 3 | Positions and coordinates are 32 bit floats |
 | Primitives | 5 | Terrain uses strips. Most other meshes are indexed triangles |
@@ -46,7 +46,7 @@ right work first, and how compactly we feed it second.
 | World, view and projection transform | Used | Keep |
 | Four lights, fog, near plane clipping | Used | Keep |
 | Skinning with up to eight bones | Hand written models only | Expand first |
-| Texture matrix fed by normals | Unused | Adopt for shiny meshes |
+| Texture matrix fed by normals | Shiny retained meshes | Extend to other shiny models |
 | 4 and 8 bit palettes | Overlay font only | Adopt for IA8 and CI textures |
 | 8 and 16 bit vertex components | 8 bit normals and bone weights in the world | Adopt |
 | Strips | Terrain | Extend where measured |
@@ -98,10 +98,19 @@ state, split them into sets of eight bones and place their textures in an
 atlas. Hit flashes, near plane crossings and limbs that swap meshes need the
 ordinary path as a fallback.
 
-### 2. Generated coordinates for shiny meshes
+### 2. Generated coordinates for shiny meshes (done for retained meshes)
 
-The chain refuses any mesh with `G_TEXTURE_GEN`, so the CPU transforms and
-lights it on every image. Two such meshes on the Aquas boss cost about 0.7 ms.
+The compiler used to refuse any mesh with `G_TEXTURE_GEN` or its own texture
+scale, so the CPU transformed and lit it on every image. The two shell halves
+of the Aquas boss are such meshes. Moving them to the GE, at tick 6000:
+
+| | CPU | GE |
+| --- | ---: | ---: |
+| Fresh | 17.30 ms | 13.12 ms |
+| Replay | 18.44 ms | 9.28 ms |
+
+The estimate here was 0.7 ms. It missed that one refused mesh also ends the
+Replay run around it, so everything near it was walked again.
 
 The spherical mode in [n64psp](../lib/n64psp/src/math/tnl_scalar.c) is
 `s = 0.25 * (1 + N . L)`, where L is a normalised row of the modelview matrix
@@ -112,11 +121,16 @@ gives the same result on the GE:
 - Put `0.25 * L` for each axis in the matrix and `0.25` in its translation.
 - Set the third output to 1 so the later division changes nothing.
 - Fold in the texture scale, and the 128 against 127 scale of 8 bit normals.
+- Bind the texture first, because a new texture resets the mapping.
 - Patch the texture matrix on Replay with the model matrix.
 
-The linear mode uses an arc cosine and does not fit a matrix exactly. The same
-matrix would differ by at most about 0.053 where the full range is 0.5. A
-trial must compare pictures before that is accepted, first in Fast.
+The linear mode uses an arc cosine and does not fit a matrix exactly. A slope
+of 0.22 in place of 0.25 keeps the error within about 0.03, where the full
+range is 0.5. On the shells that is up to 9 texels. The pattern moves slightly
+and keeps its look, so Fast uses the matrix and Accurate keeps the CPU.
+
+Shiny models outside retained meshes are next: rings, bombs, the checkpoint
+and the Macbeth locomotive.
 
 `GU_ENVIRONMENT_MAP` is the wrong tool. It takes its directions from the light
 slots, which these meshes need for lighting.

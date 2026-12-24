@@ -590,6 +590,18 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_material(PspGfxDlConte
             psp_gfx_dl_mark_effective_material_dirty(ctx);
         }
     }
+    if (flags & N64PSP_MESH_TEXTURE_SCALE) {
+        ctx->textureScaleS = material->scale_s;
+        ctx->textureScaleT = material->scale_t;
+        ctx->textureUvCoefficientsDirty = 1;
+        psp_gfx_dl_mark_effective_material_dirty(ctx);
+    }
+    if (flags & N64PSP_MESH_TEXGEN) {
+        ctx->geometryMode = (ctx->geometryMode & ~(G_TEXTURE_GEN | G_TEXTURE_GEN_LINEAR)) |
+                            ((material->texgen & N64PSP_MESH_TEXGEN_ON) ? G_TEXTURE_GEN : 0) |
+                            ((material->texgen & N64PSP_MESH_TEXGEN_LINEAR) ? G_TEXTURE_GEN_LINEAR : 0);
+        psp_gfx_dl_mark_effective_material_dirty(ctx);
+    }
     if (!(flags & (N64PSP_MESH_IMAGE | N64PSP_MESH_TILE | N64PSP_MESH_SIZE))) return;
     if ((flags & (N64PSP_MESH_IMAGE | N64PSP_MESH_TILE)) &&
         (ctx->textureFormat != material->format || ctx->textureSize != material->size ||
@@ -1010,6 +1022,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     int hasMeshColor = posUvStatic;
     u32 meshColor = (posUvStatic && !envBlend) ? psp_gfx_dl_primitive_color(ctx) : 0;
     int replayStream = sRetainedReplayPending;
+    int texgenActive;
     u32 drawsBefore;
     sRetainedReplayPending = 0;
 
@@ -1040,6 +1053,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
         return;
     }
     drawsBefore = gPspGfxGuDraws;
+    texgenActive = 0;
     if (sPartialActive) {
         // the crossing triangles change with the camera so a replay has to draw them again
         sRun.mixed = 1;
@@ -1097,7 +1111,8 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                        sc->otherModeL == ctx->otherModeL && sc->otherModeH == liveOtherModeH &&
                        sc->combineMode == (u8) ctx->combineMode &&
                        sc->combineUsesTextureAlpha == (u8) ctx->combineUsesTextureAlpha &&
-                       sc->scaleS == ctx->textureScaleS && sc->scaleT == ctx->textureScaleT &&
+                       sc->scaleS == (sc->ownScale ? sc->ownScaleS : ctx->textureScaleS) &&
+                       sc->scaleT == (sc->ownScale ? sc->ownScaleT : ctx->textureScaleT) &&
                        (!sc->needsExternalPalette ||
                         (livePalette != NULL && sc->palette == livePalette &&
                          (!(span->material.flags & N64PSP_MESH_LOAD_PALETTE) ||
@@ -1155,11 +1170,33 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                                                  vertexFirst, vertexCount, spanPremul);
         }
 
+        if (sc && (sc->texgen & N64PSP_MESH_TEXGEN_ON) && uv) {
+            Matrix texture __attribute__((aligned(16)));
+            PspReplayTexgen texgen = { *uv, sc->texgen & N64PSP_MESH_TEXGEN_LINEAR };
+            u32* words;
+
+            runs_texgen_matrix(&texture, &texgen, (const Matrix*) modelview);
+            words = PspGfxBackendGu_BeginTexgen(&state, &texture.m[0][0]);
+            if (!words) continue;
+            texgenActive = 1;
+            if (sRun.mode == RUNS_RECORD) {
+                if (sRun.texgens < RUNS_TEXGENS) {
+                    sReplayTexgens[sRun.texgens] = texgen;
+                    runs_patch(words, sRun.matrix, 0.0f, RUNS_TEXGEN | sRun.texgens++);
+                } else {
+                    sRun.mixed = 1;
+                }
+            }
+        }
         if (sPartialActive) {
             partial_draw_span(span, vertices, spanFlags, &state, uv, hasMeshColor, meshColor);
         } else {
             PspGfxBackendGu_DrawMeshSpan(vertices, sRetainedCache->mesh.indices + indexFirst, indexCount,
                                          spanFlags, &state, uv, hasMeshColor, meshColor);
+        }
+        if (texgenActive) {
+            PspGfxBackendGu_EndTexgen();
+            texgenActive = 0;
         }
     }
     sPartialActive = NULL;
@@ -1340,6 +1377,13 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         }
         // streamed vertices carry their own alpha so the tint cannot apply to them
         if (!staticVertices && tinted) lighting = NULL;
+    }
+    // the ge needs normals and only comes close to the linear mode
+    if (program->texgen && (!lighting || !staticVertices || !ctx->textureEnabled || !program->spanCache ||
+                            !(ctx->geometryMode & G_LIGHTING) ||
+                            ((program->texgen & N64PSP_MESH_TEXGEN_LINEAR) && !PspSettings_UseFastGraphics()))) {
+        sRetainedStats.rejects[MESH_REJECT_STATE]++;
+        return RETAINED_REJECT("generated-coordinates");
     }
 
     if (boundsResult != RETAINED_ADMIT) {

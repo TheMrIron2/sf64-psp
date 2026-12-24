@@ -11,10 +11,12 @@ enum {
     RUNS_PATCHES = 768,
     RUNS_REGIONS = 256,
     RUNS_COPIES = 128,
+    RUNS_TEXGENS = 8,
     RUNS_SAVE_INTERVAL = 8,
     RUNS_MODEL = 0x3B000000,
     RUNS_BONE = 0x2B000000,
     RUNS_COPY = 0x01000000,
+    RUNS_TEXGEN = 0x41000000,
 };
 
 // nothing is pending between regions so the batch fields need no copy
@@ -51,7 +53,13 @@ typedef struct {
     u32 count;
 } PspReplayCopies;
 
+typedef struct {
+    PspGfxGuMeshUv uv;
+    int linear;
+} PspReplayTexgen;
+
 static PspReplayCopies sReplayCopies[RUNS_COPIES];
+static PspReplayTexgen sReplayTexgens[RUNS_TEXGENS];
 static PspReplayRun sReplayRuns[RUNS_MAX + 1];
 static PspReplayPatch sReplayPatches[RUNS_PATCHES];
 static int sRunsValid;
@@ -132,6 +140,28 @@ static void runs_place_copy(PspGfxVertex* out, const PspReplayCopies* mesh, cons
         out->y = x * matrix->m[0][1] + y * matrix->m[1][1] + z * matrix->m[2][1] + matrix->m[3][1];
         out->z = x * matrix->m[0][2] + y * matrix->m[1][2] + z * matrix->m[2][2] + matrix->m[3][2] + bias;
     }
+}
+
+// coordinates follow the normal along the up and right axes of the model
+static void runs_texgen_matrix(Matrix* out, const PspReplayTexgen* texgen, const Matrix* modelview) {
+    // the linear mode is an arc cosine and this slope stays closest to it
+    const float slope = 65536.0f * (128.0f / 127.0f) * (texgen->linear ? 0.22f : 0.25f);
+    const float* s = modelview->m[1];
+    const float* t = modelview->m[0];
+    const float lengthS = s[0] * s[0] + s[1] * s[1] + s[2] * s[2];
+    const float lengthT = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+    const float scaleS = lengthS > 0.000001f ? slope * texgen->uv.scaleS / sqrtf(lengthS) : 0.0f;
+    const float scaleT = lengthT > 0.000001f ? slope * texgen->uv.scaleT / sqrtf(lengthT) : 0.0f;
+    u32 i;
+
+    for (i = 0; i < 3; i++) {
+        out->m[i][0] = s[i] * scaleS;
+        out->m[i][1] = t[i] * scaleT;
+        out->m[i][2] = 0.0f;
+    }
+    out->m[3][0] = 16384.0f * texgen->uv.scaleS + texgen->uv.offsetS;
+    out->m[3][1] = 16384.0f * texgen->uv.scaleT + texgen->uv.offsetT;
+    out->m[3][2] = 1.0f;
 }
 
 static __attribute__((noinline)) void runs_end_run(void) {
@@ -222,6 +252,13 @@ static void runs_replay(PspGfxDlContext* ctx, const PspReplayRun* run) {
         if (patch->command >> 24 == RUNS_COPY >> 24) {
             runs_place_copy((PspGfxVertex*) patch->words, &sReplayCopies[patch->command & 0xFFFFFF], matrix,
                             patch->depthBias);
+            continue;
+        }
+        if (patch->command >> 24 == RUNS_TEXGEN >> 24) {
+            Matrix texture __attribute__((aligned(16)));
+
+            runs_texgen_matrix(&texture, &sReplayTexgens[patch->command & 0xFFFFFF], matrix);
+            PspGfxBackendGu_PatchMatrix(patch->words, &texture.m[0][0], 0.0f, RUNS_TEXGEN);
             continue;
         }
         PspGfxBackendGu_PatchMatrix(patch->words, &matrix->m[0][0], patch->depthBias, patch->command);
