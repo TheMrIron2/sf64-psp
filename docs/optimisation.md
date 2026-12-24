@@ -1,5 +1,8 @@
 Rules for optimising PSP code for Star Fox 64.
 
+See [code layout](code-layout.md) for why the order of functions matters and how
+to update it.
+
 See [GE utilisation](ge-utilisation.md) for which hardware features the renderer
 uses, which are left and the order to take them in.
 
