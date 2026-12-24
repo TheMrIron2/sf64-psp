@@ -218,7 +218,7 @@ static __attribute__((noinline)) int psp_bolse_arc_render(PspGfxDlContext* ctx, 
     float side[2];
     n64psp_mat4f clip;
     PspGfxViewportPolicy viewport;
-    PspGfxDrawState state;
+    PspGfxDrawState state = { 0 };
     PspGfxGuMeshUv uv;
     int cls;
     u32 meshColor;
@@ -330,7 +330,7 @@ static __attribute__((noinline)) void psp_bolse_ground_render(PspGfxDlContext* c
     float fogStart = 0.0f, fogEnd = 0.0f;
     n64psp_mat4f clip;
     PspGfxViewportPolicy viewport;
-    PspGfxDrawState state;
+    PspGfxDrawState state = { 0 };
     PspGfxGuMeshUv uv;
     u16 idx1[PSP_BOLSE_GROUND_INDICES];
     u16 idx2[PSP_BOLSE_GROUND_INDICES];

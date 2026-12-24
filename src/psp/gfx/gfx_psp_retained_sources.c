@@ -253,8 +253,15 @@ static void psp_gfx_retained_program_build(u32 slot, const PspGfxDlRetainedCache
     program->colorVertices = NULL;
     program->hasZeroNormal = 0;
     program->hasVertexAlpha = 0;
+    program->uvOrigin[0] = 0;
+    program->uvOrigin[1] = 0;
     for (i = 0; i < mesh->stream_count; i++) {
         const uint8_t* normal = mesh->vertices[i].color;
+        s32 u = (s32) mesh->vertices[i].uv[0];
+        s32 v = (s32) mesh->vertices[i].uv[1];
+
+        if (!i || u < program->uvOrigin[0]) program->uvOrigin[0] = (s16) u;
+        if (!i || v < program->uvOrigin[1]) program->uvOrigin[1] = (s16) v;
         if (!(normal[0] | normal[1] | normal[2])) program->hasZeroNormal = 1;
         if (normal[3] != 255) program->hasVertexAlpha = 1;
     }
@@ -302,10 +309,10 @@ const PspGfxRetainedCpuVertex* PspGfxRetainedSource_GetCpuVertices(u32 slot) {
     return vertices;
 }
 
-const PspGfxGuPosUvVertex* PspGfxRetainedSource_GetPosUvVertices(u32 slot) {
+const PspGfxGuCompactPosUvVertex* PspGfxRetainedSource_GetPosUvVertices(u32 slot) {
     PspGfxRetainedProgram* program;
     const PspGfxDlRetainedCache* cache;
-    PspGfxGuPosUvVertex* vertices;
+    PspGfxGuCompactPosUvVertex* vertices;
     u32 i, count, bytes;
 
     if (slot >= PSP_RETAINED_CACHE_SLOTS) return NULL;
@@ -320,9 +327,10 @@ const PspGfxGuPosUvVertex* PspGfxRetainedSource_GetPosUvVertices(u32 slot) {
     if (!vertices) return NULL;
     for (i = 0; i < count; i++) {
         const n64psp_mesh_vertex* src = &cache->mesh.vertices[i];
-        vertices[i] = (PspGfxGuPosUvVertex) {
-            (float) src->uv[0], (float) src->uv[1],
-            (float) src->position[0], (float) src->position[1], (float) src->position[2],
+        vertices[i] = (PspGfxGuCompactPosUvVertex) {
+            (u16) ((s32) src->uv[0] - program->uvOrigin[0]),
+            (u16) ((s32) src->uv[1] - program->uvOrigin[1]),
+            (s16) src->position[0], (s16) src->position[1], (s16) src->position[2],
         };
     }
     PspGfxBackendGu_SealMeshData(vertices, bytes);
@@ -330,10 +338,10 @@ const PspGfxGuPosUvVertex* PspGfxRetainedSource_GetPosUvVertices(u32 slot) {
     return vertices;
 }
 
-const PspGfxVertex* PspGfxRetainedSource_GetDecalVertices(u32 slot) {
+const PspGfxGuCompactColorVertex* PspGfxRetainedSource_GetDecalVertices(u32 slot) {
     PspGfxRetainedProgram* program;
     const PspGfxDlRetainedCache* cache;
-    PspGfxVertex* vertices;
+    PspGfxGuCompactColorVertex* vertices;
     u32 i, count, bytes;
 
     if (slot >= PSP_RETAINED_CACHE_SLOTS) return NULL;
@@ -348,10 +356,11 @@ const PspGfxVertex* PspGfxRetainedSource_GetDecalVertices(u32 slot) {
     if (!vertices) return NULL;
     for (i = 0; i < count; i++) {
         const n64psp_mesh_vertex* src = &cache->mesh.vertices[i];
-        vertices[i] = (PspGfxVertex) {
-            (float) src->uv[0], (float) src->uv[1],
+        vertices[i] = (PspGfxGuCompactColorVertex) {
+            (u16) ((s32) src->uv[0] - program->uvOrigin[0]),
+            (u16) ((s32) src->uv[1] - program->uvOrigin[1]),
             ((u32) src->color[3] << 24) | 0x00FFFFFFU,
-            (float) src->position[0], (float) src->position[1], (float) src->position[2],
+            (s16) src->position[0], (s16) src->position[1], (s16) src->position[2], 0,
         };
     }
     PspGfxBackendGu_SealMeshData(vertices, bytes);
@@ -406,10 +415,10 @@ static int psp_gfx_dl_retained_build(const Gfx* child, u32 commandsCount, u32 sl
 const n64psp_mesh_command* sRetainedContinuations[32];
 u32 sRetainedCallerLevels;
 
-const PspGfxGuLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaqueAlpha) {
+const PspGfxGuCompactLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaqueAlpha) {
     PspGfxRetainedProgram* program;
     const PspGfxDlRetainedCache* cache;
-    PspGfxGuLitVertex* vertices;
+    PspGfxGuCompactLitVertex* vertices;
     u32 i, count, bytes;
 
     if (slot >= PSP_RETAINED_CACHE_SLOTS) return NULL;
@@ -425,10 +434,12 @@ const PspGfxGuLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaque
         if (!vertices) return NULL;
         for (i = 0; i < count; i++) {
             const n64psp_mesh_vertex* vertex = &cache->mesh.vertices[i];
-            vertices[i] = (PspGfxGuLitVertex) {
-                vertex->uv[0], vertex->uv[1], 0xFFFFFFFFU,
+            vertices[i] = (PspGfxGuCompactLitVertex) {
+                (u16) ((s32) vertex->uv[0] - program->uvOrigin[0]),
+                (u16) ((s32) vertex->uv[1] - program->uvOrigin[1]),
+                0xFFFFFFFFU,
                 (s8) vertex->color[0], (s8) vertex->color[1], (s8) vertex->color[2], 0,
-                vertex->position[0], vertex->position[1], vertex->position[2],
+                (s16) vertex->position[0], (s16) vertex->position[1], (s16) vertex->position[2], 0,
             };
         }
         PspGfxBackendGu_SealMeshData(vertices, bytes);
@@ -444,10 +455,12 @@ const PspGfxGuLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaque
     for (i = 0; i < count; i++) {
         const n64psp_mesh_vertex* vertex = &cache->mesh.vertices[i];
         u32 alpha = sRetainedPersistentActors[slot] ? 255U : (u32) vertex->color[3];
-        vertices[i] = (PspGfxGuLitVertex) {
-            vertex->uv[0], vertex->uv[1], (alpha << 24) | 0xFFFFFFU,
+        vertices[i] = (PspGfxGuCompactLitVertex) {
+            (u16) ((s32) vertex->uv[0] - program->uvOrigin[0]),
+            (u16) ((s32) vertex->uv[1] - program->uvOrigin[1]),
+            (alpha << 24) | 0xFFFFFFU,
             (s8) vertex->color[0], (s8) vertex->color[1], (s8) vertex->color[2], 0,
-            vertex->position[0], vertex->position[1], vertex->position[2],
+            (s16) vertex->position[0], (s16) vertex->position[1], (s16) vertex->position[2], 0,
         };
     }
     PspGfxBackendGu_SealMeshData(vertices, bytes);
@@ -455,10 +468,10 @@ const PspGfxGuLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaque
     return vertices;
 }
 
-const PspGfxVertex* PspGfxRetainedSource_GetColorVertices(u32 slot) {
+const PspGfxGuCompactColorVertex* PspGfxRetainedSource_GetColorVertices(u32 slot) {
     PspGfxRetainedProgram* program;
     const PspGfxDlRetainedCache* cache;
-    PspGfxVertex* vertices;
+    PspGfxGuCompactColorVertex* vertices;
     u32 i, count, bytes;
 
     if (slot >= PSP_RETAINED_CACHE_SLOTS) return NULL;
@@ -474,12 +487,13 @@ const PspGfxVertex* PspGfxRetainedSource_GetColorVertices(u32 slot) {
     for (i = 0; i < count; i++) {
         const n64psp_mesh_vertex* vertex = &cache->mesh.vertices[i];
         const u8* color = vertex->color;
-        vertices[i] = (PspGfxVertex) {
-            vertex->uv[0], vertex->uv[1],
+        vertices[i] = (PspGfxGuCompactColorVertex) {
+            (u16) ((s32) vertex->uv[0] - program->uvOrigin[0]),
+            (u16) ((s32) vertex->uv[1] - program->uvOrigin[1]),
             (u32) psp_gfx_color_transfer_u8(color[0]) |
                 ((u32) psp_gfx_color_transfer_u8(color[1]) << 8) |
                 ((u32) psp_gfx_color_transfer_u8(color[2]) << 16) | ((u32) color[3] << 24),
-            vertex->position[0], vertex->position[1], vertex->position[2],
+            (s16) vertex->position[0], (s16) vertex->position[1], (s16) vertex->position[2], 0,
         };
     }
     PspGfxBackendGu_SealMeshData(vertices, bytes);
@@ -495,6 +509,17 @@ void PspRenderer_MeshMoved(const Gfx* list) {
     for (i = 0; i < ARRAY_COUNT(sRetainedMoved) - 1 && sRetainedMoved[i] && sRetainedMoved[i] != list; i++) {}
     sRetainedMoved[i] = list;
 }
+
+#define RETAINED_MOVE_COMPACT(stream, type) \
+    if (program->stream) { \
+        type* out = (type*) program->stream; \
+        for (i = 0; i < count; i++) { \
+            out[i].x = (s16) moved.vertices[i].position[0]; \
+            out[i].y = (s16) moved.vertices[i].position[1]; \
+            out[i].z = (s16) moved.vertices[i].position[2]; \
+        } \
+        PspGfxBackendGu_SealMeshData(out, count * sizeof(type)); \
+    }
 
 #define RETAINED_MOVE(stream, type, x, y, z) \
     if (program->stream) { \
@@ -542,11 +567,11 @@ static int psp_gfx_retained_move(u32 slot) {
                 }
             }
         }
-        RETAINED_MOVE(posUvVertices, PspGfxGuPosUvVertex, x, y, z)
-        RETAINED_MOVE(decalVertices, PspGfxVertex, x, y, z)
-        RETAINED_MOVE(colorVertices, PspGfxVertex, x, y, z)
-        RETAINED_MOVE(geVertices, PspGfxGuLitVertex, x, y, z)
-        RETAINED_MOVE(opaqueGeVertices, PspGfxGuLitVertex, x, y, z)
+        RETAINED_MOVE_COMPACT(posUvVertices, PspGfxGuCompactPosUvVertex)
+        RETAINED_MOVE_COMPACT(decalVertices, PspGfxGuCompactColorVertex)
+        RETAINED_MOVE_COMPACT(colorVertices, PspGfxGuCompactColorVertex)
+        RETAINED_MOVE_COMPACT(geVertices, PspGfxGuCompactLitVertex)
+        RETAINED_MOVE_COMPACT(opaqueGeVertices, PspGfxGuCompactLitVertex)
         RETAINED_MOVE(cpuVertices, PspGfxRetainedCpuVertex, x, y, z)
         for (axis = 0; axis < 3; axis++) {
             program->boundsCenter[axis] = (cache->bounds[0][axis] + cache->bounds[1][axis]) * 0.5f;

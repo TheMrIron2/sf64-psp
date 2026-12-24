@@ -11,9 +11,10 @@ enum {
     RUNS_PATCHES = 768,
     RUNS_REGIONS = 256,
     RUNS_COPIES = 128,
-    RUNS_TEXGENS = 64,
+    RUNS_TEXGENS = 128,
     RUNS_SAVE_INTERVAL = 8,
     RUNS_MODEL = 0x3B000000,
+    RUNS_MODEL_16 = 0x3B000001,
     RUNS_BONE = 0x2B000000,
     RUNS_COPY = 0x01000000,
     RUNS_TEXGEN = 0x41000000,
@@ -48,7 +49,7 @@ typedef struct {
 
 // a small mesh whose copies share one draw
 typedef struct {
-    const PspGfxGuPosUvVertex* vertices;
+    const PspGfxGuCompactPosUvVertex* vertices;
     const u16* indices;
     u32 count;
 } PspReplayCopies;
@@ -133,8 +134,8 @@ static void runs_place_copy(PspGfxVertex* out, const PspReplayCopies* mesh, cons
     u32 i;
 
     for (i = 0; i < mesh->count; i++, out++) {
-        const PspGfxGuPosUvVertex* in = &mesh->vertices[mesh->indices[i]];
-        const float x = in->x, y = in->y, z = in->z;
+        const PspGfxGuCompactPosUvVertex* in = &mesh->vertices[mesh->indices[i]];
+        const float x = (float) in->x, y = (float) in->y, z = (float) in->z;
 
         out->x = x * matrix->m[0][0] + y * matrix->m[1][0] + z * matrix->m[2][0] + matrix->m[3][0];
         out->y = x * matrix->m[0][1] + y * matrix->m[1][1] + z * matrix->m[2][1] + matrix->m[3][1];

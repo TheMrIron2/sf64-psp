@@ -32,7 +32,7 @@ static PspPartialMesh* sPartialMeshes[PSP_RETAINED_CACHE_SLOTS];
 static u8 sPartialFailed[PSP_RETAINED_CACHE_SLOTS];
 static const PspPartialMesh* sPartialActive;
 static u8 sPartialBounds[PARTIAL_GROUPS];
-static u32 sPartialStride, sPartialPosition;
+static u32 sPartialStride, sPartialPosition, sPartialCompactStride, sPartialKind;
 static n64psp_mat4f sPartialClip __attribute__((aligned(16)));
 
 static inline void partial_copy(u32* out, const u32* from) {
@@ -41,8 +41,7 @@ static inline void partial_copy(u32* out, const u32* from) {
     for (i = 0; i < sPartialStride; i++) out[i] = from[i];
 }
 
-static __attribute__((noinline)) const PspPartialMesh* partial_build(u32 slot, const PspGfxRetainedProgram* program,
-                                                                     const u32* vertices) {
+static __attribute__((noinline)) const PspPartialMesh* partial_build(u32 slot, const PspGfxRetainedProgram* program) {
     PspPartialMesh* mesh;
     u32 i, first, count = 0;
 
@@ -71,7 +70,7 @@ static __attribute__((noinline)) const PspPartialMesh* partial_build(u32 slot, c
 
                 for (j = 0; j < group->count; j++) {
                     u32 index = span->vertex_first + sRetainedCache->mesh.indices[group->first + j];
-                    float value = ((const float*) (vertices + index * sPartialStride))[sPartialPosition + axis];
+                    float value = sRetainedCache->mesh.vertices[index].position[axis];
 
                     if (!j || value < low) low = value;
                     if (!j || value > high) high = value;
@@ -87,14 +86,24 @@ static __attribute__((noinline)) const PspPartialMesh* partial_build(u32 slot, c
 
 // returns the list space needed in draws or zero when nothing is in view or less when the mesh cannot be split
 static __attribute__((noinline)) int partial_begin(const PspGfxDlContext* ctx, u32 slot, const PspGfxRetainedProgram* program,
-                                                   const void* vertices, u32 stride, const n64psp_mat4f* modelview) {
+                                                   u32 kind, const n64psp_mat4f* modelview) {
     const PspPartialMesh* mesh;
     int draws = 0;
     u32 i;
 
-    sPartialStride = stride / sizeof(u32);
+    sPartialKind = kind;
+    if (kind == 0) {
+        sPartialStride = sizeof(PspGfxGuPosUvVertex) / sizeof(u32);
+        sPartialCompactStride = sizeof(PspGfxGuCompactPosUvVertex);
+    } else if (kind == 1) {
+        sPartialStride = sizeof(PspGfxGuLitVertex) / sizeof(u32);
+        sPartialCompactStride = sizeof(PspGfxGuCompactLitVertex);
+    } else {
+        sPartialStride = sizeof(PspGfxVertex) / sizeof(u32);
+        sPartialCompactStride = sizeof(PspGfxGuCompactColorVertex);
+    }
     sPartialPosition = sPartialStride - 3;
-    mesh = partial_build(slot, program, vertices);
+    mesh = partial_build(slot, program);
     if (!mesh) return -1;
     for (i = 0; i < mesh->count; i++) {
         int bounds = psp_gfx_dl_retained_classify_bounds(mesh->groups[i].center, mesh->groups[i].extent, modelview,
@@ -186,19 +195,63 @@ static u32 partial_clip(const PspPartialVertex* triangle, u32* out) {
     return written;
 }
 
-static __attribute__((noinline)) u32 partial_clip_group(const u32* vertices, const u16* indices, u32 count, u32* out) {
+static __attribute__((noinline)) u32 partial_clip_group(const void* vertices, const u16* indices, u32 count, u32* out) {
     // the stack does not keep the alignment that quad stores need
     static PspPartialVertex triangle[3];
+    static const float inv32768 = 1.0f / 32768.0f;
     u32 i, j, written = 0;
 
     for (i = 0; i < count; i += 3) {
         u32 outside = 63;
 
         for (j = 0; j < 3; j++) {
-            const u32* source = vertices + indices[i + j] * sPartialStride;
-            const float* p = (const float*) source + sPartialPosition;
+            const u8* source = (const u8*) vertices + indices[i + j] * sPartialCompactStride;
+            float p[3];
             float* clip = triangle[j].clip;
 
+            if (sPartialKind == 0) {
+                const PspGfxGuCompactPosUvVertex* v = (const PspGfxGuCompactPosUvVertex*) source;
+                PspGfxGuPosUvVertex* dst = (PspGfxGuPosUvVertex*) triangle[j].data;
+
+                p[0] = (float) v->x;
+                p[1] = (float) v->y;
+                p[2] = (float) v->z;
+                dst->u = (float) v->u * inv32768;
+                dst->v = (float) v->v * inv32768;
+                dst->x = p[0] * inv32768;
+                dst->y = p[1] * inv32768;
+                dst->z = p[2] * inv32768;
+            } else if (sPartialKind == 1) {
+                const PspGfxGuCompactLitVertex* v = (const PspGfxGuCompactLitVertex*) source;
+                PspGfxGuLitVertex* dst = (PspGfxGuLitVertex*) triangle[j].data;
+
+                p[0] = (float) v->x;
+                p[1] = (float) v->y;
+                p[2] = (float) v->z;
+                dst->u = (float) v->u * inv32768;
+                dst->v = (float) v->v * inv32768;
+                dst->color = v->color;
+                dst->nx = v->nx;
+                dst->ny = v->ny;
+                dst->nz = v->nz;
+                dst->pad = 0;
+                dst->x = p[0] * inv32768;
+                dst->y = p[1] * inv32768;
+                dst->z = p[2] * inv32768;
+            } else {
+                const PspGfxGuCompactColorVertex* v = (const PspGfxGuCompactColorVertex*) source;
+                PspGfxVertex* dst = (PspGfxVertex*) triangle[j].data;
+
+                p[0] = (float) v->x;
+                p[1] = (float) v->y;
+                p[2] = (float) v->z;
+                dst->u = (float) v->u * inv32768;
+                dst->v = (float) v->v * inv32768;
+                dst->color = v->color;
+                dst->x = p[0] * inv32768;
+                dst->y = p[1] * inv32768;
+                dst->z = p[2] * inv32768;
+            }
             __asm__ volatile (
                 "lv.q    C000.q, 0(%[m])\n\t"
                 "lv.q    C010.q, 16(%[m])\n\t"
@@ -213,7 +266,6 @@ static __attribute__((noinline)) u32 partial_clip_group(const u32* vertices, con
                 :
                 : [m] "r"(&sPartialClip), [p] "r"(p), [c] "r"(clip)
                 : "memory");
-            partial_copy(triangle[j].data, source);
             outside &= partial_outside(clip);
         }
         if (!outside) written += partial_clip(triangle, out + written * sPartialStride);
@@ -222,11 +274,13 @@ static __attribute__((noinline)) u32 partial_clip_group(const u32* vertices, con
 }
 
 // groups keep their order because blended meshes depend on it
-static __attribute__((noinline)) void partial_draw_span(const n64psp_mesh_span* span, const u32* vertices, int flags,
+static __attribute__((noinline)) void partial_draw_span(const n64psp_mesh_span* span, const void* vertices, int flags,
                                                         const PspGfxDrawState* state, const PspGfxGuMeshUv* uv,
                                                         int hasColor, u32 color) {
     static u32 clipped[PARTIAL_OUTPUT * PARTIAL_WORDS] __attribute__((aligned(16)));
     const u16* indices = sRetainedCache->mesh.indices;
+    int clipFlags = (flags & ~(GU_INDEX_16BIT | GU_TEXTURE_16BIT | GU_VERTEX_16BIT)) |
+                    GU_TEXTURE_32BITF | GU_VERTEX_32BITF;
     u32 i, first = 0, count = 0;
 
     for (i = 0; i < sPartialActive->count; i++) {
@@ -245,7 +299,7 @@ static __attribute__((noinline)) void partial_draw_span(const n64psp_mesh_span* 
             void* copy = written ? PspGfxBackendGu_CopyVertices(clipped, written * sPartialStride * sizeof(u32)) : NULL;
 
             if (copy) {
-                PspGfxBackendGu_DrawMeshSpan(copy, NULL, written, flags & ~GU_INDEX_16BIT, state, uv, hasColor, color);
+                PspGfxBackendGu_DrawMeshSpan(copy, NULL, written, clipFlags, state, uv, hasColor, color);
             }
         }
     }

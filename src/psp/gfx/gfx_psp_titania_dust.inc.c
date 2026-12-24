@@ -54,7 +54,9 @@ static u32 sTitaniaDustPrim;
 static u32 sTitaniaDustEnv;
 
 static u32 sEffectFireSmokeAtlas[FIRESMOKE_WIDTH * FIRESMOKE_HEIGHT] __attribute__((aligned(64)));
+static u16 sEffectFireSmokeAtlas4444[FIRESMOKE_WIDTH * FIRESMOKE_HEIGHT] __attribute__((aligned(64)));
 static PspGfxTextureHandle sEffectFireSmokeHandle;
+static PspGfxTextureHandle sEffectFireSmokeFastHandle;
 static PspGfxTextureHandle sEffectTracksHandle;
 static PspGfxTextureHandle sEffectCloudsHandle;
 
@@ -105,11 +107,13 @@ void PspGfxGu_InitFireSmokeAtlas(void) {
         for (y = 0; y < FIRESMOKE_TILE; y++) {
             unsigned sy = y == 0 ? 0 : (y < FIRESMOKE_TILE - 1 ? y - 1 : FIRESMOKE_SIDE - 1);
             unsigned row = ((top + y) & ~7U) * FIRESMOKE_WIDTH + ((top + y) & 7U) * 4;
+            unsigned row16 = ((top + y) & ~7U) * FIRESMOKE_WIDTH + ((top + y) & 7U) * 8;
 
             for (x = 0; x < FIRESMOKE_TILE; x++) {
                 unsigned sx = x == 0 ? 0 : (x < FIRESMOKE_TILE - 1 ? x - 1 : FIRESMOKE_SIDE - 1);
                 unsigned src = sy * FIRESMOKE_SIDE + sx;
                 unsigned dst = row + ((left + x) & ~3U) * 8 + ((left + x) & 3U);
+                unsigned dst16 = row16 + ((left + x) & ~7U) * 8 + ((left + x) & 7U);
                 u32 rgba;
                 u32 r, g, b, a;
 
@@ -124,10 +128,15 @@ void PspGfxGu_InitFireSmokeAtlas(void) {
                 g = (psp_gfx_color_transfer_u8((u8) (rgba >> 16)) * a + 127U) / 255U;
                 b = (psp_gfx_color_transfer_u8((u8) (rgba >> 8)) * a + 127U) / 255U;
                 sEffectFireSmokeAtlas[dst] = r | (g << 8) | (b << 16) | (a << 24);
+                sEffectFireSmokeAtlas4444[dst16] = (u16) (((r * 15U + 127U) / 255U) |
+                                                          (((g * 15U + 127U) / 255U) << 4) |
+                                                          (((b * 15U + 127U) / 255U) << 8) |
+                                                          (((a * 15U + 127U) / 255U) << 12));
             }
         }
     }
     PspGfxBackendGu_SealMeshData(sEffectFireSmokeAtlas, sizeof(sEffectFireSmokeAtlas));
+    PspGfxBackendGu_SealMeshData(sEffectFireSmokeAtlas4444, sizeof(sEffectFireSmokeAtlas4444));
     sEffectFireSmokeHandle = PspGfxGuTexture_Resident(sEffectFireSmokeAtlas, FIRESMOKE_WIDTH,
                                                      FIRESMOKE_HEIGHT, GU_PSM_8888);
 }
@@ -566,7 +575,14 @@ static const Gfx* __attribute__((noinline)) psp_effect_firesmoke(PspGfxDlContext
         const Gfx* last = records[accepted - 1];
         u32 lastOp = last->words.w0 & PSP_EFFECT_SUB_MASK;
 
-        state.texture = sEffectFireSmokeHandle;
+        if (PspSettings_UseFastGraphics()) {
+            sEffectFireSmokeFastHandle = PspGfxGuTexture_PlacePsm(
+                sEffectFireSmokeFastHandle, sEffectFireSmokeAtlas4444,
+                FIRESMOKE_WIDTH, FIRESMOKE_HEIGHT, GU_PSM_4444);
+            state.texture = sEffectFireSmokeFastHandle;
+        } else {
+            state.texture = sEffectFireSmokeHandle;
+        }
         state.textureEnv = PSP_GFX_TEX_MODULATE;
         state.wrapS = state.wrapT = PSP_GFX_WRAP_CLAMP;
         state.blend = state.premultiplied = state.depthTest = 1;

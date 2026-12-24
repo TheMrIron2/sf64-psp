@@ -45,6 +45,7 @@ typedef struct {
     u32 envRgb, primRgb;
     u16 spanCount;
     u16 commands;
+    s16 uvOrigin[2];
 } __attribute__((aligned(64))) PspChainLeaf;
 
 #define CHAIN_SLOT(list) (((uintptr_t) (list) >> 3 ^ (uintptr_t) (list) >> 12) & (CHAIN_LEAVES - 1))
@@ -135,15 +136,15 @@ static __attribute__((noinline)) int chain_build(const PspGfxDlContext* ctx, con
         opaque = program->hasVertexAlpha && !sRetainedPersistentActors[slot] &&
                  ((key->combine & 255) == PSP_GFX_DL_COMBINE_MODULATE_SHADE_DECAL_ALPHA || key->white || key->tinted);
         vertices = (const u8*) PspGfxRetainedSource_GetGeVertices(slot, opaque);
-        stride = sizeof(PspGfxGuLitVertex);
+        stride = sizeof(PspGfxGuCompactLitVertex);
     } else if (key->kind == CHAIN_POS_UV) {
         vertices = (const u8*) PspGfxRetainedSource_GetPosUvVertices(slot);
-        stride = sizeof(PspGfxGuPosUvVertex);
+        stride = sizeof(PspGfxGuCompactPosUvVertex);
     } else {
         if (key->kind == CHAIN_COLOR && program->hasVertexAlpha && key->white) return 0;
         vertices = (const u8*) (key->kind == CHAIN_DECAL ? PspGfxRetainedSource_GetDecalVertices(slot)
                                                          : PspGfxRetainedSource_GetColorVertices(slot));
-        stride = sizeof(PspGfxVertex);
+        stride = sizeof(PspGfxGuCompactColorVertex);
     }
     if (!vertices) return 0;
 
@@ -187,7 +188,12 @@ static __attribute__((noinline)) int chain_build(const PspGfxDlContext* ctx, con
                 .indices = cache->mesh.indices + source->first,
                 .count = source->count,
                 .texture = state.texture,
-                .uv = uv,
+                .uv = {
+                    uv.scaleS * 32768.0f,
+                    uv.scaleT * 32768.0f,
+                    uv.offsetS + (float) program->uvOrigin[0] * uv.scaleS,
+                    uv.offsetT + (float) program->uvOrigin[1] * uv.scaleT,
+                },
                 .textureEnv = state.textureEnv,
                 .alphaTest = state.alphaTest,
                 .blend = state.blend,
@@ -203,7 +209,12 @@ static __attribute__((noinline)) int chain_build(const PspGfxDlContext* ctx, con
             .indices = cache->mesh.indices + source->first,
             .count = source->count,
             .texture = span->handle,
-            .uv = span->uv,
+            .uv = {
+                span->uv.scaleS * 32768.0f,
+                span->uv.scaleT * 32768.0f,
+                span->uv.offsetS + (float) program->uvOrigin[0] * span->uv.scaleS,
+                span->uv.offsetT + (float) program->uvOrigin[1] * span->uv.scaleT,
+            },
             .textureEnv = span->textureEnv,
             .alphaTest = span->alphaTest,
             .blend = span->blend,
@@ -224,6 +235,8 @@ static __attribute__((noinline)) int chain_build(const PspGfxDlContext* ctx, con
     }
     leaf->envRgb = envRgb;
     leaf->primRgb = primRgb;
+    leaf->uvOrigin[0] = program->uvOrigin[0];
+    leaf->uvOrigin[1] = program->uvOrigin[1];
     return 1;
 }
 
@@ -403,10 +416,10 @@ static __attribute__((noinline)) u32 chain_draw_copies(PspGfxDlContext* ctx, con
                 else sRun.mixed = 1;
             }
             for (i = 0; i < span->count; i++) {
-                const PspGfxGuPosUvVertex* in = &mesh.vertices[mesh.indices[i]];
+                const PspGfxGuCompactPosUvVertex* in = &mesh.vertices[mesh.indices[i]];
 
-                out[i].u = in->u * span->uv.scaleS + span->uv.offsetS;
-                out[i].v = in->v * span->uv.scaleT + span->uv.offsetT;
+                out[i].u = (float) in->u * (span->uv.scaleS * (1.0f / 32768.0f)) + span->uv.offsetS;
+                out[i].v = (float) in->v * (span->uv.scaleT * (1.0f / 32768.0f)) + span->uv.offsetT;
                 out[i].color = color;
             }
             runs_place_copy(out, &mesh, &biased, 0.0f);
@@ -427,6 +440,7 @@ static __attribute__((noinline)) u32 chain_draw_copies(PspGfxDlContext* ctx, con
         prepared = 1; \
         if (psp_gfx_dl_texture_barrier_has_pending(ctx)) psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER); \
         state.pretransformed = 0; \
+        state.compactModel = 1; \
         state.depthTest = (geometry & G_ZBUFFER) != 0; \
         state.depthWrite = (ctx->otherModeL & Z_UPD) != 0; \
         retained_apply_fog(ctx, &state); \
@@ -452,6 +466,8 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
     u32 envRgb, primRgb;
     float bias;
     int prepared = 0, premultiply;
+    int callerTexgen = (geometry & G_TEXTURE_GEN) != 0;
+    int texgenLinear = (geometry & G_TEXTURE_GEN_LINEAR) != 0;
 
     if (chain_is_call(cmd)) {
         if (!ctx->hasModelview) return NULL;
@@ -469,7 +485,8 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
             return NULL;
         }
     }
-    if (!ctx->hasProjection || !ctx->textureEnabled || (geometry & G_TEXTURE_GEN) ||
+    if (!ctx->hasProjection || !ctx->textureEnabled ||
+        (callerTexgen && (!(geometry & G_LIGHTING) || (texgenLinear && !PspSettings_UseFastGraphics()))) ||
         !psp_gfx_dl_retained_depth_allowed(ctx) || (geometry & G_CULL_BOTH) == G_CULL_BOTH ||
         psp_gfx_dl_has_subviewport(ctx) ||
         ctx->hudCanvasScaleX != 1.0f) {
@@ -487,7 +504,7 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
     key.envBlend = envRgb = primRgb = 0;
     bias = psp_gfx_dl_depth_bias_enabled(ctx) ? PSP_GFX_DL_DEPTH_BIAS_VIEW : 0.0f;
     premultiply = (ctx->otherModeL & CVG_DST_SAVE) == CVG_DST_SAVE && psp_gfx_dl_blend_enabled(ctx);
-    flags = GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_INDEX_16BIT | GU_TRANSFORM_3D | GU_COLOR_8888;
+    flags = GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_INDEX_16BIT | GU_TRANSFORM_3D | GU_COLOR_8888;
     if (geometry & G_LIGHTING) {
         if (ctx->combineMode == PSP_GFX_DL_COMBINE_MODULATE_SHADE_PRIM_ALPHA) {
             key.white = (ctx->primitiveR & ctx->primitiveG & ctx->primitiveB & ctx->primitiveA) == 255U;
@@ -550,6 +567,7 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
             break;
         }
         if (ctx->stats.commandCount > PSP_GFX_DL_MAX_COMMANDS - leaf->commands - 2U) break;
+        if (callerTexgen && leaf->exit && (leaf->exit->flags & N64PSP_MESH_TEXGEN)) break;
 
         if (load && key.kind == CHAIN_POS_UV && !key.envBlend && !(geometry & G_CULL_BOTH) && leaf->spanCount == 1 &&
             leaf->spans->count <= CHAIN_BATCH_INDICES && PspGfxGuTexture_IsHandleValid(leaf->spans->texture)) {
@@ -630,7 +648,7 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
             if (PspGfxBackendGu_BeginMeshDraw(&state, &drawn->m[0][0], (geometry & G_CULL_FRONT) != 0,
                                               (geometry & G_CULL_BACK) != 0, lighting)) {
                 before = gPspGfxGuDraws;
-                if (sRun.mode == RUNS_RECORD) runs_patch(gPspGfxGuModelWords, source, bias, RUNS_MODEL);
+                if (sRun.mode == RUNS_RECORD) runs_patch(gPspGfxGuModelWords, source, bias, RUNS_MODEL_16);
                 for (i = 0; i < leaf->spanCount; i++) {
                     const PspChainSpan* span = &leaf->spans[i];
 
@@ -650,6 +668,34 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
                     } else if (premultiply) {
                         color = psp_gfx_dl_pack_rgba_u8(ctx->primitiveR, ctx->primitiveG, ctx->primitiveB,
                                                         ctx->primitiveA, span->premultiplied);
+                    }
+                    if (callerTexgen) {
+                        Matrix texture __attribute__((aligned(16)));
+                        float origScaleS = span->uv.scaleS * (1.0f / 32768.0f);
+                        float origScaleT = span->uv.scaleT * (1.0f / 32768.0f);
+                        PspGfxGuMeshUv origUv = {
+                            origScaleS, origScaleT,
+                            span->uv.offsetS - (float) leaf->uvOrigin[0] * origScaleS,
+                            span->uv.offsetT - (float) leaf->uvOrigin[1] * origScaleT,
+                        };
+                        PspReplayTexgen texgen = { origUv, texgenLinear };
+                        u32* words;
+
+                        runs_texgen_matrix(&texture, &texgen, drawn);
+                        words = PspGfxBackendGu_BeginTexgen(&state, &texture.m[0][0]);
+                        if (!words) continue;
+                        if (sRun.mode == RUNS_RECORD) {
+                            if (sRun.texgens < RUNS_TEXGENS) {
+                                sReplayTexgens[sRun.texgens] = texgen;
+                                runs_patch(words, source, 0.0f, RUNS_TEXGEN | sRun.texgens++);
+                            } else {
+                                sRun.mixed = 1;
+                            }
+                        }
+                        PspGfxBackendGu_DrawMeshSpan(span->vertices, span->indices, span->count, flags, &state,
+                                                     &origUv, 0, color);
+                        PspGfxBackendGu_EndTexgen();
+                        continue;
                     }
                     PspGfxBackendGu_DrawMeshSpan(span->vertices, span->indices, span->count, flags, &state, &span->uv,
                                                  key.kind == CHAIN_POS_UV, color);

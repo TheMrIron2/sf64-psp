@@ -1096,7 +1096,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_stream_span_slow(
 static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     PspGfxDlContext* ctx, u32 slot, u8* stream,
     const PspGfxRetainedProgram* program, const PspGfxGuMeshLighting* lighting,
-    const void* staticVertices, int posUvStatic, int possiblePremul, u32 texturePrefix,
+    const void* staticVertices, int compact, int posUvStatic, int possiblePremul, u32 texturePrefix,
     const n64psp_mat4f* modelview, PspGfxViewportPolicy viewport, u32 depth) {
     u32 i;
     PspGfxDrawState state;
@@ -1128,6 +1128,7 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     }
 
     state.pretransformed = 0;
+    state.compactModel = (u8) compact;
     state.depthTest = (ctx->geometryMode & G_ZBUFFER) != 0;
     state.depthWrite = (ctx->otherModeL & Z_UPD) != 0;
     retained_apply_fog(ctx, &state);
@@ -1151,7 +1152,8 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
         sRun.mixed = 1;
     } else if (sRun.mode == RUNS_RECORD) {
         runs_patch(gPspGfxGuModelWords, sRun.matrix,
-                   (const void*) modelview == (const void*) ctx->modelview ? 0.0f : PSP_GFX_DL_DEPTH_BIAS_VIEW, RUNS_MODEL);
+                   (const void*) modelview == (const void*) ctx->modelview ? 0.0f : PSP_GFX_DL_DEPTH_BIAS_VIEW,
+                   compact ? RUNS_MODEL_16 : RUNS_MODEL);
     }
 
     if (stream && !lighting) {
@@ -1166,7 +1168,8 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
         }
     }
 
-    baseFlags = GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_INDEX_16BIT | GU_TRANSFORM_3D;
+    baseFlags = (compact ? (GU_TEXTURE_16BIT | GU_VERTEX_16BIT) : (GU_TEXTURE_32BITF | GU_VERTEX_32BITF)) |
+                GU_INDEX_16BIT | GU_TRANSFORM_3D;
     if (!posUvStatic) baseFlags |= GU_COLOR_8888;
     if (lighting) baseFlags |= GU_NORMAL_8BIT;
 
@@ -1253,10 +1256,14 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
         }
 
         if (!stream) {
-            if (posUvStatic) {
-                vertices = (const PspGfxGuPosUvVertex*) staticVertices + vertexFirst;
-            } else if (lighting) {
-                vertices = (const PspGfxGuLitVertex*) staticVertices + vertexFirst;
+            if (compact) {
+                if (posUvStatic) {
+                    vertices = (const PspGfxGuCompactPosUvVertex*) staticVertices + vertexFirst;
+                } else if (lighting) {
+                    vertices = (const PspGfxGuCompactLitVertex*) staticVertices + vertexFirst;
+                } else {
+                    vertices = (const PspGfxGuCompactColorVertex*) staticVertices + vertexFirst;
+                }
             } else {
                 vertices = (const PspGfxVertex*) staticVertices + vertexFirst;
             }
@@ -1296,11 +1303,23 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                 }
             }
         }
-        if (sPartialActive) {
-            partial_draw_span(span, vertices, spanFlags, &state, uv, hasMeshColor, meshColor);
-        } else {
-            PspGfxBackendGu_DrawMeshSpan(vertices, sRetainedCache->mesh.indices + indexFirst, indexCount,
-                                         spanFlags, &state, uv, hasMeshColor, meshColor);
+        {
+            PspGfxGuMeshUv compactUv;
+            const PspGfxGuMeshUv* drawUv = uv;
+
+            if (compact && uv && !texgenActive) {
+                compactUv.scaleS = uv->scaleS * 32768.0f;
+                compactUv.scaleT = uv->scaleT * 32768.0f;
+                compactUv.offsetS = uv->offsetS + (float) program->uvOrigin[0] * uv->scaleS;
+                compactUv.offsetT = uv->offsetT + (float) program->uvOrigin[1] * uv->scaleT;
+                drawUv = &compactUv;
+            }
+            if (sPartialActive) {
+                partial_draw_span(span, vertices, spanFlags, &state, drawUv, hasMeshColor, meshColor);
+            } else {
+                PspGfxBackendGu_DrawMeshSpan(vertices, sRetainedCache->mesh.indices + indexFirst, indexCount,
+                                             spanFlags, &state, drawUv, hasMeshColor, meshColor);
+            }
         }
         if (texgenActive) {
             PspGfxBackendGu_EndTexgen();
@@ -1333,7 +1352,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     u32 commandsCount, slot;
     PspGfxViewportPolicy viewport;
     int discard = 1, boundsResult, sideClipOk, possiblePremul, opaqueAlpha, posUvStatic = 0;
-    int unlitPrim, unlitDecal, unlitEnvBlend, shadePrim, primWhiteOpaque, depthBias, tinted = 0;
+    int unlitPrim, unlitDecal, unlitEnvBlend, shadePrim, primWhiteOpaque, depthBias, tinted = 0, compact = 0;
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
     int allowExperiment = 0;
     const char* experiment;
@@ -1501,11 +1520,10 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
         return RETAINED_REJECT("generated-coordinates");
     }
 
+    compact = staticVertices != NULL;
     if (boundsResult != RETAINED_ADMIT) {
         int draws = staticVertices
-            ? partial_begin(ctx, slot, program, staticVertices,
-                            posUvStatic ? sizeof(PspGfxGuPosUvVertex) : lighting ? sizeof(PspGfxGuLitVertex) : sizeof(PspGfxVertex),
-                            drawModelview)
+            ? partial_begin(ctx, slot, program, posUvStatic ? 0U : lighting ? 1U : 2U, drawModelview)
             : -1;
 
         if (!draws) {
@@ -1556,7 +1574,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     if (discard) sRetainedStats.skipped += sRetainedWrites[slot].count;
     // vertices lit on the cpu read the aligned copy of the modelview
     if (stream) psp_gfx_dl_prepare_batch_matrices(ctx);
-    psp_gfx_dl_retained_draw(ctx, slot, stream, program, lighting, staticVertices, posUvStatic,
+    psp_gfx_dl_retained_draw(ctx, slot, stream, program, lighting, staticVertices, compact, posUvStatic,
                              possiblePremul, texturePrefix, drawModelview, viewport, depth);
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
     if (ctx->worldRegion) {

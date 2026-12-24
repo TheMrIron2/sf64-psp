@@ -1705,8 +1705,10 @@ int PspGfxGuTexture_Create(const PspGfxTextureRequest* request, PspGfxTextureRes
     return 1;
 }
 
-PspGfxTextureHandle PspGfxGuTexture_Place(PspGfxTextureHandle current, const void* pixels, u32 width, u32 height) {
-    u32 dataBytes = width * height * 2U;
+PspGfxTextureHandle PspGfxGuTexture_PlacePsm(PspGfxTextureHandle current, const void* pixels, u32 width, u32 height,
+                                             int psm) {
+    u32 bpp = (psm == GU_PSM_8888) ? 4U : (psm == GU_PSM_T8 ? 1U : 2U);
+    u32 dataBytes = width * height * bpp;
     PspGfxGuTextureEntry* entry;
     PspGfxTextureHandle handle;
     void* data;
@@ -1720,7 +1722,7 @@ PspGfxTextureHandle PspGfxGuTexture_Place(PspGfxTextureHandle current, const voi
         return current;
     }
     index = psp_gfx_gu_texture_reserve_arena_entry(dataBytes, PSP_GFX_GU_TEXTURE_STORAGE_EDRAM, &data, &arenaOffset);
-    if (index < 0) return PspGfxGuTexture_Resident(pixels, width, height, GU_PSM_5551);
+    if (index < 0) return PspGfxGuTexture_Resident(pixels, width, height, (u32) psm);
     cached = psp_gfx_gu_texture_edram_cached_alias(data);
     memcpy(cached, pixels, dataBytes);
     sceKernelDcacheWritebackRange(cached, dataBytes);
@@ -1732,7 +1734,7 @@ PspGfxTextureHandle PspGfxGuTexture_Place(PspGfxTextureHandle current, const voi
     entry->height = entry->uploadHeight = height;
     entry->data = data;
     entry->dataBytes = dataBytes;
-    entry->psm = GU_PSM_5551;
+    entry->psm = (u8) psm;
     entry->storage = PSP_GFX_GU_TEXTURE_STORAGE_EDRAM;
     entry->arenaAllocated = 1;
     entry->arenaOffset = arenaOffset;
@@ -1747,6 +1749,10 @@ PspGfxTextureHandle PspGfxGuTexture_Place(PspGfxTextureHandle current, const voi
     handle.opaque[2] = (u32) entry->format + 1;
     handle.opaque[3] = entry->generation;
     return handle;
+}
+
+PspGfxTextureHandle PspGfxGuTexture_Place(PspGfxTextureHandle current, const void* pixels, u32 width, u32 height) {
+    return PspGfxGuTexture_PlacePsm(current, pixels, width, height, GU_PSM_5551);
 }
 
 void PspGfxGuTexture_InvalidateRgba16(const u16* pixels) {

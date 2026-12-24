@@ -1,8 +1,8 @@
 # GE utilisation
 
 How well Star Fox 64 uses the PSP's Graphics Engine (GE), which features are
-left over and what order to take them in. Reviewed 2026-12-23 against the GU
-backend. Score today: **6 out of 10**.
+left over and what order to take them in. Reviewed 2026-12-24 against the GU
+backend. Score today: **8 out of 10**.
 
 Timings are from the physical PSP at 222/111 MHz, GU Fast, 480 x 272
 widescreen. Anything called an estimate or a candidate has not been measured.
@@ -34,8 +34,8 @@ right work first, and how compactly we feed it second.
 | Texture placement | 8 | Swizzled, with VRAM first and RAM as overflow |
 | Skinning | 5 | Eight bones per draw, but every model is described by hand |
 | Texture coordinates | 9 | Scale, offset and generated coordinates on the GE for both in-mesh and caller-set shiny meshes |
-| Texture formats | 5 | IA8 uses 8 bit palettes. CI and RGBA16 still become 16 or 32 bit |
-| Vertex formats | 3 | Positions and coordinates are 32 bit floats |
+| Texture formats | 6 | IA8 uses shared 8 bit palettes; fire/smoke atlas uses EDRAM 4444 in Fast. CI and RGBA16 stay 16 bit |
+| Vertex formats | 9 | Static retained meshes use 16 bit positions and coordinates with 8 bit normals |
 | Primitives | 5 | Terrain uses strips. Most other meshes are indexed triangles |
 | Filtering | 4 | Bilinear or point. No mipmaps |
 
@@ -45,15 +45,15 @@ right work first, and how compactly we feed it second.
 | --- | --- | --- |
 | World, view and projection transform | Used | Keep |
 | Four lights, fog, near plane clipping | Used | Keep |
-| Skinning with up to eight bones | Hand written models only | Expand first |
-| Texture matrix fed by normals | In-mesh and caller-set shiny retained meshes | Keep |
+| Skinning with up to eight bones | Hand written models only; runtime auto-skinning rejected | Keep hand-written |
+| Texture matrix fed by normals | In-mesh and caller-set shiny retained meshes (including chains) | Keep |
 | 4 and 8 bit palettes | Overlay font and IA8 textures | Keep IA8 only; CI4/CI8 rejected |
-| 8 and 16 bit vertex components | 8 bit normals and bone weights in the world | Adopt |
+| 8 and 16 bit vertex components | 8 bit normals/weights; 16 bit positions and UVs on static retained meshes | Keep |
 | Strips | Terrain | Extend where measured |
 | Sprites | HUD, overlay and some rectangles | Extend to effects facing the screen |
 | Mipmaps | Unused | Trial, mostly for quality |
 | Morphing between vertex sets | Unused | Trial for interpolated vertices |
-| Ordered dithering | Unused | Trial, for quality |
+| Ordered dithering | Enabled (`GU_DITHER`, zero-mean 4x4 matrix) | Keep |
 | Bounding box test | Unused | Low priority |
 | Bezier and spline patches | Unused | No clear use here |
 | DXT textures | Unused | Avoid, see below |
@@ -92,11 +92,23 @@ one draw instead of four. Over ticks 300 to 5120:
 | Fresh, whole range | 15.49 ms | 15.01 ms |
 | Fresh, ticks 700 to 900 | 19.29 ms | 16.28 ms |
 
-Only seven models exist because each is listed by hand. A builder should
-recognise consecutive matrix and mesh pairs, group them by lighting and cull
-state, split them into sets of eight bones and place their textures in an
-atlas. Hit flashes, near plane crossings and limbs that swap meshes need the
-ordinary path as a fallback.
+Only seven models exist because each is listed by hand. A runtime builder was
+trialed in `chain_run` (merging repeated 3–8 and tight 4–8 limb sequences with
+<= 48 vertices per limb and <= 128² EDRAM atlases plus `RUNS_BONE` Replay
+patching), and **rejected** on physical PSP hardware (222 MHz GU Fast 16:9):
+
+| Scene | Without auto-skin | Broad (3–8, <= 256²) | Tight (4–8, <= 48 verts/limb, <= 128²) |
+| --- | ---: | ---: | ---: |
+| Bolse (`1100..2500`) | 21.47 ms, 0 missed, 342 KiB EDRAM | 22.18 ms, 1 missed, 776 KiB | 21.99 ms (+0.52 ms), 1 missed, 449 KiB |
+| Venom 1 (`300..1100`) | 18.32 ms, 0 missed, 300 KiB EDRAM | 18.88 ms, 1 missed, 820 KiB | 18.48 ms (+0.16 ms), 1 missed, 419 KiB |
+| Macbeth (`2500..4900`) | 24.85 ms (13.06/7.19) | 26.04 ms (13.90/7.42) | 25.67 ms (13.70/7.51) |
+
+The PSP GE evaluates all N bone matrices on every vertex even when weights are
+zero, multiplying GE T&L cost by N, while per-group atlases duplicate textures
+in EDRAM. Hand-authored skinned models win because they bypass
+`Animation_DrawSkeleton`, `gMasterDisp` emission and `dl_tidy` altogether and
+share curated atlases across small high-instance models. Keep hand-authored
+skinning and do not auto-skin arbitrary chains at runtime.
 
 ### 2. Generated coordinates for shiny meshes (done)
 
@@ -216,20 +228,29 @@ heavy blending first. In Solar the GE finished 0.8 ms late under full screen
 fire, which is a real GE limit and not a CPU one. Check the format of those
 textures before expecting a gain there.
 
-### 5. Compact vertices
+### 5. Compact vertices (done)
 
-| Vertex | Today | Compact |
+| Vertex | Before | Compact |
 | --- | ---: | ---: |
-| Lit, with colour | 28 bytes | 20, or 16 with 16 bit colour |
-| Position and coordinates | 20 bytes | 10 |
+| Lit, with colour (`PspGfxGuCompactLitVertex`) | 28 bytes | 20 bytes (-29%) |
+| Position and coordinates (`PspGfxGuCompactPosUvVertex`) | 20 bytes | 10 bytes (-50%) |
+| Colour / decal (`PspGfxGuCompactColorVertex`) | 24 bytes | 16 bytes (-33%) |
 
-N64 positions are already 16 bit, so the source data loses nothing. The GE
-divides them by 32768, so the model matrix has to carry that scale and lit
-meshes need a check that their normals still light correctly. Coordinates are
-unsigned and need an offset for each mesh.
+All static retained meshes now use `GU_VERTEX_16BIT | GU_TEXTURE_16BIT` in both
+Accurate and Fast. N64 positions (`s16`) and UVs (`s16` shifted by per-mesh
+`uvOrigin[2]` to `u16`) are lossless. The model matrix upper 3x3 is scaled by
+32768 via IEEE-754 exponent addition (`+15` on f24) on both Fresh and Replay
+(`RUNS_MODEL_16`), and near-plane clipped triangles (`partial_clip_group`)
+unpack compact vertices to float with `1/32768` scale so admitted and clipped
+triangles share the exact same model matrix and UV transform.
 
-This is a change to the mesh compiler and costs the frame nothing. Expect less
-memory traffic, not a large drop in CPU time.
+Combined with EDRAM `GU_PSM_4444` fire/smoke atlas (Fast) and caller
+`G_TEXTURE_GEN` inside `chain_run` (222 MHz GU Fast 16:9):
+
+- Late Macbeth (`2500..4900`): `25.59 -> 24.36 ms` (`-1.23 ms`), missed frames `19 -> 2`.
+- Solar (`300..1100`): `23.60 -> 21.62 ms` (`-1.98 ms`), missed frames `1 [719] -> 0`.
+- Bolse (`1100..2500`): `21.81 ms`, max `36.5 ms`, `0` missed, `retained_bytes 451 -> 431 KiB`.
+- Pictures across Macbeth, Andross (Fast 16:9, Accurate 16:9, Fast 4:3), and Venom 1 verified identical geometry, lighting, UVs and Replay.
 
 ### 6. Smaller trials
 
@@ -239,7 +260,9 @@ memory traffic, not a large drop in CPU time.
   Rotated ones still need triangles.
 - **Mipmaps.** They add a third to a texture and need a build step. Wrapped
   textures and atlases need care at the edges.
-- **Dithering.** The frame buffer is 16 bit. Check skies and fog for banding.
+- **Dithering (done).** Enabled `GU_DITHER` with a zero-mean 4x4 ordered matrix
+  (`[-2, +2]`) in `gfx_psp_gu_device.c`. Smooths 16-bit RGB565 sky, cloud and
+  fog gradients at zero CPU/GE cost.
 
 ## What not to conclude
 

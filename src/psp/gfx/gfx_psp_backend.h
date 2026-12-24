@@ -157,6 +157,7 @@ typedef struct {
     int pretransformed;
     int pointFilter;
     PspGfxViewportPolicy viewport;
+    u8 compactModel;
 } PspGfxDrawState;
 
 typedef struct {
@@ -313,6 +314,34 @@ typedef struct {
 
 typedef char PspGfxGuPosUvVertexLayoutCheck[(sizeof(PspGfxGuPosUvVertex) == 20 &&
     offsetof(PspGfxGuPosUvVertex, x) == 8) ? 1 : -1];
+
+typedef struct {
+    u16 u, v;
+    u32 color;
+    s8 nx, ny, nz, pad;
+    s16 x, y, z, pad2;
+} PspGfxGuCompactLitVertex;
+
+typedef char PspGfxGuCompactLitVertexLayoutCheck[(sizeof(PspGfxGuCompactLitVertex) == 20 &&
+    offsetof(PspGfxGuCompactLitVertex, color) == 4 && offsetof(PspGfxGuCompactLitVertex, nx) == 8 &&
+    offsetof(PspGfxGuCompactLitVertex, x) == 12) ? 1 : -1];
+
+typedef struct {
+    u16 u, v;
+    s16 x, y, z;
+} PspGfxGuCompactPosUvVertex;
+
+typedef char PspGfxGuCompactPosUvVertexLayoutCheck[(sizeof(PspGfxGuCompactPosUvVertex) == 10 &&
+    offsetof(PspGfxGuCompactPosUvVertex, x) == 4) ? 1 : -1];
+
+typedef struct {
+    u16 u, v;
+    u32 color;
+    s16 x, y, z, pad;
+} PspGfxGuCompactColorVertex;
+
+typedef char PspGfxGuCompactColorVertexLayoutCheck[(sizeof(PspGfxGuCompactColorVertex) == 16 &&
+    offsetof(PspGfxGuCompactColorVertex, color) == 4 && offsetof(PspGfxGuCompactColorVertex, x) == 8) ? 1 : -1];
 
 typedef struct {
     float scaleS, scaleT, offsetS, offsetT;

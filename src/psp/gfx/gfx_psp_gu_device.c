@@ -31,6 +31,13 @@
 #define PSP_GU_VIEWPORT_Z_SCALE 0x44
 #define PSP_GU_CLEAR_COLOR GU_RGBA(0, 0, 0, 255)
 
+static const ScePspIMatrix4 sPspGuDitherMatrix = {
+    { -2,  1, -1,  2 },
+    {  2, -1,  1, -2 },
+    { -1,  2, -2,  1 },
+    {  1, -2,  2, -1 },
+};
+
 static unsigned int sGuList[PSP_GU_LIST_WORDS] __attribute__((aligned(64)));
 // a replay writes after the fresh list because it calls runs from it
 static u32 sFreshWords = PSP_GU_LIST_WORDS;
@@ -287,6 +294,7 @@ int PspGfxGuDevice_Init(void) {
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDepthFunc(GU_GEQUAL);
     sceGuDepthRange(PSP_GU_DEPTH_NEAR, PSP_GU_DEPTH_FAR);
+    sceGuEnable(GU_DITHER);
     sceGuDisable(GU_CULL_FACE);
     sceGuDisable(GU_TEXTURE_2D);
     sceGuDisable(GU_ALPHA_TEST);
@@ -294,6 +302,8 @@ int PspGfxGuDevice_Init(void) {
     sceGuDisable(GU_FOG);
     sceGuDisable(GU_LIGHTING);
     sceGuDisable(GU_CLIP_PLANES);
+    sceGuSetDither(&sPspGuDitherMatrix);
+    sceGuEnable(GU_DITHER);
     sceGuDepthMask(GU_TRUE);
     sceGuPixelMask(0);
 
@@ -358,6 +368,7 @@ int PspGfxGuDevice_BeginFrame(int keepList) {
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDepthFunc(GU_GEQUAL);
     sceGuDepthRange(PSP_GU_DEPTH_NEAR, PSP_GU_DEPTH_FAR);
+    sceGuEnable(GU_DITHER);
     sceGuDisable(GU_TEXTURE_2D);
     sceGuDisable(GU_ALPHA_TEST);
     sceGuDisable(GU_BLEND);
@@ -365,6 +376,8 @@ int PspGfxGuDevice_BeginFrame(int keepList) {
     sceGuDisable(GU_LIGHTING);
     sceGuDisable(GU_CULL_FACE);
     sceGuDisable(GU_CLIP_PLANES);
+    sceGuSetDither(&sPspGuDitherMatrix);
+    sceGuEnable(GU_DITHER);
     sceGuDepthMask(GU_TRUE);
     sceGuPixelMask(0);
     sceGuClearDepth(PSP_GU_DEPTH_FAR);

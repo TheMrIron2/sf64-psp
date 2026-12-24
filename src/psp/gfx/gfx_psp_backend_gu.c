@@ -16,20 +16,25 @@ extern PspGfxGuBackendList* gu_list;
 
 u32* gPspGfxGuModelWords;
 
-static inline void psp_gfx_gu_write_model_inline(const float* modelview) {
+static inline u32 psp_gfx_gu_f24_word(u32 bits, u32 expAdd) {
+    return (bits & 0x7F800000U) ? ((bits >> 8) + expAdd) : (bits >> 8);
+}
+
+static inline void psp_gfx_gu_write_model_inline(const float* modelview, int compact) {
     const u32* src = (const u32*) modelview;
     u32* dst = (u32*) gu_list->current;
+    u32 expAdd = compact ? (15U << 15) : 0;
 
     dst[0] = 0x3A000000U;
-    dst[1] = 0x3B000000U | (src[0] >> 8);
-    dst[2] = 0x3B000000U | (src[1] >> 8);
-    dst[3] = 0x3B000000U | (src[2] >> 8);
-    dst[4] = 0x3B000000U | (src[4] >> 8);
-    dst[5] = 0x3B000000U | (src[5] >> 8);
-    dst[6] = 0x3B000000U | (src[6] >> 8);
-    dst[7] = 0x3B000000U | (src[8] >> 8);
-    dst[8] = 0x3B000000U | (src[9] >> 8);
-    dst[9] = 0x3B000000U | (src[10] >> 8);
+    dst[1] = 0x3B000000U | psp_gfx_gu_f24_word(src[0], expAdd);
+    dst[2] = 0x3B000000U | psp_gfx_gu_f24_word(src[1], expAdd);
+    dst[3] = 0x3B000000U | psp_gfx_gu_f24_word(src[2], expAdd);
+    dst[4] = 0x3B000000U | psp_gfx_gu_f24_word(src[4], expAdd);
+    dst[5] = 0x3B000000U | psp_gfx_gu_f24_word(src[5], expAdd);
+    dst[6] = 0x3B000000U | psp_gfx_gu_f24_word(src[6], expAdd);
+    dst[7] = 0x3B000000U | psp_gfx_gu_f24_word(src[8], expAdd);
+    dst[8] = 0x3B000000U | psp_gfx_gu_f24_word(src[9], expAdd);
+    dst[9] = 0x3B000000U | psp_gfx_gu_f24_word(src[10], expAdd);
     dst[10] = 0x3B000000U | (src[12] >> 8);
     dst[11] = 0x3B000000U | (src[13] >> 8);
     dst[12] = 0x3B000000U | (src[14] >> 8);
@@ -540,7 +545,7 @@ static void psp_gfx_gu_prepare_native_fog(const PspGfxDrawState* state) {
     sPspGfxGuState.fogValid = 1;
 }
 
-static void psp_gfx_gu_set_matrices(const PspGfxDrawState* state, const float* modelview) {
+static void psp_gfx_gu_set_matrices(const PspGfxDrawState* state, const float* modelview, int compactModel) {
     int identity = state->pretransformed || (state->projectionMatrix == NULL);
 
     if (!sPspGfxGuState.matrixValid || (sPspGfxGuState.projectionIdentity != identity) ||
@@ -556,7 +561,11 @@ static void psp_gfx_gu_set_matrices(const PspGfxDrawState* state, const float* m
         sceGuSetMatrix(GU_VIEW, &sPspGfxGuIdentityMatrix);
     }
     if (!sPspGfxGuState.matrixValid || (sPspGfxGuState.viewModelIdentity != (modelview == NULL))) {
-        sceGuSetMatrix(GU_MODEL, modelview != NULL ? (const ScePspFMatrix4*) modelview : &sPspGfxGuIdentityMatrix);
+        if (modelview != NULL && compactModel) {
+            psp_gfx_gu_write_model_inline(modelview, 1);
+        } else {
+            sceGuSetMatrix(GU_MODEL, modelview != NULL ? (const ScePspFMatrix4*) modelview : &sPspGfxGuIdentityMatrix);
+        }
     }
     sPspGfxGuState.projectionIdentity = identity;
     sPspGfxGuState.projectionMatrix = state->projectionMatrix;
@@ -802,7 +811,7 @@ static int psp_gfx_gu_prepare_colored_draw_with_model(const PspGfxDrawState* sta
         sPspGfxGuState.texUvCustom = 0;
     }
 
-    psp_gfx_gu_set_matrices(state, modelview);
+    psp_gfx_gu_set_matrices(state, modelview, 0);
     psp_gfx_gu_set_capability(GU_DEPTH_TEST, state->depthTest, &sPspGfxGuState.depthTestEnabled);
     if (state->depthTest && (!sPspGfxGuState.depthFunctionValid ||
                              (sPspGfxGuState.depthFunction != PSP_GFX_GU_DEPTH_FUNC))) {
@@ -1106,20 +1115,22 @@ void PspGfxBackendGu_BeginRun(void) {
 
 void PspGfxBackendGu_PatchMatrix(u32* words, const float* matrix, float depthBias, u32 command) {
     const u32* src = (const u32*) matrix;
+    u32 expAdd = (command & 1U) ? (15U << 15) : 0;
     union {
         float f;
         u32 u;
     } z = { matrix[14] + depthBias };
 
-    words[0] = command | (src[0] >> 8);
-    words[1] = command | (src[1] >> 8);
-    words[2] = command | (src[2] >> 8);
-    words[3] = command | (src[4] >> 8);
-    words[4] = command | (src[5] >> 8);
-    words[5] = command | (src[6] >> 8);
-    words[6] = command | (src[8] >> 8);
-    words[7] = command | (src[9] >> 8);
-    words[8] = command | (src[10] >> 8);
+    command &= ~1U;
+    words[0] = command | psp_gfx_gu_f24_word(src[0], expAdd);
+    words[1] = command | psp_gfx_gu_f24_word(src[1], expAdd);
+    words[2] = command | psp_gfx_gu_f24_word(src[2], expAdd);
+    words[3] = command | psp_gfx_gu_f24_word(src[4], expAdd);
+    words[4] = command | psp_gfx_gu_f24_word(src[5], expAdd);
+    words[5] = command | psp_gfx_gu_f24_word(src[6], expAdd);
+    words[6] = command | psp_gfx_gu_f24_word(src[8], expAdd);
+    words[7] = command | psp_gfx_gu_f24_word(src[9], expAdd);
+    words[8] = command | psp_gfx_gu_f24_word(src[10], expAdd);
     words[9] = command | (src[12] >> 8);
     words[10] = command | (src[13] >> 8);
     words[11] = command | (z.u >> 8);
@@ -1239,11 +1250,11 @@ static __attribute__((noinline)) int psp_gfx_gu_begin_mesh_draw_slow(const PspGf
     if (sPspGfxGuState.matrixValid && !state->pretransformed && !sPspGfxGuState.projectionIdentity &&
         sPspGfxGuState.projectionMatrix == state->projectionMatrix &&
         sPspGfxGuState.projectionSerial == state->projectionSerial) {
-        psp_gfx_gu_write_model_inline(modelview);
+        psp_gfx_gu_write_model_inline(modelview, state->compactModel);
         sPspGfxGuState.viewModelIdentity = 0;
     } else {
         sPspGfxGuState.viewModelIdentity = -1;
-        psp_gfx_gu_set_matrices(state, modelview);
+        psp_gfx_gu_set_matrices(state, modelview, state->compactModel);
         gPspGfxGuModelWords = (u32*) gu_list->current - 12;
     }
     psp_gfx_gu_set_capability(GU_DEPTH_TEST, state->depthTest, &sPspGfxGuState.depthTestEnabled);
@@ -1312,7 +1323,7 @@ int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* mod
                              sPspGfxGuState.fogColorF[1] == state->fogColor[1] &&
                              sPspGfxGuState.fogColorF[2] == state->fogColor[2] &&
                              sPspGfxGuState.fogColorF[3] == state->fogColor[3]))) {
-            psp_gfx_gu_write_model_inline(modelview);
+            psp_gfx_gu_write_model_inline(modelview, state->compactModel);
             if (lighting && (!sPspGfxGuState.meshLightingValid || !lighting->serial ||
                              sPspGfxGuState.meshLightingSerial != lighting->serial)) {
                 psp_gfx_gu_set_mesh_lighting(lighting);

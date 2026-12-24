@@ -64,16 +64,17 @@ typedef struct {
 } PspGfxRetainedSpanCache;
 
 typedef struct {
-    const PspGfxGuLitVertex* geVertices;
-    const PspGfxGuLitVertex* opaqueGeVertices;
-    const PspGfxVertex* colorVertices;
+    const PspGfxGuCompactLitVertex* geVertices;
+    const PspGfxGuCompactLitVertex* opaqueGeVertices;
+    const PspGfxGuCompactColorVertex* colorVertices;
     const PspGfxRetainedCpuVertex* cpuVertices;
-    const PspGfxGuPosUvVertex* posUvVertices;
-    const PspGfxVertex* decalVertices;
+    const PspGfxGuCompactPosUvVertex* posUvVertices;
+    const PspGfxGuCompactColorVertex* decalVertices;
     PspGfxRetainedSpanCache* spanCache;
     n64psp_mesh_material exitMaterial;
     float boundsCenter[3];
     float boundsExtent[3];
+    s16 uvOrigin[2];
     u16 count;
     u8 support, palette;
     u8 hasZeroNormal, hasVertexAlpha;
@@ -84,11 +85,11 @@ typedef struct {
     n64psp_mesh_span spans[];
 } PspGfxRetainedProgram;
 extern PspGfxRetainedProgram* sRetainedPrograms[PSP_RETAINED_CACHE_SLOTS];
-const PspGfxGuLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaqueAlpha);
-const PspGfxVertex* PspGfxRetainedSource_GetColorVertices(u32 slot);
+const PspGfxGuCompactLitVertex* PspGfxRetainedSource_GetGeVertices(u32 slot, int opaqueAlpha);
+const PspGfxGuCompactColorVertex* PspGfxRetainedSource_GetColorVertices(u32 slot);
 const PspGfxRetainedCpuVertex* PspGfxRetainedSource_GetCpuVertices(u32 slot);
-const PspGfxGuPosUvVertex* PspGfxRetainedSource_GetPosUvVertices(u32 slot);
-const PspGfxVertex* PspGfxRetainedSource_GetDecalVertices(u32 slot);
+const PspGfxGuCompactPosUvVertex* PspGfxRetainedSource_GetPosUvVertices(u32 slot);
+const PspGfxGuCompactColorVertex* PspGfxRetainedSource_GetDecalVertices(u32 slot);
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
 extern const char* const sRetainedExperimentNames[PSP_RETAINED_CACHE_SLOTS];
 extern const u8 sRetainedExperimentOnly[PSP_RETAINED_CACHE_SLOTS];
