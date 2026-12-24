@@ -4,6 +4,7 @@
 #include "assets/ast_logo.h"
 #include "mods.h"
 #ifdef TARGET_PSP
+#include "src/psp/dl_tidy.h"
 #include "src/psp/frame_interpolation.h"
 #include "src/psp/profiler.h"
 #include "src/psp/renderer.h"
@@ -655,6 +656,7 @@ void Game_Update(void) {
 
 #ifdef TARGET_PSP
         PspFrameInterpolation_SetWorldScope(false);
+        gMasterDisp = PspDisplayList_Tidy(gGfxPool->masterDL, gMasterDisp);
 #endif
         partialFill = false;
 

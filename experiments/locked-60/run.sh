@@ -37,7 +37,7 @@ for arg in "$@"; do
     printf '%s\n' version=2 "graphics_backend=$backend" "graphics_quality=$quality" audio_mode=async \
         ge_lighting=powered ge_side_clip=off ge_persistent_vertices=on > "$app/sf64-settings.cfg"
     echo "$scene$flags ${first:-} ${last:-} ${level:-} ${start:-}" > "$host/frame-pacing-mode.txt"
-    rm -f "$host"/{frame-pacing.bin,frame-pacing.done,samples.bin,scan.bin} "$host"/ge-view-*.rgb565
+    rm -f "$host"/{frame-pacing.bin,frame-pacing.done,samples.bin,scan.bin,stream.bin} "$host"/ge-view-*.rgb565
     timeout 15 pspsh -e './frame-pacing/starfox64.psp.prx' > "$arm/launch.log" 2>&1
     for ((i = 0; i < ${PACE_TIMEOUT:-260}; i++)); do
         [[ -s $host/frame-pacing.done ]] && break
@@ -45,7 +45,7 @@ for arg in "$@"; do
     done
     [[ -s $host/frame-pacing.done ]] || { echo "$arg timed out"; continue; }
     sleep 1
-    for f in "$host"/{frame-pacing.bin,frame-pacing.done,samples.bin,scan.bin} "$host"/ge-view-*.rgb565; do
+    for f in "$host"/{frame-pacing.bin,frame-pacing.done,samples.bin,scan.bin,stream.bin} "$host"/ge-view-*.rgb565; do
         [[ -e $f ]] && mv "$f" "$arm/"
     done
     echo "$arm $(grep -E '^(lit_[0-9]|list_[a-z]*|mesh_refused|run_[a-z]*|placed_draws|edram_used|chain_[0-9]|samples|sampler|end_tick|starvations|audio_errors)' "$arm/frame-pacing.done" | tr '\n' ' ')"

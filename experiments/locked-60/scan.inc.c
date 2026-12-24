@@ -132,6 +132,27 @@ static int Sixty_Note(unsigned at, unsigned event, unsigned a, unsigned c, unsig
 }
 
 // the level under test and the distance it starts from
+// one address of the module comes first so the names can be found
+void Sixty_Stream(const Gfx* dl) {
+    static int done;
+    u32 base[2] = { (u32) (uintptr_t) Pace_BootLevel, (u32) (uintptr_t) dl };
+    FILE* file;
+
+    if (!gPaceActive || done || !(sPaceOptions & 256) || !(sPaceLast & 1)) return;
+    done = 1;
+    file = fopen("host0:/stream.bin", "wb");
+    if (!file) return;
+    fwrite(base, sizeof(base), 1, file);
+    while (dl) {
+        const Gfx* end = dl;
+
+        while (end->words.w0 >> 24 != (u8) G_ENDDL && end->words.w0 != ((u32) (u8) G_DL << 24 | G_DL_NOPUSH << 16)) end++;
+        fwrite(dl, sizeof(Gfx), end + 1 - dl, file);
+        dl = end->words.w0 >> 24 == (u8) G_ENDDL ? NULL : (const Gfx*) (uintptr_t) end->words.w1;
+    }
+    fclose(file);
+}
+
 int Sixty_Level(int* start) {
     *start = sSixtyStart;
     return sPaceMode == 'N' ? sSixtyLevel : -1;

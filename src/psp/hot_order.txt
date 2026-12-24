@@ -168,6 +168,9 @@ Background_UnionBounds
 Main_GetNewTasks
 Play_UpdateDynaFloor
 Aquas_JellyfishCurrent_Wave
+PspDisplayList_Tidy
+tidy_flush_pending
+tidy_states
 
 # audio
 psp_audio_me_record_range

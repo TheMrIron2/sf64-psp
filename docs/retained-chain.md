@@ -264,6 +264,7 @@ What did not work:
 - **Skipping setups that change nothing.** Limbs often repeat a setup list that
   leaves the state as it was. Checking for that saved 0.2 ms on Fresh, cost
   0.3 ms on each Replay and raised missed frames from 5 to 9.
+  Removing them [once per tick](display-list-tidy.md) does work.
 - **Drawing batches again on Replay.** A region that cannot be reused also ends
   the run around it, so the next region is walked again too. A few arcs cost up
   to 3 ms. Anything added to the chain should be patchable.

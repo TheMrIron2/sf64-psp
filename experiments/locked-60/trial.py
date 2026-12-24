@@ -241,3 +241,11 @@ edit("fox_aq", ("    Animation_DrawSkeleton(3, aAqBacoonSkel, this->vwork, Aquas
     Animation_DrawSkeleton(3, aAqBacoonSkel, this->vwork, Aquas_AqBacoon_OverrideLimbDraw, Aquas_AqBacoon_PostLimbDraw,
 """))
 edit("gfx_psp_retained_mesh.inc", ("    if (program->texgen && (!lighting ||", "    int Sixty_Level(int* start);\n    int texgenStart = 0;\n    Sixty_Level(&texgenStart);\n    if (program->texgen && ((texgenStart & 1) || !lighting ||"))
+
+# a level scan with an odd last tick writes the commands of its first fresh image to stream.bin
+edit("gfx_psp_dl", ("    psp_gfx_dl_reset_context(ctx);\n    ctx->taskIndex = taskIndex;\n",
+                    "    psp_gfx_dl_reset_context(ctx);\n    ctx->taskIndex = taskIndex;\n    Sixty_Stream(dl);\n"),
+     ("unsigned gPlacedDraws;", "void Sixty_Stream(const Gfx* dl);\nunsigned gPlacedDraws;"))
+
+# bit 12 keeps the state commands that change nothing
+edit("fox_game", ("        gMasterDisp = PspDisplayList_Tidy(", "        if (!(Pace_ActorOptions() & (1u << 12))) gMasterDisp = PspDisplayList_Tidy("))
