@@ -893,6 +893,32 @@ static void psp_gfx_gu_texture_decode_ia8(const PspGfxTextureRequest* request, u
         }
         return;
     }
+    if (!(uploadWidth & 3U) && !(uploadHeight & 7U)) {
+        u16 sourceX[PSP_GFX_GU_TEXTURE_MAX_DIMENSION];
+        const u8* pixels = (const u8*) request->pixels;
+
+        for (x = 0; x < uploadWidth; x++) {
+            sourceX[x] = (u16) psp_gfx_gu_texture_mirror_source_coord(x, request->width, request->mirrorS);
+        }
+        for (y = 0; y < uploadHeight; y++) {
+            const u8* row = pixels + psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) *
+                                         request->width;
+            u32* out = (u32*) output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 4U;
+
+            for (x = 0; x < uploadWidth; x += 4, out += 32) {
+                u8 p0 = row[sourceX[x]];
+                u8 p1 = row[sourceX[x + 1]];
+                u8 p2 = row[sourceX[x + 2]];
+                u8 p3 = row[sourceX[x + 3]];
+
+                out[0] = rgb[p0 >> 4] | alpha[p0 & 15U];
+                out[1] = rgb[p1 >> 4] | alpha[p1 & 15U];
+                out[2] = rgb[p2 >> 4] | alpha[p2 & 15U];
+                out[3] = rgb[p3 >> 4] | alpha[p3 & 15U];
+            }
+        }
+        return;
+    }
     while ((1U << log2UploadByteWidth) < (uploadWidth * 4U)) {
         log2UploadByteWidth++;
     }
@@ -1005,6 +1031,67 @@ static __attribute__((noinline)) void psp_gfx_gu_texture_decode_5551(
     }
     for (x = 0; x < uploadWidth; x++) {
         sourceX[x] = (u16) psp_gfx_gu_texture_mirror_source_coord(x, request->width, request->mirrorS);
+    }
+    if (uploadWidth >= 8U && !(uploadWidth & 7U)) {
+        if (indexed) {
+            const u8* pixels = (const u8*) request->pixels;
+
+            for (y = 0; y < uploadHeight; y++) {
+                const u32 first =
+                    psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;
+                u16* row = uploadWidth <= 8U ? output + y * uploadWidth
+                                             : output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 8U;
+
+                for (x = 0; x < uploadWidth; x += 8, row += tileStep) {
+                    const u16* sx = &sourceX[x];
+
+                    for (i = 0; i < 8U; i++) {
+                        const u32 at = first + sx[i];
+                        const u8 pair = pixels[at >> 1];
+
+                        row[i] = palette[(at & 1U) ? (pair & 15U) : (pair >> 4)];
+                    }
+                }
+            }
+        } else if (!premultiply) {
+            for (y = 0; y < uploadHeight; y++) {
+                const u32 first =
+                    psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;
+                u16* row = uploadWidth <= 8U ? output + y * uploadWidth
+                                             : output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 8U;
+
+                for (x = 0; x < uploadWidth; x += 8, row += tileStep) {
+                    const u16* sx = &sourceX[x];
+
+                    for (i = 0; i < 8U; i++) {
+                        const u16 color = psp_gfx_gu_texture_read_u16(request->pixels, first + sx[i]);
+
+                        row[i] = (u16) (sPspGfxGuTextureRedGreen[color >> 6] |
+                                        sPspGfxGuTextureBlueAlpha[color & 63U]);
+                    }
+                }
+            }
+        } else {
+            for (y = 0; y < uploadHeight; y++) {
+                const u32 first =
+                    psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;
+                u16* row = uploadWidth <= 8U ? output + y * uploadWidth
+                                             : output + (y >> 3) * uploadWidth * 8U + (y & 7U) * 8U;
+
+                for (x = 0; x < uploadWidth; x += 8, row += tileStep) {
+                    const u16* sx = &sourceX[x];
+
+                    for (i = 0; i < 8U; i++) {
+                        const u16 color = psp_gfx_gu_texture_read_u16(request->pixels, first + sx[i]);
+
+                        row[i] = !(color & 1U) ? 0
+                                               : (u16) (sPspGfxGuTextureRedGreen[color >> 6] |
+                                                        sPspGfxGuTextureBlueAlpha[color & 63U]);
+                    }
+                }
+            }
+        }
+        return;
     }
     for (y = 0; y < uploadHeight; y++) {
         const u32 first = psp_gfx_gu_texture_mirror_source_coord(y, request->height, request->mirrorT) * request->width;

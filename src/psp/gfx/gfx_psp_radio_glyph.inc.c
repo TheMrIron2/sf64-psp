@@ -17,10 +17,6 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_submit_radio_glyphs(PspGf
                    (!ctx->hudWidgetActive || (ctx->hudWidget.scale_x > 0.0f && ctx->hudWidget.scale_y > 0.0f));
 
     psp_gfx_dl_set_radio_glyph_tile(ctx, glyph);
-    if (sRadioGlyphLookupAttempted && PspGfxTextureHandle_IsValid(sRadioGlyphTexture.handle) &&
-        !PspGfxGuTexture_IsHandleValid(sRadioGlyphTexture.handle)) {
-        sRadioGlyphLookupAttempted = 0;
-    }
     if (!psp_gfx_dl_radio_glyph(ctx, &s, &t, &atlas)) {
         u32 xy = record->words.w1;
         s32 x = (xy >> 16) * 4;

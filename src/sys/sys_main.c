@@ -435,7 +435,7 @@ static void Graphics_UpdateAudio(void) {
 static s32 Graphics_SimulateEarly(u32 busyUs) {
     static s32 sEarly;
 
-    sEarly = busyUs > (sEarly ? 18000u : 22000u);
+    sEarly = busyUs > (sEarly ? 12000u : 14000u);
     return sEarly;
 }
 

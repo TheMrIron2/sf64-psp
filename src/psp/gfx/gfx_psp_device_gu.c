@@ -5,6 +5,7 @@
 #include "src/psp/gfx/gfx_psp_gu_device.h"
 #include "src/psp/gfx/gfx_psp_gu_texture.h"
 #include "src/psp/gfx/gfx_psp_titania.h"
+#include "src/psp/hud_gauges.h"
 
 int PspGfxDeviceGu_Init(void) {
     if (!PspGfxGuDevice_Init()) {
@@ -16,6 +17,7 @@ int PspGfxDeviceGu_Init(void) {
     }
     PspGfxGu_InitFireSmokeAtlas();
     PspGfxDl_InitRadioAtlas();
+    PspHudGauges_Init();
     return 1;
 }
 

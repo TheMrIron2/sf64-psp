@@ -784,6 +784,63 @@ typedef struct {
 static PspGfxRetainedEnvCache sRetainedEnvCache[PSP_RETAINED_ENV_CACHE_SIZE];
 static u32 sRetainedEnvCacheNext;
 
+#define PSP_RETAINED_ALT_SPAN_CACHE_SIZE 128U
+
+typedef struct {
+    const n64psp_mesh_span* span;
+    PspGfxRetainedSpanCache entry;
+} PspGfxRetainedAltSpan;
+
+static PspGfxRetainedAltSpan sRetainedAltSpans[PSP_RETAINED_ALT_SPAN_CACHE_SIZE];
+
+static inline u32 psp_gfx_dl_retained_alt_slot(const n64psp_mesh_span* span, u32 otherModeL, u32 otherModeH,
+                                               u32 combineMode, u32 combineUsesTextureAlpha,
+                                               s32 scaleS, s32 scaleT) {
+    u32 h = (u32) ((uintptr_t) span >> 4) ^ otherModeL ^ (otherModeH >> 10) ^
+            ((combineMode | (combineUsesTextureAlpha << 8)) * 2654435761U) ^ (u32) scaleS ^ ((u32) scaleT << 7);
+    return (h ^ (h >> 7) ^ (h >> 14)) & (PSP_RETAINED_ALT_SPAN_CACHE_SIZE - 1U);
+}
+
+static inline const PspGfxRetainedSpanCache* psp_gfx_dl_retained_alt_find(
+    const n64psp_mesh_span* span, u32 otherModeL, u32 otherModeH, u32 combineMode,
+    u32 combineUsesTextureAlpha, s32 scaleS, s32 scaleT) {
+    u32 base = psp_gfx_dl_retained_alt_slot(span, otherModeL, otherModeH, combineMode,
+                                            combineUsesTextureAlpha, scaleS, scaleT);
+    u32 way;
+
+    for (way = 0; way < 2; way++) {
+        const PspGfxRetainedAltSpan* alt = &sRetainedAltSpans[base ^ way];
+        const PspGfxRetainedSpanCache* sc = &alt->entry;
+
+        if (alt->span == span && sc->valid && sc->otherModeL == otherModeL && sc->otherModeH == otherModeH &&
+            sc->combineMode == (u8) combineMode &&
+            sc->combineUsesTextureAlpha == (u8) combineUsesTextureAlpha &&
+            sc->scaleS == scaleS && sc->scaleT == scaleT) {
+            return sc;
+        }
+    }
+    return NULL;
+}
+
+static void psp_gfx_dl_retained_alt_store(const n64psp_mesh_span* span, const PspGfxRetainedSpanCache* sc) {
+    u32 base = psp_gfx_dl_retained_alt_slot(span, sc->otherModeL, sc->otherModeH, sc->combineMode,
+                                            sc->combineUsesTextureAlpha, sc->scaleS, sc->scaleT);
+    u32 slot = base;
+
+    if (sRetainedAltSpans[base].span != NULL &&
+        !(sRetainedAltSpans[base].span == span &&
+          sRetainedAltSpans[base].entry.otherModeL == sc->otherModeL &&
+          sRetainedAltSpans[base].entry.otherModeH == sc->otherModeH &&
+          sRetainedAltSpans[base].entry.combineMode == sc->combineMode &&
+          sRetainedAltSpans[base].entry.combineUsesTextureAlpha == sc->combineUsesTextureAlpha &&
+          sRetainedAltSpans[base].entry.scaleS == sc->scaleS &&
+          sRetainedAltSpans[base].entry.scaleT == sc->scaleT)) {
+        slot = base ^ 1U;
+    }
+    sRetainedAltSpans[slot].span = span;
+    sRetainedAltSpans[slot].entry = *sc;
+}
+
 typedef struct {
     int valid;
     int requestedFog;
@@ -891,6 +948,14 @@ static __attribute__((noinline)) const PspGfxGuMeshUv* psp_gfx_dl_retained_span_
             ec->wrapT = (u8) state->wrapT;
             ec->valid = 1;
         } else {
+            if (sc->valid &&
+                (sc->otherModeL != ctx->otherModeL || sc->otherModeH != liveOtherModeH ||
+                 sc->combineMode != (u8) ctx->combineMode ||
+                 sc->combineUsesTextureAlpha != (u8) ctx->combineUsesTextureAlpha ||
+                 sc->scaleS != ctx->textureScaleS || sc->scaleT != ctx->textureScaleT)) {
+                // keep the displaced state so meshes drawn under two setups do not thrash
+                psp_gfx_dl_retained_alt_store(span, sc);
+            }
             sc->handle = state->texture;
             sc->palette = livePalette;
             sc->uv = *uvTransform;
@@ -1107,32 +1172,44 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
                     if (!skippedMaterial) skippedMaterial = (int) i + 1;
                     hit = 1;
                 }
-            } else if (sc->valid &&
-                       sc->otherModeL == ctx->otherModeL && sc->otherModeH == liveOtherModeH &&
-                       sc->combineMode == (u8) ctx->combineMode &&
-                       sc->combineUsesTextureAlpha == (u8) ctx->combineUsesTextureAlpha &&
-                       sc->scaleS == (sc->ownScale ? sc->ownScaleS : ctx->textureScaleS) &&
-                       sc->scaleT == (sc->ownScale ? sc->ownScaleT : ctx->textureScaleT) &&
-                       (!sc->needsExternalPalette ||
-                        (livePalette != NULL && sc->palette == livePalette &&
-                         (!(span->material.flags & N64PSP_MESH_LOAD_PALETTE) ||
-                          psp_gfx_dl_resolve_ptr(ctx, span->material.palette_image) == NULL))) &&
-                       PspGfxGuTexture_IsHandleValid(sc->handle)) {
-                state.texture = sc->handle;
-                state.textureEnv = (PspGfxTextureEnv) sc->textureEnv;
-                state.textureEnvColor = (state.textureEnv == PSP_GFX_TEX_BLEND)
-                                            ? psp_gfx_dl_primitive_rgb_texture_env_color(ctx)
-                                            : 0;
-                state.wrapS = (PspGfxTextureWrap) sc->wrapS;
-                state.wrapT = (PspGfxTextureWrap) sc->wrapT;
-                state.alphaTest = sc->alphaTest;
-                state.blend = sc->blend;
-                state.premultiplied = sc->premultiplied;
-                state.pointFilter = sc->pointFilter;
-                uvTransform = sc->uv;
-                uv = &uvTransform;
-                if (!skippedMaterial) skippedMaterial = (int) i + 1;
-                hit = 1;
+            } else {
+                const PspGfxRetainedSpanCache* matched = NULL;
+                s32 wantScaleS = sc->ownScale ? sc->ownScaleS : ctx->textureScaleS;
+                s32 wantScaleT = sc->ownScale ? sc->ownScaleT : ctx->textureScaleT;
+
+                if (sc->valid && sc->otherModeL == ctx->otherModeL && sc->otherModeH == liveOtherModeH &&
+                    sc->combineMode == (u8) ctx->combineMode &&
+                    sc->combineUsesTextureAlpha == (u8) ctx->combineUsesTextureAlpha &&
+                    sc->scaleS == wantScaleS && sc->scaleT == wantScaleT) {
+                    matched = sc;
+                } else if (!sc->needsExternalPalette) {
+                    matched = psp_gfx_dl_retained_alt_find(span, ctx->otherModeL, liveOtherModeH,
+                                                           (u32) ctx->combineMode,
+                                                           (u32) ctx->combineUsesTextureAlpha,
+                                                           wantScaleS, wantScaleT);
+                }
+                if (matched &&
+                    (!matched->needsExternalPalette ||
+                     (livePalette != NULL && matched->palette == livePalette &&
+                      (!(span->material.flags & N64PSP_MESH_LOAD_PALETTE) ||
+                       psp_gfx_dl_resolve_ptr(ctx, span->material.palette_image) == NULL))) &&
+                    PspGfxGuTexture_IsHandleValid(matched->handle)) {
+                    state.texture = matched->handle;
+                    state.textureEnv = (PspGfxTextureEnv) matched->textureEnv;
+                    state.textureEnvColor = (state.textureEnv == PSP_GFX_TEX_BLEND)
+                                                ? psp_gfx_dl_primitive_rgb_texture_env_color(ctx)
+                                                : 0;
+                    state.wrapS = (PspGfxTextureWrap) matched->wrapS;
+                    state.wrapT = (PspGfxTextureWrap) matched->wrapT;
+                    state.alphaTest = matched->alphaTest;
+                    state.blend = matched->blend;
+                    state.premultiplied = matched->premultiplied;
+                    state.pointFilter = matched->pointFilter;
+                    uvTransform = matched->uv;
+                    uv = &uvTransform;
+                    if (!skippedMaterial) skippedMaterial = (int) i + 1;
+                    hit = 1;
+                }
             }
         }
         if (!hit) {

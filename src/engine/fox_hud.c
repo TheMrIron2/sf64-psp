@@ -742,11 +742,17 @@ void HUD_VenomTitleCard_Draw(void) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_76);
         gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
 
+#ifdef TARGET_PSP
+        // the whole title card fits one upload
+        Lib_TextureRect_IA8(&gMasterDisp, sVenomTitleCardDLs[i], sVenomTitleCardWidths[i], 19,
+                            sVenomTitleCardHeights[i], sVenomTitleCardxPos[i] - 28.0f, 1.0f, 1.0f);
+#else
         for (j = 0; j < 19; j++) {
             Lib_TextureRect_IA8(&gMasterDisp, sVenomTitleCardDLs[i] + (sVenomTitleCardWidths[i] * j),
                                 sVenomTitleCardWidths[i], 1, sVenomTitleCardHeights[i],
                                 sVenomTitleCardxPos[i] + j - 28.0f, 1.0f, 1.0f);
         }
+#endif
     }
 }
 
@@ -823,11 +829,17 @@ void HUD_TitleCard_Draw(f32 x, f32 y) {
         HUD_VenomTitleCard_Draw();
     }
 
+#ifdef TARGET_PSP
+    // the whole title card fits one upload
+    Lib_TextureRect_IA8(&gMasterDisp, sLevelTitleCard[levelIdx].titleCardTex, sLevelTitleCard[levelIdx].titleCardWidth,
+                        sLevelTitleCard[levelIdx].titleCardHeight, x2, y2, 1.0f, 1.0f);
+#else
     for (i = 0; i < sLevelTitleCard[levelIdx].titleCardHeight; i++) {
         Lib_TextureRect_IA8(&gMasterDisp,
                             sLevelTitleCard[levelIdx].titleCardTex + (sLevelTitleCard[levelIdx].titleCardWidth * i),
                             sLevelTitleCard[levelIdx].titleCardWidth, 1, x2, y2 + i, 1.0f, 1.0f);
     }
+#endif
 
     if ((gSavedObjectLoadIndex == 0) && (gAllRangeCheckpoint == 0) && (gCurrentLevel != LEVEL_VENOM_ANDROSS) &&
         (gCurrentLevel != LEVEL_TRAINING)) {
@@ -1021,36 +1033,52 @@ void HUD_DrawLevelClearScreen(void) {
     switch (levelClearState) {
         case LEVEL_CLEAR_STATE_1:
             if (missionStatus != MISSION_COMPLETE) {
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, aTextPLISHED, 136, 23, x + 50.0f, y + 50.0f, 1.0f, 1.0f);
+#else
                 for (i = 0; i < 11; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp, aTextPLISHED + (136 * 2 * i), 136, 2, x + 50.0f,
                                         y + 50.0f + (2 * i), 1.0f, 1.0f);
                 }
                 Lib_TextureRect_IA8(&gMasterDisp, aTextPLISHED + (136 * 2 * i), 136, 1, x + 50.0f, y + 50.0f + (2 * i),
                                     1.0f, 1.0f);
+#endif
             } else {
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, aTextLETE, 80, 21, x + 66.0f, y + 50.0f, 1.0f, 1.0f);
+#else
                 for (i = 0; i < 10; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp, aTextLETE + (80 * 2 * i), 80, 2, x + 66.0f, y + 50.0f + (2 * i),
                                         1.0f, 1.0f);
                 }
                 Lib_TextureRect_IA8(&gMasterDisp, aTextLETE + (80 * 2 * i), 80, 1, x + 66.0f, y + 50.0f + (2 * i), 1.0f,
                                     1.0f);
+#endif
             }
 
         case LEVEL_CLEAR_STATE_2:
             if (missionStatus != MISSION_COMPLETE) {
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, aTextACCOM, 120, 23, x - 62.0f, y + 50.0f, 1.0f, 1.0f);
+#else
                 for (i = 0; i < 11; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp, aTextACCOM + (120 * 2 * i), 120, 2, x - 62.0f,
                                         y + 50.0f + (2 * i), 1.0f, 1.0f);
                 }
                 Lib_TextureRect_IA8(&gMasterDisp, aTextACCOM + (120 * 2 * i), 120, 1, x - 62.0f, y + 50.0f + (2 * i),
                                     1.0f, 1.0f);
+#endif
             } else {
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, aTextCOMP, 96, 23, x - 22.0f, y + 50.0f, 1.0f, 1.0f);
+#else
                 for (i = 0; i < 11; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp, aTextCOMP + (96 * 2 * i), 96, 2, x - 22.0f, y + 50.0f + (2 * i),
                                         1.0f, 1.0f);
                 }
                 Lib_TextureRect_IA8(&gMasterDisp, aTextCOMP + (96 * 2 * i), 96, 1, x - 22.0f, y + 50.0f + (2 * i), 1.0f,
                                     1.0f);
+#endif
             }
 
         case LEVEL_CLEAR_STATE_3:
@@ -1194,12 +1222,17 @@ void HUD_TeammateStatus_Draw(void) {
             gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
         }
 
+#ifdef TARGET_PSP
+        // the whole portrait fits one upload and shares the cache entry with radio
+        Lib_TextureRect_RGBA16(&gMasterDisp, portraitTex[j + 1], 44, 44, x[j][0], y[j][0], 1.0f, 1.0f);
+#else
         for (i = 0; i < 2; i++) {
             Lib_TextureRect_RGBA16(&gMasterDisp, portraitTex[j + 1] + (44 * 20 * i), 44, 20, x[j][0],
                                    y[j][0] + (f32) (20 * i), 1.0f, 1.0f);
         }
         Lib_TextureRect_RGBA16(&gMasterDisp, portraitTex[j + 1] + (44 * 20 * 2), 44, 4, x[j][0], y[j][0] + 40.0f, 1.0f,
                                1.0f);
+#endif
 
         HUD_TeamShields_Draw(x[j][2], y[j][2], shield);
     }
@@ -1823,11 +1856,16 @@ void HUD_PauseScreen_Update(void) {
                 RCP_SetupDL(&gMasterDisp, SETUPDL_76);
                 gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
 
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, sLevelTitleCard[j].titleCardTex, sLevelTitleCard[j].titleCardWidth,
+                                    sLevelTitleCard[j].titleCardHeight, x2, y2, 1.0f, 1.0f);
+#else
                 for (i = 0; i < sLevelTitleCard[j].titleCardHeight; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp,
                                         sLevelTitleCard[j].titleCardTex + (sLevelTitleCard[j].titleCardWidth * i),
                                         sLevelTitleCard[j].titleCardWidth, 1, x2, y2 + i, 1.0f, 1.0f);
                 }
+#endif
 
                 HUD_MsgWindowBg_Draw2(x1 - 10.0f, y0 - 4.0f, 4.7f, 2.8f);
 
@@ -2979,12 +3017,16 @@ void HUD_VsModePortraitTex_Draw(f32 xPos, f32 yPos, f32 scale, s32 idx) {
     };
     s32 i;
 
+#ifdef TARGET_PSP
+    Lib_TextureRect_RGBA16(&gMasterDisp, sVsModeFaceDL[idx], 44, 44, xPos, yPos, scale, scale);
+#else
     for (i = 0; i < 2; i++) {
         Lib_TextureRect_RGBA16(&gMasterDisp, sVsModeFaceDL[idx] + (44 * 20 * i), 44, 20, xPos, (20 * i * scale) + yPos,
                                scale, scale);
     }
     Lib_TextureRect_RGBA16(&gMasterDisp, sVsModeFaceDL[idx] + 44 * 20 * 2, 44, 4, xPos, (40.0f * scale) + yPos, scale,
                            scale);
+#endif
 }
 
 void HUD_EdgeArrows_Draw(s32 idx, bool arg1) {

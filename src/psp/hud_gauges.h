@@ -19,7 +19,8 @@ typedef enum {
     PSP_HUD_LIFE_BLUE_MARINE,
 } PspHudLifeIcon;
 
-// Widgets collect here until their group is drawn
+// widgets collect here until their group is drawn
+void PspHudGauges_Init(void);
 int PspHudGauges_Available(void);
 void PspHudGauges_Score(int score, int r, int g, int b);
 void PspHudGauges_Shield(float fill, float scale, int r, int g, int b);

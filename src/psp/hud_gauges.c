@@ -211,19 +211,22 @@ static void gauge_build_atlas(void) {
     PspGfxBackendGu_SealMeshData(sAtlas, ATLAS_BYTES);
 }
 
+void PspHudGauges_Init(void) {
+    if (sAtlas != NULL || sAtlasFailed) return;
+    sAtlas = memalign(64, ATLAS_BYTES);
+    if (sAtlas == NULL) {
+        sAtlasFailed = 1;
+        return;
+    }
+    __builtin_memset(sAtlas, 0, ATLAS_BYTES);
+    PspGfxColor_Init();
+    gauge_build_atlas();
+}
+
 int PspHudGauges_Available(void) {
     if (!PspGfxBackend_IsGu() || !PspSettings_UseFastGraphics() || sAtlasFailed) return 0;
-    if (sAtlas == NULL) {
-        sAtlas = memalign(64, ATLAS_BYTES);
-        if (sAtlas == NULL) {
-            sAtlasFailed = 1;
-            return 0;
-        }
-        __builtin_memset(sAtlas, 0, ATLAS_BYTES);
-        PspGfxColor_Init();
-        gauge_build_atlas();
-    }
-    return 1;
+    if (sAtlas == NULL) PspHudGauges_Init();
+    return sAtlas != NULL;
 }
 
 const void* PspHudGauges_Atlas(u32* width, u32* height) {

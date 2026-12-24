@@ -48,7 +48,10 @@ typedef struct {
 } __attribute__((aligned(64))) PspChainLeaf;
 
 #define CHAIN_SLOT(list) (((uintptr_t) (list) >> 3 ^ (uintptr_t) (list) >> 12) & (CHAIN_LEAVES - 1))
+#define CHAIN_LEAF_SLOT(list, keyId) ((CHAIN_SLOT(list) ^ ((keyId) * 73U)) & (CHAIN_LEAVES - 1))
 static PspChainLeaf sChainLeaves[CHAIN_LEAVES];
+static const Gfx* sChainImpossible[128];
+static const Gfx* sChainKnown[256];
 static PspChainSpan sChainSpans[CHAIN_SPANS];
 static PspChainKey sChainKeys[CHAIN_KEYS];
 static u32 sChainKeyIds[CHAIN_KEYS];
@@ -56,6 +59,8 @@ static u32 sChainSpanCount, sChainKeyId;
 
 static __attribute__((noinline)) void chain_reset(void) {
     __builtin_memset(sChainLeaves, 0, sizeof(sChainLeaves));
+    __builtin_memset(sChainImpossible, 0, sizeof(sChainImpossible));
+    __builtin_memset(sChainKnown, 0, sizeof(sChainKnown));
     sChainSpanCount = 0;
 }
 
@@ -77,7 +82,6 @@ static inline u32 chain_find_key(const PspChainKey* key) {
 
 // lists that can never join are remembered so they cost one compare
 static __attribute__((noinline)) int chain_possible(const Gfx* list) {
-    PspChainLeaf* leaf = &sChainLeaves[CHAIN_SLOT(list)];
     u32 commands, slot = PspGfxRetainedSource_Find(list, &commands);
     const PspGfxRetainedProgram* program;
 
@@ -85,12 +89,28 @@ static __attribute__((noinline)) int chain_possible(const Gfx* list) {
         if (!PspGfxRetainedSource_Get(slot)) return 0;
         program = sRetainedPrograms[slot];
         if (!program || !program->spanCache) return 0;
-        if (program->support == 1 && !program->palette && !program->texgen) return 1;
+        if (program->support == 1 && !program->palette && !program->texgen) {
+            sChainKnown[CHAIN_SLOT(list) & 255U] = list;
+            return 1;
+        }
     }
-    leaf->list = list;
-    leaf->spans = NULL;
-    leaf->key = 0;
+    sChainImpossible[CHAIN_SLOT(list) & 127U] = list;
     return 0;
+}
+
+static inline const PspGfxRetainedSpanCache* chain_match_span(const PspGfxRetainedProgram* program, u32 i,
+                                                              const PspChainKey* key) {
+    const PspGfxRetainedSpanCache* span = &program->spanCache[i];
+
+    if (!span->complete || span->needsExternalPalette) return NULL;
+    if (span->valid &&
+        span->otherModeL == key->otherModeL && span->otherModeH == key->otherModeH &&
+        (span->combineMode | (u32) span->combineUsesTextureAlpha << 8) == key->combine &&
+        span->scaleS == key->scaleS && span->scaleT == key->scaleT) {
+        return span;
+    }
+    return psp_gfx_dl_retained_alt_find(&program->spans[i], key->otherModeL, key->otherModeH,
+                                        key->combine & 255U, key->combine >> 8, key->scaleS, key->scaleT);
 }
 
 // a mesh joins once the normal path has resolved all its textures for this state
@@ -138,16 +158,13 @@ static __attribute__((noinline)) int chain_build(const PspGfxDlContext* ctx, con
             }
             continue;
         }
-        if (!span->complete || !span->valid || span->needsExternalPalette ||
-            (span->premultiplied && key->kind != CHAIN_POS_UV) ||
-            span->otherModeL != key->otherModeL || span->otherModeH != key->otherModeH ||
-            (span->combineMode | (u32) span->combineUsesTextureAlpha << 8) != key->combine ||
-            span->scaleS != key->scaleS || span->scaleT != key->scaleT ||
+        span = chain_match_span(program, i, key);
+        if (!span || (span->premultiplied && key->kind != CHAIN_POS_UV) ||
             !PspGfxGuTexture_IsHandleValid(span->handle)) {
             return 0;
         }
     }
-    leaf = &sChainLeaves[CHAIN_SLOT(list)];
+    leaf = &sChainLeaves[CHAIN_LEAF_SLOT(list, keyId)];
     if (leaf->list == list && leaf->spans) {
         // the same mesh always needs the same number of spans
         out = (PspChainSpan*) leaf->spans;
@@ -159,7 +176,7 @@ static __attribute__((noinline)) int chain_build(const PspGfxDlContext* ctx, con
     }
     leaf->spans = out;
     for (i = 0; i < program->count; i++) {
-        const PspGfxRetainedSpanCache* span = &program->spanCache[i];
+        const PspGfxRetainedSpanCache* span;
         const n64psp_mesh_span* source = &program->spans[i];
 
         if (!source->count) continue;
@@ -180,6 +197,7 @@ static __attribute__((noinline)) int chain_build(const PspGfxDlContext* ctx, con
             };
             continue;
         }
+        span = chain_match_span(program, i, key);
         *out++ = (PspChainSpan) {
             .vertices = vertices + source->vertex_first * stride,
             .indices = cache->mesh.indices + source->first,
@@ -449,9 +467,11 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
     }
     {
         const Gfx* list = psp_gfx_dl_resolve_ptr(ctx, cmd[!chain_is_call(cmd)].words.w1);
-        const PspChainLeaf* leaf = &sChainLeaves[CHAIN_SLOT(list)];
 
-        if (leaf->list == list ? !leaf->spans : !chain_possible(list)) return NULL;
+        if (sChainKnown[CHAIN_SLOT(list) & 255U] != list &&
+            (sChainImpossible[CHAIN_SLOT(list) & 127U] == list || !chain_possible(list))) {
+            return NULL;
+        }
     }
     if (!ctx->hasProjection || !ctx->textureEnabled || (geometry & G_TEXTURE_GEN) ||
         !psp_gfx_dl_retained_depth_allowed(ctx) || (geometry & G_CULL_BOTH) == G_CULL_BOTH ||
@@ -518,7 +538,7 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
         const Mtx* source = load ? (const Mtx*) (uintptr_t) cmd->words.w1 : sRun.matrix;
         const Gfx* list = psp_gfx_dl_resolve_ptr(ctx, call->words.w1);
         PspChainLeaf* leaf =
-            &sChainLeaves[CHAIN_SLOT(list)];
+            &sChainLeaves[CHAIN_LEAF_SLOT(list, keyId)];
         const Matrix* loaded;
         const Matrix* drawn;
         u32 i, after = call[1].words.w0 >> 24;
@@ -528,7 +548,7 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
         if (after == G_TRI1 || after == G_TRI2 || after == 0xB5u) break;
         if (sActiveDynaFloor && list == sActiveDynaFloor->sourceDl) break;
         if (cmd != start && chain_at_run(cmd)) break;
-        if (leaf->list == list && !leaf->spans) break;
+        if (sChainImpossible[CHAIN_SLOT(list) & 127U] == list) break;
         if ((leaf->list != list || leaf->key != keyId || leaf->envRgb != envRgb || leaf->primRgb != primRgb) &&
             !chain_build(ctx, list, &key, keyId, envRgb, primRgb)) {
             break;

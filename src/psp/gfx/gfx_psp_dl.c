@@ -21,6 +21,7 @@
 #include "src/psp/render_component.h"
 #endif
 
+#include <malloc.h>
 #include <stdint.h>
 #include <math.h>
 #include <stddef.h>
@@ -5156,11 +5157,10 @@ enum {
 
 extern u16 gTextCharPalettes[];
 extern u8 gTextCharTextures[][104];
-static u8* sRadioGlyphPixels;
-static PspGfxTextureResult sRadioGlyphTexture;
-static int sRadioGlyphLookupAttempted;
+static u16* sRadioGlyphPixels;
 
-static void psp_gfx_dl_build_radio_atlas(u8* pixels) {
+// build the radio font directly in swizzled 5551 so the first message decodes nothing
+static void psp_gfx_dl_build_radio_atlas(u16* pixels) {
     unsigned glyph, x, y;
     for (glyph = 0; glyph < 4 * PSP_RADIO_GLYPH_GROUPS; glyph++) {
         const u8* source = gTextCharTextures[glyph / 4];
@@ -5168,24 +5168,33 @@ static void psp_gfx_dl_build_radio_atlas(u8* pixels) {
         unsigned y0 = glyph / PSP_RADIO_GLYPH_COLUMNS * 15;
         unsigned bit = glyph % 4;
 
-        // Replicate the source edges for bilinear sampling
+        // replicate the source edges for bilinear sampling
         for (y = 0; y < 15; y++) {
             unsigned ty = y > 13 ? 12 : (y ? y - 1 : 0);
-            u8* row = pixels + ((y0 + y) * PSP_RADIO_ATLAS_WIDTH + x0) / 2;
+            unsigned py = y0 + y;
+            u16* row = pixels + (py >> 3) * (PSP_RADIO_ATLAS_WIDTH * 8U) + (py & 7U) * 8U;
             for (x = 0; x < 18; x++) {
                 unsigned tx = x > 16 ? 15 : (x ? x - 1 : 0);
+                unsigned px = x0 + x;
                 u8 packed = source[ty * 8 + tx / 2];
                 unsigned index = (tx & 1) ? packed & 15 : packed >> 4;
-                row[x / 2] |= ((index >> bit) & 1) << ((x & 1) ? 0 : 4);
+                if ((index >> bit) & 1) {
+                    row[(px >> 3) * 64U + (px & 7U)] = 0xFFFFU;
+                }
             }
         }
     }
 }
 
 void PspGfxDl_InitRadioAtlas(void) {
+    size_t bytes = PSP_RADIO_ATLAS_WIDTH * PSP_RADIO_ATLAS_HEIGHT * sizeof(u16);
     if (sRadioGlyphPixels != NULL) return;
-    sRadioGlyphPixels = calloc(1, PSP_RADIO_ATLAS_WIDTH * PSP_RADIO_ATLAS_HEIGHT / 2);
-    if (sRadioGlyphPixels != NULL) psp_gfx_dl_build_radio_atlas(sRadioGlyphPixels);
+    sRadioGlyphPixels = memalign(64, bytes);
+    if (sRadioGlyphPixels != NULL) {
+        __builtin_memset(sRadioGlyphPixels, 0, bytes);
+        psp_gfx_dl_build_radio_atlas(sRadioGlyphPixels);
+        PspGfxBackendGu_SealMeshData(sRadioGlyphPixels, bytes);
+    }
 }
 
 #ifdef PSP_NATIVE_WORLD_EXPERIMENT
@@ -5214,30 +5223,15 @@ static int psp_gfx_dl_radio_glyph(PspGfxDlContext* ctx, float* s, float* t, PspG
             *texture = PspGfxGuTexture_Resident(pixels, PSP_RADIO_ATLAS_WIDTH, PSP_RADIO_ATLAS_HEIGHT, GU_PSM_5551);
     }
 #endif
-    if (!PspGfxTextureHandle_IsValid(*texture) && !sRadioGlyphLookupAttempted) {
-        PspGfxTextureRequest request = {
-            .palette = gTextCharPalettes, .format = PSP_GFX_TEXTURE_CI4,
-            .width = PSP_RADIO_ATLAS_WIDTH, .height = PSP_RADIO_ATLAS_HEIGHT,
-        };
-        sRadioGlyphLookupAttempted = 1;
-        sRadioGlyphTexture = (PspGfxTextureResult) { 0 };
+    if (!PspGfxTextureHandle_IsValid(*texture)) {
         if (sRadioGlyphPixels == NULL) {
             unsigned atlasStart = HUD_START();
             PspGfxDl_InitRadioAtlas();
             HUD_TIME(atlasUs, atlasStart);
             if (sRadioGlyphPixels == NULL) return 0;
         }
-        // GU CI4 decoding is identical for both premultiplication modes
-        request.pixels = sRadioGlyphPixels;
-        if (!PspGfxBackend_FindTexture(&request, &sRadioGlyphTexture)) {
-            psp_gfx_dl_flush_texture_change(ctx, PSP_PROFILE_TEXTURE_FLUSH_CACHE_MISS_UPLOAD);
-            unsigned convertStart = HUD_START();
-            HUD_COUNT(converts);
-            PspGfxBackend_CreateTexture(&request, &sRadioGlyphTexture);
-            HUD_TIME(convertUs, convertStart);
-        }
+        *texture = PspGfxGuTexture_Resident(sRadioGlyphPixels, PSP_RADIO_ATLAS_WIDTH, PSP_RADIO_ATLAS_HEIGHT, GU_PSM_5551);
     }
-    if (!PspGfxTextureHandle_IsValid(*texture)) *texture = sRadioGlyphTexture.handle;
     if (!PspGfxTextureHandle_IsValid(*texture)) return 0;
 
     glyph = offset / sizeof(gTextCharTextures[0]) * 4 + ctx->texturePaletteIndex;
@@ -7995,7 +7989,6 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
 #endif
     PspGfxColor_Init();
 #if PSP_GFX_BACKEND_GU
-    sRadioGlyphLookupAttempted = 0;
 #ifndef WORLD_GE_LEGACY
     sActiveDynaFloor = NULL;
 #endif
