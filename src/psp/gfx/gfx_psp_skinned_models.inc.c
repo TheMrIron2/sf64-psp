@@ -53,6 +53,14 @@ extern Gfx aAqSculpinDebris5DL[];
 extern Gfx aAqSculpinDebris6DL[];
 extern Gfx aAqSculpinDebris7DL[];
 extern Gfx aAqSculpinDebris8DL[];
+extern Gfx ast_aquas_seg6_gfx_B400[];
+extern Gfx ast_aquas_seg6_gfx_BE40[];
+extern Gfx ast_aquas_seg6_gfx_B370[];
+extern Gfx ast_aquas_seg6_gfx_BEF0[];
+extern Gfx ast_aquas_seg6_gfx_ECB0[];
+extern Gfx ast_aquas_seg6_gfx_EC00[];
+extern Gfx ast_aquas_seg6_gfx_EB70[];
+extern Gfx ast_aquas_seg6_gfx_E2E0[];
 extern Gfx ast_macbeth_seg6_gfx_2E710[];
 extern Gfx ast_macbeth_seg6_gfx_2E4C0[];
 extern Gfx ast_macbeth_seg6_gfx_2EBF0[];
@@ -120,6 +128,24 @@ static const PspSkinnedPart sCannonCarParts[] = {
     { D_MA_6025A70, { 0, 0, 0 }, 0, SKINNED_LIT_OPEN, 0 },
 };
 
+// the body with its tail and two fins
+static const PspSkinnedBone sFishBones[] = {
+    { { 0, 0, 0 }, 0, 0 }, { { 23, 0, 0 }, 1, 1 }, { { 4, -15, 0 }, 1, 1 }, { { 3, 17, 0 }, 1, 1 },
+};
+// depth hides the inside of the closed body so every part shares the open pass
+static const PspSkinnedPart sFishParts[] = {
+    { ast_aquas_seg6_gfx_B400, { 0, 0, 0 }, 0, SKINNED_LIT_OPEN, 0 },
+    { ast_aquas_seg6_gfx_BE40, { 0, 0, 0 }, 1, SKINNED_LIT_OPEN, 0 },
+    { ast_aquas_seg6_gfx_B370, { 0, 0, 0 }, 2, SKINNED_LIT_OPEN, 0 },
+    { ast_aquas_seg6_gfx_BEF0, { 0, 0, 0 }, 3, SKINNED_LIT_OPEN, 0 },
+};
+static const PspSkinnedPart sFishAltParts[] = {
+    { ast_aquas_seg6_gfx_ECB0, { 0, 0, 0 }, 0, SKINNED_LIT_OPEN, 0 },
+    { ast_aquas_seg6_gfx_EC00, { 0, 0, 0 }, 1, SKINNED_LIT_OPEN, 0 },
+    { ast_aquas_seg6_gfx_EB70, { 0, 0, 0 }, 2, SKINNED_LIT_OPEN, 0 },
+    { ast_aquas_seg6_gfx_E2E0, { 0, 0, 0 }, 3, SKINNED_LIT_OPEN, 0 },
+};
+
 #define SKINNED_MODEL(bones, parts, atlas) { bones, parts, ARRAY_COUNT(bones), ARRAY_COUNT(parts), atlas }
 
 static PspSkinnedModel sSkinnedModels[PSP_SKINNED_MODELS] = {
@@ -128,5 +154,7 @@ static PspSkinnedModel sSkinnedModels[PSP_SKINNED_MODELS] = {
     [PSP_SKINNED_BOULDER_CAR_FULL] = SKINNED_MODEL(sBoulderCarBones, sBoulderCarFullParts, 1),
     [PSP_SKINNED_BOULDER_CAR_EMPTY] = SKINNED_MODEL(sBoulderCarBones, sBoulderCarEmptyParts, 1),
     [PSP_SKINNED_CANNON_CAR] = SKINNED_MODEL(sCannonCarBones, sCannonCarParts, 1),
+    [PSP_SKINNED_FISH] = SKINNED_MODEL(sFishBones, sFishParts, 2),
+    [PSP_SKINNED_FISH_ALT] = SKINNED_MODEL(sFishBones, sFishAltParts, 2),
 };
-static PspSkinnedAtlas sSkinnedAtlases[] = { { .size = 128 }, { .size = 256 } };
+static PspSkinnedAtlas sSkinnedAtlases[] = { { .size = 128 }, { .size = 256 }, { .size = 128 } };

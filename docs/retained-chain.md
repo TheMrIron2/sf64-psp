@@ -55,8 +55,8 @@ Measured at 222/111 MHz, GU Fast, 480 x 272 at 16:9, Async.
 The last build repeats one image in the Titania fight, at tick 778. The boss
 first appears there and its first Fresh takes about 25 ms.
 
-The 58 in Aquas are at ticks 693, 3061-3091, 5073-5108 and 5314-5480. Each
-of those ticks costs a few ms more than its 50 ms.
+The 58 in Aquas were at ticks 693, 3061-3091, 5073-5108 and 5314-5480. Later
+work removed most of them, see [Aquas](#aquas).
 
 "Missed" counted slots the scheduler dropped. "Repeated" counts refreshes
 that showed the same image twice, which is stricter.
@@ -222,3 +222,48 @@ What is left:
 
 Since the simulation now overlaps the GE wait, the fresh and simulation times in
 a scan count some time twice. Compare missed frames, not sums.
+
+## Aquas
+
+The heaviest scenes mix a dozen fish with electric arcs. An arc draws up to ten
+copies of a mesh with two triangles, each with its own matrix and draw.
+
+- **Fish are skinned.** See [skinned actors](skinned-actors.md).
+- **Copies share one draw.** Three or more small unlit meshes in a row are
+  placed on the CPU and drawn once. Replay moves the vertices in place, as it
+  already does with matrices.
+
+Ticks 300 to 5120 at 222 MHz, GU Fast, 16:9, without input:
+
+| Build | Fresh ms | Replay ms | Missed |
+| --- | ---: | ---: | ---: |
+| Before | 15.49 | 10.30 | 12 |
+| Fish skinned | 15.01 | 10.35 | 5 |
+| Copies batched, Replay draws them again | 14.75 | 10.81 | 10 |
+| Copies batched, Replay moves them | 14.27 | 10.22 | 3 |
+
+The whole level, ticks 300 to 6400, and the other levels with the final build:
+
+| Level | Ticks | Fresh ms | Missed |
+| --- | --- | ---: | ---: |
+| Aquas | 300 to 6400 | 15.91 to 14.82 | 14 to 4 |
+| Fortuna | 300 to 1100 | 11.84 to 11.58 | 2 to 0 |
+| Macbeth | 300 to 1100 | 12.10 to 11.69 | 0 |
+| Zoness | 300 to 1100 | 12.00 to 11.60 | 0 |
+| Titania boss | 200 to 1700 | 11.08 to 10.64 | 1 |
+
+Corneria, the title and the map missed nothing. Aquas still misses ticks 5074,
+5079, 5080 and one near 5480.
+
+Scan both builds back to back. The end of Aquas ran 2 to 3 ms faster in one old
+scan than in any later one, on the same build and scene. Compared with that scan
+the new build looked slower when it was not.
+
+What did not work:
+
+- **Skipping setups that change nothing.** Limbs often repeat a setup list that
+  leaves the state as it was. Checking for that saved 0.2 ms on Fresh, cost
+  0.3 ms on each Replay and raised missed frames from 5 to 9.
+- **Drawing batches again on Replay.** A region that cannot be reused also ends
+  the run around it, so the next region is walked again too. A few arcs cost up
+  to 3 ms. Anything added to the chain should be patchable.

@@ -3845,7 +3845,7 @@ static void Aquas_LimbTransform(Limb* limb, Vec3f* rot) {
     Matrix_RotateX(gCalcMatrix, rot->x * M_DTOR, MTXF_APPLY);
 }
 
-static void Aquas_SculpinSetBone(Mtx* bone, const Limb* limb) {
+static void Aquas_SetBone(Mtx* bone, const Limb* limb) {
     *(Matrix*) bone = *gGfxMatrix;
     Matrix_Mult((Matrix*) bone, gCalcMatrix, MTXF_APPLY);
     PspFrameInterpolation_RecordMatrix(bone, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW, limb);
@@ -3870,7 +3870,7 @@ static void Aquas_SculpinDrawSkinned(Vec3f* joints) {
             Matrix_Pop(&gCalcMatrix);
         }
         Aquas_LimbTransform(aAqSculpinSkel[index], &joints[index + 1]);
-        Aquas_SculpinSetBone(&bones[i], aAqSculpinSkel[index]);
+        Aquas_SetBone(&bones[i], aAqSculpinSkel[index]);
         // light the whole fish from the middle of its body
         if (i == 2) {
             Matrix_MultVec3f(gCalcMatrix, &origin, &pos);
@@ -6677,8 +6677,50 @@ bool Aquas_AqFishGroup_OverrideLimbDraw(s32 limbIndex, Gfx** dList, Vec3f* pos, 
     return false;
 }
 
+#ifdef TARGET_PSP
+// draw the body with its tail and fins at once
+static void Aquas_FishDrawSkinned(Limb** skeleton, Vec3f* joints, s32 model) {
+    static const u8 fins[2][2] = { { 4, 1 }, { 3, 2 } };
+    Mtx* bones = gGfxMtx;
+    s32 i;
+
+    gGfxMtx += 4;
+    Matrix_Push(&gCalcMatrix);
+    Matrix_Copy(gCalcMatrix, &gIdentityMatrix);
+    Aquas_LimbTransform(skeleton[0], &joints[1]);
+    Aquas_LimbTransform(skeleton[6], &joints[7]);
+    Aquas_SetBone(&bones[0], skeleton[6]);
+    Matrix_Push(&gCalcMatrix);
+    Aquas_LimbTransform(skeleton[5], &joints[6]);
+    Aquas_SetBone(&bones[1], skeleton[5]);
+    Matrix_Pop(&gCalcMatrix);
+    for (i = 0; i < 2; i++) {
+        Matrix_Push(&gCalcMatrix);
+        Aquas_LimbTransform(skeleton[fins[i][0]], &joints[fins[i][0] + 1]);
+        Aquas_LimbTransform(skeleton[fins[i][1]], &joints[fins[i][1] + 1]);
+        Aquas_SetBone(&bones[2 + i], skeleton[fins[i][1]]);
+        Matrix_Pop(&gCalcMatrix);
+    }
+    Matrix_Pop(&gCalcMatrix);
+    PSP_SKINNED_DRAW(gMasterDisp++, model, 0, bones);
+}
+#endif
+
 void Aquas_AqFishGroup_Draw(AqFishGroup* this) {
     Animation_GetFrameData(&aAqFishGroupAnim, this->animFrame, this->vwork);
+#ifdef TARGET_PSP
+    if (!(this->timer_0C6 & 1) && PspSkinned_Available(PSP_SKINNED_FISH)) {
+        Vec3f origin = { 0.0f, 0.0f, 0.0f };
+        Vec3f viewPos;
+
+        Matrix_MultVec3f(gGfxMatrix, &origin, &viewPos);
+        if (!Display_SphereHidden(&viewPos, 80.0f)) {
+            Aquas_FishDrawSkinned(this->iwork[3] == 0 ? aAqFishGroupSkel1 : aAqFishGroupSkel2, this->vwork,
+                                  this->iwork[3] == 0 ? PSP_SKINNED_FISH : PSP_SKINNED_FISH_ALT);
+        }
+        return;
+    }
+#endif
     if (this->iwork[3] == 0) {
         Animation_DrawSkeleton(1, aAqFishGroupSkel1, this->vwork, Aquas_AqFishGroup_OverrideLimbDraw, NULL, this,
                                &gIdentityMatrix);

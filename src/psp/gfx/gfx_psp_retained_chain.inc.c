@@ -6,6 +6,9 @@ enum {
     CHAIN_SPANS = 1024,
     CHAIN_KEYS = 64,
     CHAIN_EXITS = 4,
+    CHAIN_BATCH_MIN = 3,
+    CHAIN_BATCH_MAX = 32,
+    CHAIN_BATCH_INDICES = 12,
 };
 
 typedef enum {
@@ -332,6 +335,91 @@ static int chain_is_pair(const Gfx* cmd) {
            cmd[0].words.w1 - (uintptr_t) gGfxPools < sizeof(gGfxPools) && !(cmd[0].words.w1 & 15);
 }
 
+// small copies of one mesh in a row cost less as one draw than as a matrix and a draw each
+static u32 chain_count_copies(const Gfx* cmd) {
+    const u32 list = cmd[1].words.w1;
+    u32 count = 1;
+
+    while (count < CHAIN_BATCH_MAX) {
+        u32 after;
+
+        cmd = chain_skip(cmd + 2);
+        if (!chain_is_pair(cmd) || cmd[1].words.w1 != list || chain_at_run(cmd)) break;
+        after = cmd[2].words.w0 >> 24;
+        if (after == G_TRI1 || after == G_TRI2 || after == 0xB5u) break;
+        count++;
+    }
+    return count;
+}
+
+// returns the number of copies handled and the matrix of the last one
+static __attribute__((noinline)) u32 chain_draw_copies(PspGfxDlContext* ctx, const PspChainLeaf* leaf, const Gfx* cmd,
+                                                       u32 count, float bias, u32 color, PspGfxDrawState* state,
+                                                       Matrix* last, const Gfx** end) {
+    const PspChainSpan* span = leaf->spans;
+    const PspReplayCopies mesh = { span->vertices, span->indices, span->count };
+    const int record = sRun.mode == RUNS_RECORD;
+    PspGfxVertexReservation reservation;
+    PspGfxVertex* out = NULL;
+    u32 handled, i, before = gPspGfxGuDraws;
+
+    if (!PspGfxGuDevice_CanAppendOverlay(count * span->count * sizeof(*out) + 4096)) return 0;
+    for (handled = 0; handled < count; handled++) {
+        const Mtx* matrix = (const Mtx*) (uintptr_t) cmd->words.w1;
+        Matrix biased __attribute__((aligned(16)));
+        int visible;
+
+        if (!PspFrameInterpolation_ResolveMatrix(matrix, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW, last)) {
+            psp_gfx_dl_mtx_copy(last->m, ((const Matrix*) matrix)->m);
+        }
+        psp_gfx_dl_mtx_copy(biased.m, last->m);
+        biased.m[3][2] += bias;
+        visible = psp_gfx_dl_retained_classify_bounds(leaf->center, leaf->extent, (const n64psp_mat4f*) &biased,
+                                                      (const n64psp_mat4f*) ctx->projection, 8.0f);
+        if (visible == RETAINED_FALLBACK) break;
+        if (visible == RETAINED_ADMIT) {
+            if (!out) {
+                if (!PspGfxBackendGu_ReserveVertices(count * span->count, &reservation)) break;
+                out = reservation.vertices;
+                if (record && sRun.copies < RUNS_COPIES) sReplayCopies[sRun.copies++] = mesh;
+                else sRun.mixed = 1;
+            }
+            for (i = 0; i < span->count; i++) {
+                const PspGfxGuPosUvVertex* in = &mesh.vertices[mesh.indices[i]];
+
+                out[i].u = in->u * span->uv.scaleS + span->uv.offsetS;
+                out[i].v = in->v * span->uv.scaleT + span->uv.offsetT;
+                out[i].color = color;
+            }
+            runs_place_copy(out, &mesh, &biased, 0.0f);
+            if (record) runs_patch((u32*) out, matrix, bias, RUNS_COPY | (sRun.copies - 1U));
+            out += span->count;
+        }
+        *end = cmd + 1;
+        sRun.matrix = matrix;
+        cmd = chain_skip(cmd + 2);
+    }
+    if (out) PspGfxBackendGu_DrawReservedTriangles(&reservation, out - reservation.vertices, state);
+    sRun.meshDraws += gPspGfxGuDraws - before;
+    return handled;
+}
+
+#define CHAIN_PREPARE() \
+    if (!prepared) { \
+        prepared = 1; \
+        retained_refresh_fog(ctx); \
+        if (psp_gfx_dl_texture_barrier_has_pending(ctx)) psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER); \
+        state.pretransformed = 0; \
+        state.depthTest = (geometry & G_ZBUFFER) != 0; \
+        state.depthWrite = (ctx->otherModeL & Z_UPD) != 0; \
+        state.fog = sRetainedFogCache.enabled; \
+        state.fogColor = sRetainedFogCache.color; \
+        state.fogStart = sRetainedFogCache.start; \
+        state.fogEnd = sRetainedFogCache.end; \
+        state.projectionMatrix = &ctx->projection[0][0]; \
+        state.projectionSerial = ctx->projectionSerial; \
+    }
+
 // starts at a pair or at a mesh whose matrix is already loaded
 // returns the first command it left alone or null when the first mesh needs the normal path
 static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlContext* ctx, const Gfx* cmd) {
@@ -447,6 +535,45 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
         }
         if (ctx->stats.commandCount > PSP_GFX_DL_MAX_COMMANDS - leaf->commands - 2U) break;
 
+        if (load && key.kind == CHAIN_POS_UV && !key.envBlend && !(geometry & G_CULL_BOTH) && leaf->spanCount == 1 &&
+            leaf->spans->count <= CHAIN_BATCH_INDICES && PspGfxGuTexture_IsHandleValid(leaf->spans->texture)) {
+            u32 copies = chain_count_copies(cmd);
+
+            if (copies >= CHAIN_BATCH_MIN) {
+                const PspChainSpan* span = leaf->spans;
+                u32 handled;
+
+                if (sRun.mode == RUNS_RECORD && cmd != start && !sRun.open) {
+                    exitCount = chain_flush_exits(ctx, exits, exitCount);
+                    if (lights) chain_flush_lights(ctx, lights);
+                    lights = NULL;
+                    runs_matrix(ctx, cmd, 0);
+                }
+                CHAIN_PREPARE();
+                state.texture = span->texture;
+                state.textureEnv = (PspGfxTextureEnv) span->textureEnv;
+                state.textureEnvColor = span->textureEnv == PSP_GFX_TEX_BLEND ? envColor : 0;
+                state.wrapS = (PspGfxTextureWrap) span->wrapS;
+                state.wrapT = (PspGfxTextureWrap) span->wrapT;
+                state.alphaTest = span->alphaTest;
+                state.blend = span->blend;
+                state.pointFilter = span->pointFilter;
+                state.premultiplied = span->premultiplied;
+                if (premultiply) {
+                    color = psp_gfx_dl_pack_rgba_u8(ctx->primitiveR, ctx->primitiveG, ctx->primitiveB,
+                                                    ctx->primitiveA, span->premultiplied);
+                }
+                handled = chain_draw_copies(ctx, leaf, cmd, copies, bias, color, &state, &storage[side], &call);
+                if (handled) {
+                    if (leaf->exit) exitCount = chain_queue_exit(ctx, exits, exitCount, leaf->exit);
+                    ctx->stats.commandCount += handled * (leaf->commands + 2);
+                    matrix = &storage[side];
+                    side ^= 1;
+                    cmd = chain_skip(call + 1);
+                    continue;
+                }
+            }
+        }
         if (!load) {
             loaded = (const Matrix*) ctx->modelview;
         } else if (PspFrameInterpolation_ResolveMatrix(source, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW, &storage[side])) {
@@ -483,20 +610,7 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
         if (bounds == RETAINED_ADMIT) {
             u32 before;
 
-            if (!prepared) {
-                prepared = 1;
-                retained_refresh_fog(ctx);
-                if (psp_gfx_dl_texture_barrier_has_pending(ctx)) psp_gfx_dl_pool_drain(ctx, PSP_PROFILE_FLUSH_OTHER);
-                state.pretransformed = 0;
-                state.depthTest = (geometry & G_ZBUFFER) != 0;
-                state.depthWrite = (ctx->otherModeL & Z_UPD) != 0;
-                state.fog = sRetainedFogCache.enabled;
-                state.fogColor = sRetainedFogCache.color;
-                state.fogStart = sRetainedFogCache.start;
-                state.fogEnd = sRetainedFogCache.end;
-                state.projectionMatrix = &ctx->projection[0][0];
-                state.projectionSerial = ctx->projectionSerial;
-            }
+            CHAIN_PREPARE();
             if (PspGfxBackendGu_BeginMeshDraw(&state, &drawn->m[0][0], (geometry & G_CULL_FRONT) != 0,
                                               (geometry & G_CULL_BACK) != 0, lighting)) {
                 before = gPspGfxGuDraws;

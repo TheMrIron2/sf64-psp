@@ -10,9 +10,11 @@ enum {
     RUNS_MAX = 64,
     RUNS_PATCHES = 768,
     RUNS_REGIONS = 256,
+    RUNS_COPIES = 128,
     RUNS_SAVE_INTERVAL = 8,
     RUNS_MODEL = 0x3B000000,
     RUNS_BONE = 0x2B000000,
+    RUNS_COPY = 0x01000000,
 };
 
 // nothing is pending between regions so the batch fields need no copy
@@ -42,6 +44,14 @@ typedef struct {
     u8 state[RUNS_STATE_BYTES] __attribute__((aligned(4)));
 } PspReplayRun;
 
+// a small mesh whose copies share one draw
+typedef struct {
+    const PspGfxGuPosUvVertex* vertices;
+    const u16* indices;
+    u32 count;
+} PspReplayCopies;
+
+static PspReplayCopies sReplayCopies[RUNS_COPIES];
 static PspReplayRun sReplayRuns[RUNS_MAX + 1];
 static PspReplayPatch sReplayPatches[RUNS_PATCHES];
 static int sRunsValid;
@@ -108,6 +118,20 @@ static void runs_patch(u32* words, const Mtx* source, float depthBias, u32 comma
     patch->source = source;
     patch->depthBias = depthBias;
     patch->command = command;
+}
+
+// writes the view positions of one copy
+static void runs_place_copy(PspGfxVertex* out, const PspReplayCopies* mesh, const Matrix* matrix, float bias) {
+    u32 i;
+
+    for (i = 0; i < mesh->count; i++, out++) {
+        const PspGfxGuPosUvVertex* in = &mesh->vertices[mesh->indices[i]];
+        const float x = in->x, y = in->y, z = in->z;
+
+        out->x = x * matrix->m[0][0] + y * matrix->m[1][0] + z * matrix->m[2][0] + matrix->m[3][0];
+        out->y = x * matrix->m[0][1] + y * matrix->m[1][1] + z * matrix->m[2][1] + matrix->m[3][1];
+        out->z = x * matrix->m[0][2] + y * matrix->m[1][2] + z * matrix->m[2][2] + matrix->m[3][2] + bias;
+    }
 }
 
 static __attribute__((noinline)) void runs_end_run(void) {
@@ -194,6 +218,11 @@ static void runs_replay(PspGfxDlContext* ctx, const PspReplayRun* run) {
             loaded = patch->source;
             matrix = PspFrameInterpolation_ResolveMatrix(loaded, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW, &storage)
                          ? &storage : (const Matrix*) loaded;
+        }
+        if (patch->command >> 24 == RUNS_COPY >> 24) {
+            runs_place_copy((PspGfxVertex*) patch->words, &sReplayCopies[patch->command & 0xFFFFFF], matrix,
+                            patch->depthBias);
+            continue;
         }
         PspGfxBackendGu_PatchMatrix(patch->words, &matrix->m[0][0], patch->depthBias, patch->command);
     }

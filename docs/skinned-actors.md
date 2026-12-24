@@ -36,6 +36,8 @@ matrices, which still interpolate individually on Replay.
 - Wheels turn through 18 sets of coordinates and treads through eight
   atlas cells. The textures rewritten each tick are no longer uploaded
   for these cars.
+- Aquas group fish use four bones and one draw instead of four. A fish that is
+  flashing from a hit keeps its original limbs.
 - One bounds test covers the actor before any other bone is resolved.
 
 Models live in [gfx_psp_skinned_models.inc.c](../src/psp/gfx/gfx_psp_skinned_models.inc.c).
