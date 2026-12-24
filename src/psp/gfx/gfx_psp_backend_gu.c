@@ -1256,6 +1256,10 @@ static __attribute__((noinline)) int psp_gfx_gu_begin_mesh_draw_slow(const PspGf
         sceGuShadeModel(GU_SMOOTH);
         sPspGfxGuState.shadeModel = GU_SMOOTH;
     }
+    // the span sets these later so after a reset they are still unknown
+    if (!sPspGfxGuState.valid) {
+        sPspGfxGuState.textureEnabled = sPspGfxGuState.alphaTestEnabled = sPspGfxGuState.blendEnabled = -1;
+    }
     sPspGfxGuState.valid = 1;
     sPspGfxGuState.meshCullFront = cullFront;
     sPspGfxGuState.meshCullBack = cullBack;

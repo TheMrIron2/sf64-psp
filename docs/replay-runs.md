@@ -93,6 +93,22 @@ a refresh ahead of the screen. In the Titania fight a tick that ended 0.4 ms
 late lost a frame this way. A slot that starts one refresh late is now drawn
 in order. A slot two refreshes late is still dropped.
 
+## Blending that leaked into a run
+
+Each run begins with nothing known about the GE state, because Replay calls it
+after different draws. The first mesh of a run then marked the state as known
+before anything had set blending, alpha testing or texturing. An opaque mesh
+wanted blending off, the record already said off, and no command was written. If
+the draw before the run had blended, the mesh blended too.
+
+It showed as dark edges around the eye of the Aquas boss, 40 to 70 pixels in
+Fast and none in Accurate, which does not record runs. The three settings now
+count as unknown until something sets them. Fast then matches Accurate there.
+
+The draws and their requested state were identical in the good and bad pictures,
+so logging them showed nothing. The pixels did: each bad one was the good
+colour mixed with the background by its alpha.
+
 ## Results
 
 PSP at 222/111 MHz, GU Fast, 480 x 272 widescreen, Async audio. Busy is
