@@ -4461,6 +4461,17 @@ These changes came from the search for the frames that still missed at
   D-cache made `Fresh` cold and ME DDR traffic contended with GE Replay on the
   111 MHz bus. Reserve ME/VME for high compute-per-byte work whose output is not
   immediately re-read by Allegrex (such as audio mixing/resampling/envelopes).
+- **Allow depth-less blended meshes on the GE retained path and record static
+  UI caches as GU sublists.** `SETUPDL_62` (`G_RM_CLD_SURF`, no `Z_CMP`/`Z_UPD`)
+  was previously rejected by `psp_gfx_dl_retained_depth_allowed`, pushing up to
+  7 course-history mini-planet spheres and cloud spheres back onto CPU F3D on
+  both Fresh and Replay (~32 FPS late-campaign World Map). Admitting
+  `!(otherModeL & Z_CMP)` (pending CPU batches already drain first), backing
+  `HistoryHudCache` with a double-buffered `GU_CALL` sublist validated against
+  its own texture handles (immune to Venom's 4-frame cloud mottle bumping the
+  global eviction epoch), and layer-batching the course-bar icons brought a
+  6-mission World Map from 36.6 ms / 284 missed (~32 FPS) to 33.3 ms / 0 missed
+  (locked 60 FPS) while freeing ~464 KiB of `.bss`.
 
 Find the heaviest seconds first. A level can average 19 ms and still miss
 on a few ticks, and those ticks rarely share a cause.

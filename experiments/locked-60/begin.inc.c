@@ -35,6 +35,35 @@ void Sixty_Begin(void) {
     if (level == SIXTY_MAP && start == 2 && gGameState == GSTATE_MAP && gGameFrameCount == 150) {
         gControllerPress[gMainController].button |= A_BUTTON;
     }
+    // a start of 3 seeds a six mission campaign on the world map
+    if (level == SIXTY_MAP && start == 3 && gGameState == GSTATE_MAP && gMapState == 2 && gGameFrameCount == 50) {
+        static const PlanetId route[7] = {
+            PLANET_CORNERIA, PLANET_SECTOR_Y, PLANET_AQUAS, PLANET_ZONESS,
+            PLANET_MACBETH,  PLANET_AREA_6,   PLANET_VENOM,
+        };
+        static const s32 hits[7] = { 215, 198, 176, 264, 241, 312, 0 };
+        static const s32 paths[6] = { 15, 16, 17, 14, 20, 21 };
+        int i;
+
+        gLastGameState = GSTATE_PLAY;
+        gMissionNumber = 6;
+        gTotalHits = 1406;
+        for (i = 0; i < 7; i++) {
+            gMissionPlanet[i] = route[i];
+            gMissionHitCount[i] = hits[i];
+            gMissionMedal[i] = i < 6 ? 1 : 0;
+            gMissionTeamStatus[i] = 0x00FFFFFF;
+        }
+        for (i = 0; i < 6; i++) {
+            gPlanetPathStatus[paths[i]] = 3;
+        }
+        gSaveFile.save.data.planet[PLANET_CORNERIA].normalMedal = 1;
+        gSaveFile.save.data.planet[PLANET_SECTOR_Y].normalMedal = 1;
+        gSaveFile.save.data.planet[PLANET_AQUAS].normalMedal = 1;
+        gSaveFile.save.data.planet[PLANET_ZONESS].normalMedal = 1;
+        gSaveFile.save.data.planet[PLANET_MACBETH].normalMedal = 1;
+        gSaveFile.save.data.planet[PLANET_AREA_6].normalMedal = 1;
+    }
     if (gGameState != GSTATE_PLAY || gCurrentLevel != level) return;
     if (gPlayState < PLAY_UPDATE && start) {
         const ObjectInit* object = SEGMENTED_TO_VIRTUAL(gLevelObjectInits[level]);

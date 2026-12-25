@@ -57,8 +57,8 @@ static inline void psp_gfx_gu_write_model_inline(const float* modelview, int com
 #define PSP_GFX_GU_RESERVATION_SLOTS 64
 #define PSP_GFX_GU_ALPHA_HALF 127
 #define PSP_GFX_GU_FIXED_ONE 0x00FFFFFFU
-#define PSP_GFX_GU_REPLAY_CACHE_DRAWS 128
-#define PSP_GFX_GU_REPLAY_CACHE_VERTICES 8192
+#define PSP_GFX_GU_REPLAY_SUBLIST_WORDS 6144
+#define PSP_GFX_GU_REPLAY_MAX_TEXTURES 64
 
 typedef struct {
     u32 color;
@@ -177,56 +177,29 @@ typedef struct {
 
 static PspGfxGuStateCache sPspGfxGuState;
 
-typedef enum {
-    PSP_GFX_GU_REPLAY_TRIANGLES,
-    PSP_GFX_GU_REPLAY_SPRITES,
-    PSP_GFX_GU_REPLAY_SOLID_RECT,
-    PSP_GFX_GU_REPLAY_FOG,
-} PspGfxGuReplayType;
-
-typedef struct {
-    PspGfxGuReplayType type;
-    u32 first;
-    u32 count;
-    PspGfxDrawState state;
-    float fogColor[4];
-    float projection[16];
-    PspGfxFogDrawState fogState;
-    float fogProjection[16];
-    float ulx;
-    float uly;
-    float lrx;
-    float lry;
-    u32 color;
-    int blend;
-    PspGfxViewportPolicy viewport;
-    float scissorUlx;
-    float scissorUly;
-    float scissorLrx;
-    float scissorLry;
-    int scissorEnabled;
-    s16 hudAnchorX;
-    s16 hudAnchorY;
-} PspGfxGuReplayPacket;
-
-static PspGfxGuReplayPacket sPspGfxGuReplayPackets[PSP_GFX_GU_REPLAY_CACHE_DRAWS];
-static PspGfxVertex sPspGfxGuReplayVertices[PSP_GFX_GU_REPLAY_CACHE_VERTICES] __attribute__((aligned(16)));
-static PspGfxFogVertex sPspGfxGuReplayFogVertices[PSP_GFX_GU_REPLAY_CACHE_VERTICES] __attribute__((aligned(16)));
-static u32 sPspGfxGuReplayPacketCount;
-static u32 sPspGfxGuReplayVertexCount;
-static u32 sPspGfxGuReplayFogVertexCount;
+// double buffered gu sublist for cached history hud
+static u32 sPspGfxGuReplaySublist[2][PSP_GFX_GU_REPLAY_SUBLIST_WORDS] __attribute__((aligned(64)));
+static PspGfxTextureHandle sPspGfxGuReplayTextures[PSP_GFX_GU_REPLAY_MAX_TEXTURES];
+static u32 sPspGfxGuReplayTextureCount;
+static int sPspGfxGuReplaySublistCleared;
+static int sPspGfxGuReplaySublistSlot;
+static int sPspGfxGuReplayCaptureSlot;
 static int sPspGfxGuReplayCapturing;
 static int sPspGfxGuReplayReady;
 static int sPspGfxGuReplayCaptureFailed;
-static int sPspGfxGuReplayActive;
+static u32 sPspGfxGuReplayEvictEpoch;
+static n64psp_display_mode sPspGfxGuReplayDisplayMode;
+static int sPspGfxGuReplayUiScaling;
 
 static void psp_gfx_gu_replay_clear(void) {
+    if (sPspGfxGuReplayCapturing) {
+        PspGfxGuDevice_AbortHudSublist();
+        sPspGfxGuListLimitBytes = gPspGfxGuListBytes;
+    }
     sPspGfxGuReplayCapturing = 0;
     sPspGfxGuReplayReady = 0;
-    sPspGfxGuReplayPacketCount = 0;
-    sPspGfxGuReplayVertexCount = 0;
-    sPspGfxGuReplayFogVertexCount = 0;
     sPspGfxGuReplayCaptureFailed = 0;
+    sPspGfxGuReplayTextureCount = 0;
 }
 
 static void psp_gfx_gu_replay_capture_failed(void) {
@@ -235,39 +208,50 @@ static void psp_gfx_gu_replay_capture_failed(void) {
 }
 
 static void psp_gfx_gu_replay_note_draw_failure(void) {
-    if (sPspGfxGuReplayCapturing && !sPspGfxGuReplayActive) {
+    if (sPspGfxGuReplayCapturing) {
         psp_gfx_gu_replay_capture_failed();
     }
 }
 
-static void psp_gfx_gu_replay_context(PspGfxGuReplayPacket* packet) {
-    packet->scissorUlx = sPspGfxGuScissorUlx;
-    packet->scissorUly = sPspGfxGuScissorUly;
-    packet->scissorLrx = sPspGfxGuScissorLrx;
-    packet->scissorLry = sPspGfxGuScissorLry;
-    packet->scissorEnabled = sPspGfxGuScissorEnabled;
-    packet->hudAnchorX = sPspGfxGuHudAnchorX;
-    packet->hudAnchorY = sPspGfxGuHudAnchorY;
+static void psp_gfx_gu_replay_track_texture(PspGfxTextureHandle texture) {
+    u32 i;
+
+    if (!sPspGfxGuReplayCapturing || !PspGfxTextureHandle_IsValid(texture)) {
+        return;
+    }
+    for (i = 0; i < sPspGfxGuReplayTextureCount; i++) {
+        if (PspGfxTextureHandle_Equals(sPspGfxGuReplayTextures[i], texture)) {
+            return;
+        }
+    }
+    if (sPspGfxGuReplayTextureCount >= PSP_GFX_GU_REPLAY_MAX_TEXTURES) {
+        psp_gfx_gu_replay_capture_failed();
+        return;
+    }
+    sPspGfxGuReplayTextures[sPspGfxGuReplayTextureCount++] = texture;
 }
 
-static void psp_gfx_gu_replay_draw_state(PspGfxGuReplayPacket* packet, const PspGfxDrawState* state) {
-    packet->state = *state;
-    if (state->fogColor != NULL) {
-        memcpy(packet->fogColor, state->fogColor, sizeof(packet->fogColor));
-        packet->state.fogColor = packet->fogColor;
-    } else {
-        packet->state.fogColor = NULL;
+static int psp_gfx_gu_replay_textures_valid(void) {
+    u32 i;
+
+    for (i = 0; i < sPspGfxGuReplayTextureCount; i++) {
+        if (!PspGfxGuTexture_IsHandleValid(sPspGfxGuReplayTextures[i])) {
+            return 0;
+        }
     }
-    if (state->projectionMatrix != NULL) {
-        memcpy(packet->projection, state->projectionMatrix, sizeof(packet->projection));
-        packet->state.projectionMatrix = packet->projection;
-    } else {
-        packet->state.projectionMatrix = NULL;
-    }
+    return 1;
 }
 
 static void psp_gfx_gu_state_invalidate(void) {
     memset(&sPspGfxGuState, 0, sizeof(sPspGfxGuState));
+}
+
+static void psp_gfx_gu_on_replay_spill(void) {
+    sPspGfxGuListLimitBytes = gPspGfxGuListBytes;
+    sPspGfxGuReplayCapturing = 0;
+    sPspGfxGuReplayCaptureFailed = 1;
+    sPspGfxGuReplayReady = 0;
+    psp_gfx_gu_state_invalidate();
 }
 
 static void psp_gfx_gu_set_capability(int capability, int enabled, int* cached) {
@@ -280,87 +264,6 @@ static void psp_gfx_gu_set_capability(int capability, int enabled, int* cached) 
         sceGuDisable(capability);
     }
     *cached = enabled;
-}
-
-static void psp_gfx_gu_replay_capture_colored(const PspGfxVertex* vertices, u32 vertexCount,
-                                               const PspGfxDrawState* state, PspGfxGuReplayType type) {
-    PspGfxGuReplayPacket* packet;
-
-    if (!sPspGfxGuReplayCapturing || sPspGfxGuReplayActive) {
-        return;
-    }
-    if ((sPspGfxGuReplayPacketCount >= PSP_GFX_GU_REPLAY_CACHE_DRAWS) ||
-        (vertexCount > (PSP_GFX_GU_REPLAY_CACHE_VERTICES - sPspGfxGuReplayVertexCount))) {
-        psp_gfx_gu_replay_capture_failed();
-        return;
-    }
-    packet = &sPspGfxGuReplayPackets[sPspGfxGuReplayPacketCount++];
-    packet->type = type;
-    packet->first = sPspGfxGuReplayVertexCount;
-    packet->count = vertexCount;
-    psp_gfx_gu_replay_draw_state(packet, state);
-    psp_gfx_gu_replay_context(packet);
-    memcpy(&sPspGfxGuReplayVertices[sPspGfxGuReplayVertexCount], vertices,
-           vertexCount * sizeof(*vertices));
-    sPspGfxGuReplayVertexCount += vertexCount;
-}
-
-static void psp_gfx_gu_replay_capture_fog(const PspGfxFogVertex* vertices, u32 vertexCount,
-                                           const PspGfxFogDrawState* state) {
-    PspGfxGuReplayPacket* packet;
-
-    if (!sPspGfxGuReplayCapturing || sPspGfxGuReplayActive) {
-        return;
-    }
-    if ((sPspGfxGuReplayPacketCount >= PSP_GFX_GU_REPLAY_CACHE_DRAWS) ||
-        (vertexCount > (PSP_GFX_GU_REPLAY_CACHE_VERTICES - sPspGfxGuReplayFogVertexCount))) {
-        psp_gfx_gu_replay_capture_failed();
-        return;
-    }
-    packet = &sPspGfxGuReplayPackets[sPspGfxGuReplayPacketCount++];
-    packet->type = PSP_GFX_GU_REPLAY_FOG;
-    packet->first = sPspGfxGuReplayFogVertexCount;
-    packet->count = vertexCount;
-    packet->fogState = *state;
-    if (state->projectionMatrix != NULL) {
-        memcpy(packet->fogProjection, state->projectionMatrix, sizeof(packet->fogProjection));
-        packet->fogState.projectionMatrix = packet->fogProjection;
-    } else {
-        packet->fogState.projectionMatrix = NULL;
-    }
-    psp_gfx_gu_replay_context(packet);
-    memcpy(&sPspGfxGuReplayFogVertices[sPspGfxGuReplayFogVertexCount], vertices,
-           vertexCount * sizeof(*vertices));
-    sPspGfxGuReplayFogVertexCount += vertexCount;
-}
-
-static int psp_gfx_gu_replay_textures_valid(void) {
-    u32 i;
-
-    for (i = 0; i < sPspGfxGuReplayPacketCount; i++) {
-        const PspGfxGuReplayPacket* packet = &sPspGfxGuReplayPackets[i];
-        const void* pixels;
-        u32 width;
-        u32 height;
-        int psm;
-
-        if (((packet->type == PSP_GFX_GU_REPLAY_TRIANGLES) ||
-             (packet->type == PSP_GFX_GU_REPLAY_SPRITES)) &&
-            PspGfxTextureHandle_IsValid(packet->state.texture) &&
-            !PspGfxGuTexture_Resolve(packet->state.texture, &pixels, &width, &height, &psm, NULL)) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static void psp_gfx_gu_replay_restore_context(const PspGfxGuReplayPacket* packet) {
-    PspGfxBackendGu_SetHudAnchor(packet->hudAnchorX, packet->hudAnchorY);
-    if (packet->scissorEnabled) {
-        PspGfxBackendGu_SetScissor(packet->scissorUlx, packet->scissorUly, packet->scissorLrx, packet->scissorLry);
-    } else {
-        PspGfxBackendGu_ClearScissor();
-    }
 }
 
 static void psp_gfx_gu_apply_viewport(const n64psp_display_config* display, int x, int y, int width, int height) {
@@ -625,6 +528,7 @@ static int psp_gfx_gu_prepare_texture(const PspGfxDrawState* state) {
         PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_TEXTURE_UPLOAD);
         sPspGfxGuState.texture = state->texture;
         sPspGfxGuState.textureBound = 1;
+        psp_gfx_gu_replay_track_texture(state->texture);
     }
     if (!sPspGfxGuState.textureValid || (sPspGfxGuState.textureFunction != textureFunction)) {
         sceGuTexFunc(textureFunction, GU_TCC_RGBA);
@@ -753,6 +657,9 @@ void PspGfxBackendGu_BeginFrame(void) {
 void PspGfxBackendGu_EndFrame(void) {
     u32 i;
 
+    if (sPspGfxGuReplayCapturing) {
+        psp_gfx_gu_replay_clear();
+    }
     sPspGfxGuReservationFrameActive = 0;
     for (i = 0; i < PSP_GFX_GU_RESERVATION_SLOTS; i++) {
         sPspGfxGuReservations[i].active = 0;
@@ -933,8 +840,6 @@ void PspGfxBackendGu_DrawTriangles(const PspGfxVertex* vertices, u32 vertexCount
         (state == NULL)) {
         return;
     }
-
-    psp_gfx_gu_replay_capture_colored(vertices, vertexCount, state, PSP_GFX_GU_REPLAY_TRIANGLES);
 
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_PSPGL_STATE_SETUP);
     if (!psp_gfx_gu_prepare_colored_draw(state)) {
@@ -1296,7 +1201,7 @@ static __attribute__((noinline)) int psp_gfx_gu_begin_mesh_draw_slow(const PspGf
     sPspGfxGuState.meshCullBack = cullBack;
     sPspGfxGuState.meshFogEnabled = sPspGfxGuState.fogEnabled;
     sPspGfxGuState.meshStateValid = !state->pretransformed && (state->projectionMatrix != NULL) &&
-                                    (state->viewport == PSP_GFX_VIEWPORT_FULL);
+                                    !psp_gfx_gu_is_hud_anchor_viewport(state->viewport);
     return 1;
 }
 
@@ -1306,7 +1211,7 @@ int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* mod
     if (sPspGfxGuReplayCapturing) psp_gfx_gu_replay_capture_failed();
     // Skip redundant GU state checks across consecutive retained mesh draws
     if (sPspGfxGuState.meshStateValid && !state->pretransformed &&
-        state->viewport == PSP_GFX_VIEWPORT_FULL &&
+        sPspGfxGuState.viewportPolicy == state->viewport &&
         sPspGfxGuState.projectionMatrix == state->projectionMatrix &&
         sPspGfxGuState.projectionSerial == state->projectionSerial &&
         sPspGfxGuState.depthTestEnabled == state->depthTest &&
@@ -1420,7 +1325,7 @@ void PspGfxBackendGu_EndTerrain(void) {
 }
 
 int PspGfxBackendGu_BeginHudSublist(void) {
-    if (sPspGfxGuReplayCapturing || sPspGfxGuReplayActive) {
+    if (sPspGfxGuReplayCapturing) {
         return 0;
     }
     if (!PspGfxGuDevice_BeginHudSublist(psp_gfx_gu_on_hud_spill)) {
@@ -1527,8 +1432,6 @@ void PspGfxBackendGu_DrawReservedTriangles(const PspGfxVertexReservation* reserv
         return;
     }
 
-    psp_gfx_gu_replay_capture_colored(reservation->vertices, vertexCount, state, PSP_GFX_GU_REPLAY_TRIANGLES);
-
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_PSPGL_STATE_SETUP);
     if (!psp_gfx_gu_prepare_colored_draw(state)) {
         PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_PSPGL_STATE_SETUP);
@@ -1555,8 +1458,6 @@ void PspGfxBackendGu_DrawFogTriangles(const PspGfxFogVertex* vertices, u32 verte
     if ((vertices == NULL) || (vertexCount == 0) || ((vertexCount % 3) != 0) || (state == NULL)) {
         return;
     }
-
-    psp_gfx_gu_replay_capture_fog(vertices, vertexCount, state);
 
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_PSPGL_STATE_SETUP);
     psp_gfx_gu_state_invalidate();
@@ -1626,8 +1527,6 @@ void PspGfxBackendGu_DrawSprites(const PspGfxVertex* vertices, u32 vertexCount, 
         return;
     }
 
-    psp_gfx_gu_replay_capture_colored(vertices, vertexCount, state, PSP_GFX_GU_REPLAY_SPRITES);
-
     PspProfiler_PhaseBegin(PSP_PROFILE_PHASE_PSPGL_STATE_SETUP);
     if (!psp_gfx_gu_prepare_colored_draw(state)) {
         PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_PSPGL_STATE_SETUP);
@@ -1694,25 +1593,6 @@ void PspGfxBackendGu_DrawSolidRect(float ulx, float uly, float lrx, float lry, u
         return;
     }
 
-    if (sPspGfxGuReplayCapturing && !sPspGfxGuReplayActive) {
-        PspGfxGuReplayPacket* packet;
-
-        if (sPspGfxGuReplayPacketCount >= PSP_GFX_GU_REPLAY_CACHE_DRAWS) {
-            psp_gfx_gu_replay_capture_failed();
-        } else {
-            packet = &sPspGfxGuReplayPackets[sPspGfxGuReplayPacketCount++];
-            packet->type = PSP_GFX_GU_REPLAY_SOLID_RECT;
-            packet->ulx = ulx;
-            packet->uly = uly;
-            packet->lrx = lrx;
-            packet->lry = lry;
-            packet->color = color;
-            packet->blend = blend;
-            packet->viewport = viewport;
-            psp_gfx_gu_replay_context(packet);
-        }
-    }
-
     source[0] = (PspGfxGuColorVertex) { color, (ulx / 160.0f) - 1.0f, 1.0f - (uly / 120.0f), 0.0f };
     source[1] = (PspGfxGuColorVertex) { color, (lrx / 160.0f) - 1.0f, 1.0f - (uly / 120.0f), 0.0f };
     source[2] = (PspGfxGuColorVertex) { color, (lrx / 160.0f) - 1.0f, 1.0f - (lry / 120.0f), 0.0f };
@@ -1764,18 +1644,76 @@ void PspGfxBackendGu_SetHudAnchor(s16 x, s16 y) {
 }
 
 void PspGfxBackendGu_BeginReplayCache(void) {
-    psp_gfx_gu_replay_clear();
+    int slot;
+
+    if (sPspGfxGuReplayCapturing) {
+        psp_gfx_gu_replay_clear();
+    }
+    if (PspGfxGuDevice_IsSublistCapturing()) {
+        return;
+    }
+    if (!sPspGfxGuReplaySublistCleared) {
+        sceKernelDcacheWritebackInvalidateRange(sPspGfxGuReplaySublist, sizeof(sPspGfxGuReplaySublist));
+        sPspGfxGuReplaySublistCleared = 1;
+    }
+    slot = sPspGfxGuReplaySublistSlot ^ 1;
+    if (!PspGfxGuDevice_BeginSublist(sPspGfxGuReplaySublist[slot], PSP_GFX_GU_REPLAY_SUBLIST_WORDS,
+                                     psp_gfx_gu_on_replay_spill)) {
+        return;
+    }
+    sPspGfxGuReplayCaptureSlot = slot;
     sPspGfxGuReplayCapturing = 1;
+    sPspGfxGuReplayCaptureFailed = 0;
+    sPspGfxGuReplayTextureCount = 0;
+    sPspGfxGuReplayEvictEpoch = PspGfxGuTexture_GetEvictEpoch();
+    sPspGfxGuReplayDisplayMode = PspDisplay_GetConfig()->mode;
+    sPspGfxGuReplayUiScaling = PspDisplay_IsUiScalingEnabled();
+    sPspGfxGuListLimitBytes = PspGfxGuDevice_ActiveListBytes();
+    psp_gfx_gu_state_invalidate();
+    sceGuTexScale(1.0f, 1.0f);
+    sceGuTexOffset(0.0f, 0.0f);
+    if (sPspGfxGuScissorEnabled) {
+        PspGfxBackendGu_SetScissor(sPspGfxGuScissorUlx, sPspGfxGuScissorUly, sPspGfxGuScissorLrx, sPspGfxGuScissorLry);
+    } else {
+        PspGfxBackendGu_ClearScissor();
+    }
 }
 
 void PspGfxBackendGu_EndReplayCache(void) {
+    u32 words = 0;
+    int ok;
+
+    if (!sPspGfxGuReplayCapturing) {
+        return;
+    }
+    ok = PspGfxGuDevice_EndSublist(&words);
+    sPspGfxGuListLimitBytes = gPspGfxGuListBytes;
     sPspGfxGuReplayCapturing = 0;
-    sPspGfxGuReplayReady = !sPspGfxGuReplayCaptureFailed && (sPspGfxGuReplayPacketCount != 0);
+    psp_gfx_gu_state_invalidate();
+    if (ok && !sPspGfxGuReplayCaptureFailed && (words != 0) && psp_gfx_gu_replay_textures_valid()) {
+        sPspGfxGuReplayEvictEpoch = PspGfxGuTexture_GetEvictEpoch();
+        sPspGfxGuReplaySublistSlot = sPspGfxGuReplayCaptureSlot;
+        sPspGfxGuReplayReady = 1;
+    } else {
+        sPspGfxGuReplayReady = 0;
+    }
 }
 
 int PspGfxBackendGu_ReplayCacheReady(void) {
-    if (sPspGfxGuReplayReady && !psp_gfx_gu_replay_textures_valid()) {
+    if (!sPspGfxGuReplayReady) {
+        return 0;
+    }
+    if ((sPspGfxGuReplayDisplayMode != PspDisplay_GetConfig()->mode) ||
+        (sPspGfxGuReplayUiScaling != PspDisplay_IsUiScalingEnabled())) {
         PspGfxBackendGu_ReplayCacheInvalidate();
+        return 0;
+    }
+    if (sPspGfxGuReplayEvictEpoch != PspGfxGuTexture_GetEvictEpoch()) {
+        if (!psp_gfx_gu_replay_textures_valid()) {
+            PspGfxBackendGu_ReplayCacheInvalidate();
+            return 0;
+        }
+        sPspGfxGuReplayEvictEpoch = PspGfxGuTexture_GetEvictEpoch();
     }
     return sPspGfxGuReplayReady;
 }
@@ -1785,32 +1723,9 @@ void PspGfxBackendGu_ReplayCacheInvalidate(void) {
 }
 
 void PspGfxBackendGu_ReplayCache(void) {
-    u32 i;
-
     if (!PspGfxBackendGu_ReplayCacheReady()) {
         return;
     }
-    sPspGfxGuReplayActive = 1;
-    for (i = 0; i < sPspGfxGuReplayPacketCount; i++) {
-        const PspGfxGuReplayPacket* packet = &sPspGfxGuReplayPackets[i];
-
-        psp_gfx_gu_replay_restore_context(packet);
-        switch (packet->type) {
-            case PSP_GFX_GU_REPLAY_TRIANGLES:
-                PspGfxBackendGu_DrawTriangles(&sPspGfxGuReplayVertices[packet->first], packet->count, &packet->state);
-                break;
-            case PSP_GFX_GU_REPLAY_SPRITES:
-                PspGfxBackendGu_DrawSprites(&sPspGfxGuReplayVertices[packet->first], packet->count, &packet->state);
-                break;
-            case PSP_GFX_GU_REPLAY_SOLID_RECT:
-                PspGfxBackendGu_DrawSolidRect(packet->ulx, packet->uly, packet->lrx, packet->lry, packet->color,
-                                            packet->blend, packet->viewport);
-                break;
-            case PSP_GFX_GU_REPLAY_FOG:
-                PspGfxBackendGu_DrawFogTriangles(&sPspGfxGuReplayFogVertices[packet->first], packet->count,
-                                               &packet->fogState);
-                break;
-        }
-    }
-    sPspGfxGuReplayActive = 0;
+    PspGfxGuDevice_CallSublist(sPspGfxGuReplaySublist[sPspGfxGuReplaySublistSlot]);
+    psp_gfx_gu_state_invalidate();
 }

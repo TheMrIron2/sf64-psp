@@ -153,7 +153,7 @@ static void psp_titania_dust_fallback(PspGfxDlContext* ctx, const Gfx* record, u
     gSPDisplayList(out++, sEffectTiDustFrames[frame]);
     gSPDisplayList(out++, gRcpSetupDLs[SETUPDL_64]);
     gSPEndDisplayList(out++);
-    psp_gfx_dl_run_internal(ctx, commands, depth);
+    psp_gfx_dl_run_internal(ctx, commands, depth + 1);
 }
 
 static void psp_effect_tracks_fallback(PspGfxDlContext* ctx, const Gfx* record, u32 depth) {
@@ -164,7 +164,7 @@ static void psp_effect_tracks_fallback(PspGfxDlContext* ctx, const Gfx* record, 
     gDPSetPrimColor(out++, 0, 0, 255, 255, 255, record->words.w0 & 255);
     gSPDisplayList(out++, aLandmasterTankTracksDL);
     gSPEndDisplayList(out++);
-    psp_gfx_dl_run_internal(ctx, commands, depth);
+    psp_gfx_dl_run_internal(ctx, commands, depth + 1);
 }
 
 static void psp_effect_firesmoke_fallback(PspGfxDlContext* ctx, const Gfx* record, u32 depth) {
@@ -193,7 +193,7 @@ static void psp_effect_firesmoke_fallback(PspGfxDlContext* ctx, const Gfx* recor
         gSPDisplayList(out++, sPlanetFireSmokeFrameDLs[preset]);
     }
     gSPEndDisplayList(out++);
-    psp_gfx_dl_run_internal(ctx, commands, depth);
+    psp_gfx_dl_run_internal(ctx, commands, depth + 1);
 }
 
 static void psp_effect_clouds_fallback(PspGfxDlContext* ctx, const Gfx* record, u32 depth) {
@@ -203,7 +203,7 @@ static void psp_effect_clouds_fallback(PspGfxDlContext* ctx, const Gfx* record, 
     PSP_RENDERER_DL_MTXF(out++, (const Mtx*)record->words.w1, G_MTX_LOAD | G_MTX_MODELVIEW);
     gSPDisplayList(out++, aPlCloudsDL);
     gSPEndDisplayList(out++);
-    psp_gfx_dl_run_internal(ctx, commands, depth);
+    psp_gfx_dl_run_internal(ctx, commands, depth + 1);
 }
 
 static void psp_titania_dust_quad(PspGfxVertex* vertices, const Matrix* matrix, unsigned frame, unsigned alpha) {
@@ -402,8 +402,8 @@ static const Gfx* __attribute__((noinline)) psp_titania_dust(PspGfxDlContext* ct
         ctx->environmentG = psp_gfx_color_transfer_u8(73);
         ctx->environmentB = psp_gfx_color_transfer_u8(5);
         ctx->environmentA = 0;
-        if (!psp_gfx_dl_try_rcp_setup(ctx, gRcpSetupDLs[SETUPDL_64], depth)) {
-            psp_gfx_dl_run_internal(ctx, gRcpSetupDLs[SETUPDL_64], depth);
+        if (!psp_gfx_dl_try_rcp_setup(ctx, gRcpSetupDLs[SETUPDL_64], depth + 1)) {
+            psp_gfx_dl_run_internal(ctx, gRcpSetupDLs[SETUPDL_64], depth + 1);
         }
         psp_gfx_dl_mark_effective_material_dirty(ctx);
         ctx->stats.commandCount += last - first + 1;

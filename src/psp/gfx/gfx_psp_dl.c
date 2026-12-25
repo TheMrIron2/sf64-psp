@@ -7050,6 +7050,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
 #endif
 #if PSP_GFX_BACKEND_GU
         if ((cmd->words.w0 & PSP_EFFECT_BATCH_MASK) == PSP_EFFECT_BATCH_BASE) {
+            RUNS_MIXED();
             pc = psp_effect_batch_dispatch(ctx, cmd, depth);
             continue;
         }
@@ -7057,6 +7058,7 @@ static int psp_gfx_dl_run_internal(PspGfxDlContext* ctx, const Gfx* dl, u32 dept
         if ((opcode == G_NOOP) && PSP_RENDERER_DL_MARKER_MATCH(cmd->words.w1)) {
 #if PSP_GFX_BACKEND_GU
             if (cmd->words.w1 == PSP_AQUAS_PARTICLE_MARKER) {
+                RUNS_MIXED();
                 pc = psp_gfx_dl_aquas_particles(ctx, cmd, depth);
                 continue;
             }

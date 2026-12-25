@@ -282,16 +282,18 @@ static __attribute__((noinline)) const Gfx* runs_matrix(PspGfxDlContext* ctx, co
     const Mtx* source = psp_gfx_dl_resolve_ptr(ctx, cmd->words.w1);
     int plain = flags == (G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW) && (const u8*) source >= (const u8*) gGfxPools &&
                 (const u8*) source < (const u8*) gGfxPools + sizeof(gGfxPools);
+    int inRoot = depth == 0 && (const u8*) cmd >= (const u8*) gGfxPools &&
+                 (const u8*) cmd < (const u8*) gGfxPools + sizeof(gGfxPools);
 
     if (sRun.mode == RUNS_REPLAY) {
         const PspReplayRun* run = &sReplayRuns[sRunNext];
 
-        if (depth != 0 || sRunNext == sRun.count || run->first != cmd) return NULL;
+        if (!inRoot || sRunNext == sRun.count || run->first != cmd) return NULL;
         sRunNext++;
         runs_replay(ctx, run);
         return run->next;
     }
-    if (depth == 0 && plain) {
+    if (inRoot && plain) {
         runs_close_region(ctx);
         runs_open_region(ctx, cmd);
     } else if (!plain) {

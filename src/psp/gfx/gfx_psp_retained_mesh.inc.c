@@ -1009,7 +1009,7 @@ static __attribute__((noinline)) const PspGfxGuMeshUv* psp_gfx_dl_retained_span_
 // pending triangles always draw first so opaque meshes without depth keep their order
 static inline int psp_gfx_dl_retained_depth_allowed(PspGfxDlContext* ctx) {
     return (ctx->geometryMode & G_ZBUFFER) || (ctx->otherModeL & Z_UPD) ||
-           (!(ctx->otherModeL & Z_CMP) && !psp_gfx_dl_blend_enabled(ctx));
+           !(ctx->otherModeL & Z_CMP);
 }
 
 static int psp_gfx_dl_retained_skip_deferred(u32 depth) {

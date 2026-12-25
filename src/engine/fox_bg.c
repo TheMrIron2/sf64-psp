@@ -283,6 +283,24 @@ void Background_DrawPartialStarfield(s32 yMin, s32 yMax) {
 void func_bg_8003E1E0(void) {
 }
 
+#ifdef TARGET_PSP
+// extend clamped planet backdrops above y 8680 to cover the overscan band
+static Vtx sPspBackdropTopVtx[4] = {
+    {{{  3640, 11680, 0 }, 0, { 2047, -32 }, { 0, 0, 119, 255 }}},
+    {{{ -3640, 11680, 0 }, 0, {    0, -32 }, { 0, 0, 119, 255 }}},
+    {{{ -3640,  8672, 0 }, 0, {    0, -32 }, { 0, 0, 119, 255 }}},
+    {{{  3640,  8672, 0 }, 0, { 2047, -32 }, { 0, 0, 119, 255 }}},
+};
+
+static void Background_DrawPspBackdrop(Gfx* dl, f32 topY) {
+    gSPDisplayList(gMasterDisp++, dl);
+    if (topY < 5000.0f) {
+        gSPVertex(gMasterDisp++, sPspBackdropTopVtx, 4, 0);
+        gSP2Triangles(gMasterDisp++, 1, 2, 3, 0, 1, 3, 0, 0);
+    }
+}
+#endif
+
 // TODO: use SCREEN_WIDTH and _HEIGHT
 void Background_DrawBackdrop(void) {
     f32 bgXpos2;
@@ -297,6 +315,7 @@ void Background_DrawBackdrop(void) {
 #ifdef TARGET_PSP
     s32 wideSpaceBackdrop;
     Gfx* backdropDL;
+    f32 backdropTopY;
 #endif
 
     if (gDrawBackdrop == 0) {
@@ -345,6 +364,12 @@ void Background_DrawBackdrop(void) {
                         Matrix_Translate(gGfxMatrix, 0.0f, -2500.0f, 0, MTXF_APPLY);
                     }
 #ifdef TARGET_PSP
+                    backdropTopY = 6680.0f + bgYpos;
+                    if (gCurrentLevel == LEVEL_FORTUNA) {
+                        backdropTopY -= 2000.0f;
+                    } else if (gCurrentLevel == LEVEL_KATINA) {
+                        backdropTopY -= 2500.0f;
+                    }
                     switch (gCurrentLevel) {
                         case LEVEL_FORTUNA:
                             backdropDL = aFoBackdropDL;
@@ -369,7 +394,7 @@ void Background_DrawBackdrop(void) {
                     }
                     for (i = 0; i < 3; i++) {
                         Matrix_SetGfxMtx(&gMasterDisp);
-                        gSPDisplayList(gMasterDisp++, backdropDL);
+                        Background_DrawPspBackdrop(backdropDL, backdropTopY);
                         Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
                     }
                     PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
@@ -434,17 +459,26 @@ void Background_DrawBackdrop(void) {
                     Matrix_RotateZ(gGfxMatrix, gPlayer[gPlayerNum].camRoll * M_DTOR, MTXF_APPLY);
                     Matrix_Translate(gGfxMatrix, bgXpos2, -2000.0f + bgYpos, -6000.0f, MTXF_APPLY);
 #ifdef TARGET_PSP
+                    backdropDL = (gCurrentLevel == LEVEL_CORNERIA) ? aCoBackdropDL : aVe1BackdropDL;
+                    backdropTopY = 6680.0f + bgYpos;
                     if (PspDisplay_IsWidescreen()) {
                         Matrix_Translate(gGfxMatrix, -7280.0f, 0.0f, 0.0f, MTXF_APPLY);
                         Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_CORNERIA) {
-                            gSPDisplayList(gMasterDisp++, aCoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aVe1BackdropDL);
-                        }
+                        Background_DrawPspBackdrop(backdropDL, backdropTopY);
                         Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
                     }
-#endif
+                    Matrix_SetGfxMtx(&gMasterDisp);
+                    Background_DrawPspBackdrop(backdropDL, backdropTopY);
+                    Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
+                    Matrix_SetGfxMtx(&gMasterDisp);
+                    Background_DrawPspBackdrop(backdropDL, backdropTopY);
+                    if (PspDisplay_IsWidescreen()) {
+                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
+                        Matrix_SetGfxMtx(&gMasterDisp);
+                        Background_DrawPspBackdrop(backdropDL, backdropTopY);
+                    }
+                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
+#else
                     Matrix_SetGfxMtx(&gMasterDisp);
 
                     switch (gCurrentLevel) {
@@ -467,19 +501,6 @@ void Background_DrawBackdrop(void) {
                             gSPDisplayList(gMasterDisp++, aVe1BackdropDL);
                             break;
                     }
-#ifdef TARGET_PSP
-                    if (PspDisplay_IsWidescreen()) {
-                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
-                        Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_CORNERIA) {
-                            gSPDisplayList(gMasterDisp++, aCoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aVe1BackdropDL);
-                        }
-                    }
-#endif
-#ifdef TARGET_PSP
-                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
 #endif
                     break;
 
@@ -632,6 +653,16 @@ void Background_DrawBackdrop(void) {
                     }
                     Matrix_SetGfxMtx(&gMasterDisp);
 
+#ifdef TARGET_PSP
+                    backdropTopY = bgYpos + ((gCurrentLevel == LEVEL_SOLAR)     ? 5180.0f
+                                             : (gCurrentLevel == LEVEL_MACBETH) ? 4680.0f
+                                                                                : 5680.0f);
+                    backdropDL = (gCurrentLevel == LEVEL_TITANIA)   ? aTiBackdropDL
+                                 : (gCurrentLevel == LEVEL_MACBETH) ? aMaBackdropDL
+                                 : (gCurrentLevel == LEVEL_ZONESS)  ? aZoBackdropDL
+                                                                    : aSoBackdropDL;
+                    Background_DrawPspBackdrop(backdropDL, backdropTopY);
+#else
                     if (gCurrentLevel == LEVEL_TITANIA) {
                         gSPDisplayList(gMasterDisp++, aTiBackdropDL);
                     } else if (gCurrentLevel == LEVEL_MACBETH) {
@@ -641,6 +672,7 @@ void Background_DrawBackdrop(void) {
                     } else if (gCurrentLevel == LEVEL_SOLAR) {
                         gSPDisplayList(gMasterDisp++, aSoBackdropDL);
                     }
+#endif
 
                     if (bgXpos2 < 0) {
                         bgXpos2 = 1.0f;
@@ -651,6 +683,10 @@ void Background_DrawBackdrop(void) {
                     Matrix_Translate(gGfxMatrix, 7280.0f * bgXpos2, 0.0f, 0.0f, MTXF_APPLY);
                     Matrix_SetGfxMtx(&gMasterDisp);
 
+#ifdef TARGET_PSP
+                    Background_DrawPspBackdrop(backdropDL, backdropTopY);
+                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
+#else
                     if (gCurrentLevel == LEVEL_TITANIA) {
                         gSPDisplayList(gMasterDisp++, aTiBackdropDL);
                     } else if (gCurrentLevel == LEVEL_MACBETH) {
@@ -660,8 +696,6 @@ void Background_DrawBackdrop(void) {
                     } else if (gCurrentLevel == LEVEL_SOLAR) {
                         gSPDisplayList(gMasterDisp++, aSoBackdropDL);
                     }
-#ifdef TARGET_PSP
-                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
 #endif
                     break;
             }

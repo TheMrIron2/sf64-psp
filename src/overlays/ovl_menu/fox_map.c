@@ -5920,8 +5920,7 @@ void Map_801A9DE8(void) {
         if (D_menu_801CD83C < gTotalHits) {
             D_menu_801CD83C = gTotalHits;
         }
-        Map_TotalHits_Draw();
-    Map_801A9FD4(false);
+        Map_801A9FD4(false);
     }
 }
 
@@ -5930,9 +5929,16 @@ void Map_TotalHits_Draw(void) {
 
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 0, 255);
 
+#ifdef TARGET_PSP
+    Graphics_DisplaySmallWord(24, 14, "TOTAL");
+    Graphics_DisplaySmallWord(72, 14, "HITS");
+    Graphics_DisplaySmallNumber(71 - (HUD_CountDigits(gTotalHits) * 8), 24, gTotalHits);
+    Graphics_DisplaySmallWord(143, 14, "TOP");
+#else
     Graphics_DisplaySmallText(24, 14, 1.0f, 1.0f, "TOTAL HITS");
     Graphics_DisplaySmallNumber(71 - (HUD_CountDigits(gTotalHits) * 8), 24, gTotalHits);
     Graphics_DisplaySmallText(143, 14, 1.0f, 1.0f, "TOP");
+#endif
     Graphics_DisplaySmallNumber(167 - (HUD_CountDigits(D_menu_801CD83C) * 8), 24, D_menu_801CD83C);
 }
 
@@ -5947,6 +5953,8 @@ void Map_801A9FD4(bool arg0) {
     static s32 sHistoryCacheMission = -1;
     static s32 sHistoryCacheLineBoxMission = -1;
     static s32 sHistoryCacheMissionCount = -1;
+    static u32 sHistoryCacheHash = 0;
+    u32 historyHash;
 
     if (arg0) {
         lineBoxMission = gMissionNumber;
@@ -5966,27 +5974,74 @@ void Map_801A9FD4(bool arg0) {
         curMission++;
     }
 
+    historyHash = ((u32) arg0 << 24) ^ ((u32) gLastGameState << 16) ^ (u32) gTotalHits ^ ((u32) D_menu_801CD83C * 2654435761U);
+    for (i = 0; i < curMission && i < 7; i++) {
+        historyHash = historyHash * 33U ^ (u32) gMissionPlanet[i];
+        historyHash = historyHash * 33U ^ (u32) gMissionHitCount[i];
+        historyHash = historyHash * 33U ^ (u32) gMissionTeamStatus[i];
+    }
+
     if ((sHistoryCacheMission != gMissionNumber) || (sHistoryCacheLineBoxMission != lineBoxMission) ||
-        (sHistoryCacheMissionCount != curMission)) {
+        (sHistoryCacheMissionCount != curMission) || (sHistoryCacheHash != historyHash)) {
         PspRenderer_HistoryHudCacheInvalidate();
         sHistoryCacheMission = gMissionNumber;
         sHistoryCacheLineBoxMission = lineBoxMission;
         sHistoryCacheMissionCount = curMission;
+        sHistoryCacheHash = historyHash;
     }
 
     if (PspRenderer_HistoryHudCacheReady()) {
         PSP_RENDERER_DL_HISTORY_REPLAY_MARKER(gMasterDisp++);
     } else {
+        s32 teamMission = curMission;
+        s32 teamIdx;
+        static char* sTeamLetters[] = { "P", "S", "F" };
+        static s32 sTeamR[] = { 255, 0, 30 };
+        static s32 sTeamG[] = { 30, 179, 30 };
+        static s32 sTeamB[] = { 0, 67, 255 };
+
         PSP_RENDERER_DL_HISTORY_BEGIN_MARKER(gMasterDisp++);
+        if (!arg0) {
+            Map_TotalHits_Draw();
+        }
         Map_PathLineBox_Draw(lineBoxMission);
 
         Matrix_Push(&gGfxMatrix);
         Matrix_LookAt(gGfxMatrix, 0.0f, 0.0f, 100.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, MTXF_APPLY);
         Matrix_SetGfxMtx(&gMasterDisp);
 
+        RCP_SetupDL(&gMasterDisp, SETUPDL_83);
+        gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 0, 255);
         for (pathInfoXPos = 0.0f, i = 0; i < curMission; i++, pathInfoXPos += 24.0f + pathInfoXPosOffset) {
             if (gMissionPlanet[i] != PLANET_NONE) {
-                Map_PathInfo_Draw(i, 28.0f + pathInfoXPos, 182.0f, gMissionPlanet[i]);
+                f32 x = 28.0f + pathInfoXPos;
+                f32 y = 182.0f;
+
+                Graphics_DisplaySmallText(x + 12.0f - Graphics_GetSmallTextWidth(sPlanetNames[gMissionPlanet[i]]) * 0.5f,
+                                          y - 8.0f, 1.0f, 1.0f, sPlanetNames[gMissionPlanet[i]]);
+                Graphics_DisplaySmallNumber(x + 15.0f - ((HUD_CountDigits(gMissionHitCount[i]) - 1) * 8),
+                                            y + 24.0f + 1.0f, gMissionHitCount[i]);
+            }
+        }
+
+        if (gLastGameState == GSTATE_PLAY) {
+            teamMission = gMissionNumber;
+        }
+        if ((gLastGameState == GSTATE_GAME_OVER) || (gLastGameState == GSTATE_ENDING)) {
+            teamMission = gMissionNumber + 1;
+        }
+        // batch team letters by glyph so they share one texture bind
+        for (teamIdx = 0; teamIdx < 3; teamIdx++) {
+            s32 mask = 0x00FF0000 >> (teamIdx * 8);
+            f32 x2 = teamIdx * 9.0f;
+
+            gDPSetPrimColor(gMasterDisp++, 0, 0, sTeamR[teamIdx], sTeamG[teamIdx], sTeamB[teamIdx], 255);
+            for (pathInfoXPos = 0.0f, i = 0; i < curMission && i < teamMission;
+                 i++, pathInfoXPos += 24.0f + pathInfoXPosOffset) {
+                if ((gMissionPlanet[i] != PLANET_NONE) && ((gMissionTeamStatus[i] & mask) != 0)) {
+                    Graphics_DisplaySmallText((s32) (28.0f + pathInfoXPos) + x2 - 1.0f, (s32) 182.0f + 24.0f + 8.0f + 2.0f,
+                                              1.0f, 1.0f, sTeamLetters[teamIdx]);
+                }
             }
         }
 
@@ -6002,9 +6057,133 @@ void Map_801A9FD4(bool arg0) {
     Matrix_LookAt(gGfxMatrix, 0.0f, 0.0f, 100.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, MTXF_APPLY);
     Matrix_SetGfxMtx(&gMasterDisp);
 
-    for (pathPlanetXPos = -41.5f, i = 0; i < curMission; i++, pathPlanetXPos += 13.8f) {
-        if (gMissionPlanet[i] != PLANET_NONE) {
-            Map_PathPlanet_Draw(i, pathPlanetXPos, -25.4f, gMissionPlanet[i]);
+    // batch course planets by layer to cut setup and clut switches
+    {
+        bool hasSpin = false;
+        bool hasCloud = false;
+        bool hasShadow = false;
+        bool hasMedal = false;
+        s32 cloudColor = -1;
+
+        for (pathPlanetXPos = -41.5f, i = 0; i < curMission; i++, pathPlanetXPos += 13.8f) {
+            PlanetId planetId = gMissionPlanet[i];
+            bool visible;
+
+            if (planetId == PLANET_NONE) {
+                continue;
+            }
+            if (gMissionMedal[i] != 0) {
+                hasMedal = true;
+            }
+            visible = !((gGameState == GSTATE_MAP) && (planetId == sCurrentPlanetId) && ((gGameFrameCount & 0x10) == 0));
+            if (sMapSmallPlanets[sPlanets[planetId].id] != NULL) {
+                if (visible) {
+                    hasSpin = true;
+                    if (sPlanets[planetId].anim == PL_ANIM_SPIN) {
+                        hasShadow = true;
+                        if (planetId != PLANET_VENOM && planetId != PLANET_AQUAS) {
+                            hasCloud = true;
+                        }
+                    }
+                }
+            } else if (visible) {
+                s32 savedMedal = gMissionMedal[i];
+
+                gMissionMedal[i] = 0;
+                Map_PathPlanet_Draw(i, pathPlanetXPos, -25.4f, planetId);
+                gMissionMedal[i] = savedMedal;
+            }
+        }
+
+        if (hasSpin) {
+            RCP_SetupDL(&gMasterDisp, SETUPDL_62);
+            gSPSetGeometryMode(gMasterDisp++, G_CULL_BACK);
+            gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+            for (pathPlanetXPos = -41.5f, i = 0; i < curMission; i++, pathPlanetXPos += 13.8f) {
+                PlanetId planetId = gMissionPlanet[i];
+
+                if ((planetId == PLANET_NONE) || (sMapSmallPlanets[sPlanets[planetId].id] == NULL)) {
+                    continue;
+                }
+                if ((gGameState == GSTATE_MAP) && (planetId == sCurrentPlanetId) && ((gGameFrameCount & 0x10) == 0)) {
+                    continue;
+                }
+                Matrix_Push(&gGfxMatrix);
+                Matrix_Translate(gGfxMatrix, pathPlanetXPos, -25.4f, 0.0f, MTXF_APPLY);
+                Matrix_RotateZ(gGfxMatrix, M_DTOR * sPlanets[planetId].orbit.tilt, MTXF_APPLY);
+                Matrix_Scale(gGfxMatrix, 0.1f, 0.1f, 0.1f, MTXF_APPLY);
+                Map_PlanetSphere_SetMatrix(sMapPlanetSpin);
+                gSPDisplayList(gMasterDisp++, sMapSmallPlanets[sPlanets[planetId].id]);
+                Matrix_Pop(&gGfxMatrix);
+            }
+        }
+
+        if (hasCloud) {
+            for (pathPlanetXPos = -41.5f, i = 0; i < curMission; i++, pathPlanetXPos += 13.8f) {
+                PlanetId planetId = gMissionPlanet[i];
+                s32 color;
+
+                if ((planetId == PLANET_NONE) || (sMapSmallPlanets[sPlanets[planetId].id] == NULL) ||
+                    (sPlanets[planetId].anim != PL_ANIM_SPIN) || (planetId == PLANET_VENOM) || (planetId == PLANET_AQUAS)) {
+                    continue;
+                }
+                if ((gGameState == GSTATE_MAP) && (planetId == sCurrentPlanetId) && ((gGameFrameCount & 0x10) == 0)) {
+                    continue;
+                }
+                color = (planetId == PLANET_MACBETH) ? 64 : 255;
+                if (color != cloudColor) {
+                    gDPSetPrimColor(gMasterDisp++, 0, 0, color, color, color, 255);
+                    cloudColor = color;
+                }
+                Matrix_Push(&gGfxMatrix);
+                Matrix_Translate(gGfxMatrix, pathPlanetXPos, -25.4f, 0.0f, MTXF_APPLY);
+                Matrix_RotateZ(gGfxMatrix, M_DTOR * sPlanets[planetId].orbit.tilt, MTXF_APPLY);
+                Matrix_Scale(gGfxMatrix, 0.1f, 0.1f, 0.1f, MTXF_APPLY);
+                Map_PlanetSphere_SetMatrix(sMapCloudSpin);
+                gSPDisplayList(gMasterDisp++, gMapCloudSmallDL);
+                Matrix_Pop(&gGfxMatrix);
+            }
+        }
+
+        if (hasShadow) {
+            gSPClearGeometryMode(gMasterDisp++, G_CULL_BACK);
+            if (cloudColor != 255) {
+                gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+            }
+            for (pathPlanetXPos = -41.5f, i = 0; i < curMission; i++, pathPlanetXPos += 13.8f) {
+                PlanetId planetId = gMissionPlanet[i];
+
+                if ((planetId == PLANET_NONE) || (sMapSmallPlanets[sPlanets[planetId].id] == NULL) ||
+                    (sPlanets[planetId].anim != PL_ANIM_SPIN)) {
+                    continue;
+                }
+                if ((gGameState == GSTATE_MAP) && (planetId == sCurrentPlanetId) && ((gGameFrameCount & 0x10) == 0)) {
+                    continue;
+                }
+                Matrix_Push(&gGfxMatrix);
+                Matrix_Translate(gGfxMatrix, pathPlanetXPos, -25.4f, 0.0f, MTXF_APPLY);
+                Matrix_RotateZ(gGfxMatrix, M_DTOR * sPlanets[planetId].orbit.tilt, MTXF_APPLY);
+                Matrix_Scale(gGfxMatrix, 0.16f, 0.16f, 0.16f, MTXF_APPLY);
+                Matrix_SetGfxMtx(&gMasterDisp);
+                gSPDisplayList(gMasterDisp++, aMapPlanetShadowDL);
+                Matrix_Pop(&gGfxMatrix);
+            }
+        }
+
+        if (hasMedal) {
+            RCP_SetupDL(&gMasterDisp, SETUPDL_53);
+            gDPSetTextureFilter(gMasterDisp++, G_TF_POINT);
+            for (pathPlanetXPos = -41.5f, i = 0; i < curMission; i++, pathPlanetXPos += 13.8f) {
+                if ((gMissionPlanet[i] == PLANET_NONE) || (gMissionMedal[i] == 0)) {
+                    continue;
+                }
+                Matrix_Push(&gGfxMatrix);
+                Matrix_Translate(gGfxMatrix, pathPlanetXPos - 4.4f, -25.4f + 1.0f, 0.0f, MTXF_APPLY);
+                Matrix_Scale(gGfxMatrix, 0.23f, 0.23f, 0.23f, MTXF_APPLY);
+                Matrix_SetGfxMtx(&gMasterDisp);
+                gSPDisplayList(gMasterDisp++, aMapMedalDL);
+                Matrix_Pop(&gGfxMatrix);
+            }
         }
     }
 
@@ -6025,39 +6204,40 @@ void Map_PathLineBox_Draw(s32 curMission) {
     f32 x2 = 16.0f;
     PlanetId* ptr = &gMissionPlanet[0];
 
-    for (x = 0.0f, i = 0; i < 7; i++, x += 24.0f + x2, ptr++) {
-        RCP_SetupDL(&gMasterDisp, SETUPDL_83);
+    RCP_SetupDL(&gMasterDisp, SETUPDL_83);
+    // group bars and boxes separately to avoid texture thrash
+    for (x = 0.0f, i = 0; i < 6; i++, x += 24.0f + x2, ptr++) {
+        r = g = b = 255;
+        if (i < curMission) {
+            pathId = Map_GetPathId(*ptr, *(ptr + 1));
+            switch (sPaths[pathId].type) {
+                case 0:
+                    r = 16;
+                    g = 64;
+                    b = 255;
+                    break;
 
-        if (i < 6) {
-            r = g = b = 255;
-            if (i < curMission) {
-                pathId = Map_GetPathId(*ptr, *(ptr + 1));
-                switch (sPaths[pathId].type) {
-                    case 0:
-                        r = 16;
-                        g = 64;
-                        b = 255;
-                        break;
+                case 1:
+                case 3:
+                    r = 255;
+                    g = 175;
+                    b = 0;
+                    break;
 
-                    case 1:
-                    case 3:
-                        r = 255;
-                        g = 175;
-                        b = 0;
-                        break;
-
-                    case 2:
-                    case 4:
-                        g = b = 0;
-                        break;
-                }
-                gDPSetPrimColor(gMasterDisp++, 0, 0, r, g, b, 255);
-            } else {
-                gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+                case 2:
+                case 4:
+                    g = b = 0;
+                    break;
             }
-            Lib_TextureRect_RGBA16(&gMasterDisp, aMapWhiteSquareTex, 8, 8, 28.0f + x + 24.0f, y + 11.0f, 2.0f, 0.2f);
+            gDPSetPrimColor(gMasterDisp++, 0, 0, r, g, b, 255);
+        } else {
+            gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
         }
-        gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+        Lib_TextureRect_RGBA16(&gMasterDisp, aMapWhiteSquareTex, 8, 8, 28.0f + x + 24.0f, y + 11.0f, 2.0f, 0.2f);
+    }
+
+    gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+    for (x = 0.0f, i = 0; i < 7; i++, x += 24.0f + x2) {
         Lib_TextureRect_RGBA16(&gMasterDisp, aMapPathBoxTex, 24, 24, 28.0f + x, y, 1.0f, 1.0f);
     }
 }
