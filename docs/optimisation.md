@@ -4441,6 +4441,26 @@ These changes came from the search for the frames that still missed at
   to the FPU instruction. [sqrtf.c](../src/psp/sqrtf.c) does.
 - **Put the train atlas in VRAM.** The gain held in both run orders on
   Macbeth.
+- **Share IA8 palettes, keep CI4/CI8 unpacked.** Shared 256×32-bit IA8 CLUTs
+  (`GU_PSM_T8`) halved EDRAM and cut Prologue `-2.38 ms` and Solar lava max
+  `-4.4 ms`. Per-texture CI4/CI8 CLUTs regressed every tested scene (`+0.29` to
+  `+1.53 ms`) due to CLUT RAM thrashing between draws.
+- **Pack static vertices to 16-bit (`GU_VERTEX_16BIT | GU_TEXTURE_16BIT`).**
+  N64 positions and UVs are 16-bit already, so scaling the model matrix upper
+  3×3 by 32768 via f24 exponent addition (`+15`) is lossless in Accurate and
+  Fast, cuts vertex size 29–50%, and saved `-1.23 ms` on Macbeth and `-1.98 ms`
+  on Solar (combined with EDRAM `GU_PSM_4444` fire/smoke and chain texgen).
+- **Do not auto-skin arbitrary chains at runtime.** The PSP GE transforms every
+  vertex by all N bone matrices even for zero weights, and per-group atlases
+  duplicate textures in EDRAM. Hand-authored skinning wins because it bypasses
+  `Animation_DrawSkeleton`, `gMasterDisp`, and `dl_tidy` altogether.
+- **Match ME offloads to compute-heavy, fire-and-forget work.** Async ME
+  `PspDisplayList_Tidy` ran cleanly alongside ME Audio+VME and GE Replay
+  (`me_error=0`, `starvations=0`), but streaming 16–32 KiB for ~0.35 ms of
+  integer work lost `+0.06–0.29 ms` overall because invalidating Allegrex's
+  D-cache made `Fresh` cold and ME DDR traffic contended with GE Replay on the
+  111 MHz bus. Reserve ME/VME for high compute-per-byte work whose output is not
+  immediately re-read by Allegrex (such as audio mixing/resampling/envelopes).
 
 Find the heaviest seconds first. A level can average 19 ms and still miss
 on a few ticks, and those ticks rarely share a cause.

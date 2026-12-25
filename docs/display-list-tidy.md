@@ -74,6 +74,44 @@ Skipping repeated setups while rendering saved 0.2 ms on Fresh but cost 0.3 ms o
 each Replay, because Replay walks the same list again. Removing them once per
 tick helps every image drawn from the list.
 
+## Offloading to the Media Engine (trialed, rejected)
+
+Because `PspDisplayList_Tidy` runs immediately before HUD emission, it has a
+natural parallel window against HUD/Radio/EndSimulationFrame and GE Replay. We
+implemented and tested asynchronous ME offload on physical PSP hardware (222/111
+MHz, GU Fast, 16:9):
+
+- **Design:** separate 64-byte-aligned `TidyCache` structs for Allegrex and ME,
+  64-byte alignment on `GfxPool.{masterDL, unkDL2, lights}`, zero-libc `tidy_zero`
+  loop (`-fno-tree-loop-distribute-patterns`), `sMeOwnerSema` binary semaphore
+  sharing the ME with Audio+VME (`PollSema` non-blocking for tidy with instant
+  CPU fallback if Audio holds ME), and `sTidyHudBuffer` merged onto `masterDL`
+  after `PspAudioMe_WaitTidy()`.
+- **Stability:** 5,400 ticks across 4 levels ran with `me_start=1, me_end=1,
+  me_error=0, starvations=0, audio_errors=0` (true three-way Allegrex + ME + GE
+  parallel execution).
+- **Hardware lessons caught during bring-up:**
+  1. `.bss` lines zeroed by the PRX loader on Allegrex remain dirty in Allegrex's
+     write-back D-cache until explicitly written back and invalidated before the
+     ME reads them.
+  2. `AudioThread` runs asynchronously from `Graphics_ThreadEntry`, so sharing
+     the ME requires an explicit ownership semaphore (`sMeOwnerSema`) across
+     `TrySubmitTidy .. WaitTidy` and `meLibSync()` between result and state
+     writes.
+- **Measured result (deterministic levels, CPU vs ME async `dl_tidy`):**
+
+| Scene | CPU `dl_tidy` (`sim / fresh / replay / total`) | ME async `dl_tidy` (`sim / fresh / replay / total`) | Delta |
+| --- | ---: | ---: | ---: |
+| Bolse (`1100..2500`) | `5.06 / 10.82 / 5.93 / 21.81 ms` (0 miss) | `4.97 / 11.00 / 6.06 / 22.03 ms` (1 miss) | `+0.22 ms` |
+| Solar (`300..1100`) | `5.29 / 10.88 / 5.46 / 21.62 ms` (0 miss) | `5.23 / 10.93 / 5.52 / 21.68 ms` (0 miss) | `+0.06 ms` |
+| Venom 1 (`300..1100`) | `3.58 / 9.52 / 5.19 / 18.29 ms` (1 miss) | `3.67 / 9.64 / 5.27 / 18.58 ms` (1 miss) | `+0.29 ms` |
+
+Although `sim` fell by `0.06–0.09 ms` on Bolse and Solar, `dl_tidy` (~1.5% of
+CPU, ~0.35 ms) streams 16–32 KiB of `masterDL` that Allegrex immediately re-reads
+during Fresh. Invalidating Allegrex's D-cache for `masterDL` after ME completion
+made Fresh `+0.05–0.18 ms` colder, and ME DDR traffic contended with GE Replay
+over the 111 MHz bus (`+0.06–0.13 ms`). Keep `PspDisplayList_Tidy` on Allegrex.
+
 ## Testing
 
 `python3 src/psp/tests/test_dl_tidy.py` builds 20,000 random lists on the PC. It
