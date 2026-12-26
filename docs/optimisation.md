@@ -696,6 +696,13 @@ over 33,000 corrected terrain midpoint checks. The flat plane uses ordinary
 texture-period wrapping instead. Retired PSP row matrices and excess list
 capacity are removed. See `build/experiments/gu-titania-ground/README.md`.
 
+The shared All-Range ground grid also moves its origin in 12,000-unit steps
+on X and Z. Blending raw transforms across a step shifts the ground texture
+by half a tile on the midpoint frame. Record the grid origin with each
+ground matrix and move the previous sample into the current cell before
+blending. The rotating Bolse ground uses a single matrix on GU and stable
+tile identities when emitted through the culled display-list path.
+
 A timed 10,463-frame follow-up measured the ground-marked display-list region at 12.77 ms/task on average, or 47.4% of attributed traversal time. In the lightest 1% of frames, its median was 13.07 ms and it occupied about 97% of traversal. The marked region includes the six water calls and adjacent setup, and the timer includes diagnostic overhead, so 12.77 ms is a priority signal rather than an isolated saving. Inspect per-tile visibility and cost before removing or reusing water work. The heavy tail has a different cause: in the slowest 1% of tasks, the effects region had a 29.29 ms median while ground remained near 13 ms. Profile effects by type after addressing the fixed water floor.
 
 A clean 3,007-frame first-half Zoness capture measured the six water calls at 13.61 ms/task, almost all of the 13.79 ms ground region. Every tile processed 512 input triangles on every frame. Only 370 of 18,042 tile calls emitted zero triangles; their combined measured time was 0.112 ms/task on average, or 0.077 ms/task after the first 28 startup frames. Full-tile culling therefore has a small ceiling in this segment, before visibility-test cost and display-list state effects. After startup, the two side tiles at x=-1 and x=1 in the near row emitted triangle counts equal to just 5.3% and 2.6% of their input counts, yet consumed 1.69 and 1.09 ms/task. Investigate coarse sub-tile rejection if bounds can be proven conservative without undoing the rebatched list's win. The same capture attributed 62% of tagged effect time to multipurpose object ID 395; classify its draw states before specialising it. These are instrumented timings, not a production speedup estimate.

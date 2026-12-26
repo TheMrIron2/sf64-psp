@@ -6,6 +6,9 @@
 
 #include "global.h"
 #include "assets/ast_bolse.h"
+#ifdef TARGET_PSP
+#include "src/psp/frame_interpolation.h"
+#endif
 #if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
 #include "src/psp/gfx/gfx_psp_dynafloor.h"
 void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);
@@ -2219,6 +2222,8 @@ void Bolse_LoadLevelObjects(void) {
     Object_SetInfo(&boss->info, boss->obj.id);
 }
 
+enum { BOLSE_GROUND_RADIUS = 3200, BOLSE_GROUND_STEP = 800 };
+
 #if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
 static PspBolseGroundPool* sPspBolseGroundPool;
 
@@ -2240,8 +2245,8 @@ static const PspBolseGroundPool* Bolse_GetGroundPool(void) {
         return NULL;
     }
     Rand_SetSeed(1, 29100, 9786);
-    for (z = -3200.0f; z <= 3200.0f; z += 800.0f) {
-        for (x = -3200.0f; x <= 3200.0f; x += 800.0f) {
+    for (z = -BOLSE_GROUND_RADIUS; z <= BOLSE_GROUND_RADIUS; z += BOLSE_GROUND_STEP) {
+        for (x = -BOLSE_GROUND_RADIUS; x <= BOLSE_GROUND_RADIUS; x += BOLSE_GROUND_STEP) {
             f32 rnd = Rand_ZeroOneSeeded();
             u32 v;
 
@@ -2271,6 +2276,11 @@ static const PspBolseGroundPool* Bolse_GetGroundPool(void) {
 #endif
 
 void Bolse_DrawDynamicGround(void) {
+#ifdef TARGET_PSP
+    enum { tilesPerAxis = 2 * BOLSE_GROUND_RADIUS / BOLSE_GROUND_STEP + 1 };
+    static u8 sTileIdentities[tilesPerAxis * tilesPerAxis];
+    s32 tile = 0;
+#endif
     Vec3f src = { 0.0f, 0.0f, 0.0f };
     Vec3f dest;
     f32 rnd;
@@ -2310,8 +2320,8 @@ void Bolse_DrawDynamicGround(void) {
 #endif
     Rand_SetSeed(1, 29100, 9786);
 
-    for (z = -3200.0f; z <= 3200.0f; z += 800.0f) {
-        for (x = -3200.0f; x <= 3200.0f; x += 800.0f) {
+    for (z = -BOLSE_GROUND_RADIUS; z <= BOLSE_GROUND_RADIUS; z += BOLSE_GROUND_STEP) {
+        for (x = -BOLSE_GROUND_RADIUS; x <= BOLSE_GROUND_RADIUS; x += BOLSE_GROUND_STEP) {
             rnd = Rand_ZeroOneSeeded();
             Matrix_Push(&gGfxMatrix);
             Matrix_Translate(gGfxMatrix, x, 0.0f, z, MTXF_APPLY);
@@ -2323,11 +2333,20 @@ void Bolse_DrawDynamicGround(void) {
                 } else {
                     gDPLoadTileTexture(gMasterDisp++, aBoGroundTex1, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32);
                 }
+#ifdef TARGET_PSP
+                PspFrameInterpolation_SetMatrixIdentity(&sTileIdentities[tile]);
+#endif
                 Matrix_SetGfxMtx(&gMasterDisp);
                 gSPDisplayList(gMasterDisp++, aBoGroundTileDL)
             }
+#ifdef TARGET_PSP
+            tile++;
+#endif
             Matrix_Pop(&gGfxMatrix);
         }
     }
+#ifdef TARGET_PSP
+    PspFrameInterpolation_SetMatrixIdentity(NULL);
+#endif
     Matrix_Pop(&gGfxMatrix);
 }

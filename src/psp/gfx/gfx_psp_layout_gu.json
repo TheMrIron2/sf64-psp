@@ -933,7 +933,7 @@
       "functions": [
         {
           "name": "PspFrameInterpolation_ResolveMatrix",
-          "size": 892,
+          "size": 632,
           "offset": 0
         }
       ],

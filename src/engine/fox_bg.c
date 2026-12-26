@@ -1304,6 +1304,9 @@ void Background_DrawGround(void) {
         if (camZ < -18000.0f) {
             zPos = -24000.0f;
         }
+#ifdef TARGET_PSP
+        PspFrameInterpolation_SetGroundOrigin((s16) gPlayer[gPlayerNum].xPath, (s16) zPos);
+#endif
     }
 
     Matrix_Push(&gGfxMatrix);
@@ -1727,6 +1730,9 @@ void Background_DrawGround(void) {
             break;
     }
 #ifdef TARGET_PSP
+    if (gLevelMode == LEVELMODE_ALL_RANGE) {
+        PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
+    }
     if (widescreen) {
         PSP_RENDERER_DL_VIEWPORT_AUTO_MARKER(gMasterDisp++);
     }
