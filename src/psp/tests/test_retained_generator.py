@@ -155,6 +155,27 @@ class RetainedGeneratorTest(unittest.TestCase):
                 self.assertNotIn('extern Gfx', source)
                 self.assertIn('normal rendering', warnings)
 
+    def test_scene_lists_name_the_leaves_of_their_files(self):
+        first = self.row()
+        first['source'] = 'src/assets/ast_9_ti/ast_9_ti.c'
+        source = compiler.retained_scenes([first, dict(first, name='other')])
+        self.assertIn('{ 0, 2 }, // ast_9_ti', source)
+        self.assertIn('{ &sOvli5_Titania[3], 0x0000000000000001ULL }', source)
+        self.assertIn('{ &sOvli5_Titania[0], 0x0000000000000000ULL }', source)
+
+    def test_setup_table_readers_match_the_contract(self):
+        contract = compiler.ACCEPTED_MANIFEST['retained']['caller_contract']
+        self.assertEqual(compiler.retained_setup_users(), set(contract['setup_users']))
+
+    def test_leaves_of_one_file_must_be_together(self):
+        rows = [dict(self.row(), source=f'src/assets/{name}/{name}.c') for name in ('a', 'b', 'a')]
+        with self.assertRaisesRegex(ValueError, 'together'):
+            compiler.retained_scenes(rows)
+
+    def test_scene_list_reader_rejects_missing_setups(self):
+        with self.assertRaisesRegex(ValueError, 'setups'):
+            compiler.scene_files('Scene a[2] = {\n { NO_OVERLAY, { ROM_SEGMENT(ast_a) } },\n};')
+
     def test_new_vertex_user_disables_every_shared_leaf(self):
         first, second = self.row(), self.row('second')
         second['vertex_sha256']['mesh_vertices'] = 'original'

@@ -215,7 +215,7 @@ static void menu_multiplayer_refresh(void) {
 static int menu_rows(void) {
     if (sScreen == MENU_MAIN) return 3 + !!PSP_MENU_DIAGNOSTICS + sHostingContinued + 2 * PspSpectate_IsWatching() + PspNetStats_Available();
     if (sScreen == MENU_GRAPHICS) {
-        return 3 + !!PSP_FPS_OVERLAY + PSP_GFX_BACKEND_SELECTABLE
+        return 4 + !!PSP_FPS_OVERLAY + PSP_GFX_BACKEND_SELECTABLE
 #if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
             + 1
 #endif
@@ -333,8 +333,10 @@ void PspMenu_Update(u32 pressed) {
             PspGfxBackendKind backend = PspSettings_GetGraphicsBackend();
             PspSettings_SetGraphicsBackend(backend == PSP_GFX_KIND_GU ? PSP_GFX_KIND_PSPGL : PSP_GFX_KIND_GU);
 #endif
-#if PSP_FPS_OVERLAY
         } else if (sSelected == (3 + PSP_GFX_BACKEND_SELECTABLE)) {
+            PspSettings_SetClockMhz(PspSettings_GetClockMhz() == 333 ? 222 : 333);
+#if PSP_FPS_OVERLAY
+        } else if (sSelected == (4 + PSP_GFX_BACKEND_SELECTABLE)) {
             PspSettings_TogglePerformance();
 #endif
         }
@@ -644,6 +646,7 @@ void PspMenu_Publish(void) {
 #if PSP_GFX_BACKEND_SELECTABLE
         ROW("Graphics Backend: %s", menu_backend_name(PspSettings_GetGraphicsBackend()));
 #endif
+        ROW("CPU Clock: %d MHz", PspSettings_GetClockMhz());
 #if PSP_FPS_OVERLAY
         ROW("Performance overlay: %s", PspSettings_PerformanceVisible() ? "On" : "Off");
 #endif

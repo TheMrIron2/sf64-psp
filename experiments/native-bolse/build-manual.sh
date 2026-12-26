@@ -9,11 +9,18 @@ assets=(--corneria --residency --inventory build/experiments/native-bolse/invent
     --selection experiments/native-bolse/campaign-selection.json)
 if [[ ${NATIVE_FRAME_PACING:-0} == 1 ]]; then
     features+=(PACING=1)
+    if [[ ${NATIVE_GE_WIDE:-0} == 1 ]]; then
+        features+=(GE_WIDE=1)
+    elif [[ ${NATIVE_GE_TRIAL:-0} == 1 ]]; then
+        features+=(GE_TRIAL=1)
+    fi
 elif [[ ${NATIVE_CORNERIA_CAPTURE:-0} == 1 ]]; then
     features+=(CAPTURE=1)
     if [[ ${NATIVE_AQUAS_DRAW_PROFILE:-0} == 1 ]]; then
         features+=(DRAW_PROFILE=1)
     fi
+elif [[ ${NATIVE_GE_PREVIEW:-0} == 1 ]]; then
+    features+=(GE_TRIAL=1 GE_PREVIEW=1)
 fi
 if [[ ${NATIVE_WORLD_CENSUS:-0} == 1 ]]; then
     features+=(CENSUS=1)
@@ -24,7 +31,7 @@ python3 experiments/native-bolse/assets.py "${assets[@]}" "$@"
 NATIVE_BOLSE_MANUAL=1 python3 experiments/native-bolse/prepare.py
 gen=build/experiments/native-bolse/manual-gen
 manual=${NATIVE_MANUAL_BUILD_DIR:-build/experiments/native-bolse/manual}
-make -f Makefile -f experiments/native-bolse/native.mk -j12 MANUAL=1 "${features[@]}" PSP_GFX_BACKEND=gu \
+make -f Makefile -f experiments/native-bolse/native.mk -j12 MANUAL=1 "${features[@]}" PSP_GFX_BACKEND="${PSP_GFX_BACKEND:-gu}" \
     PSP_EBOOT_PSAR="$gen/native-world.pak" BUILD_DIR="$manual" psp
 cp "$gen/native-package-report.json" "$manual/"
 python3 experiments/native-bolse/residency.py "$manual/native-package-report.json" "$manual/EBOOT.PBP" \

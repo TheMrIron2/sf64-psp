@@ -23,7 +23,7 @@ void guPerspectiveF(float mf[4][4], u16* perspNorm, float fovy, float aspect, fl
 
     guMtxIdentF(mf);
 
-    fovy *= 3.1415926 / 180.0;
+    fovy *= 3.1415926f / 180.0f;
     cot = __cosf(fovy / 2) / __sinf(fovy / 2);
 
     mf[0][0] = cot / aspect;
@@ -40,10 +40,10 @@ void guPerspectiveF(float mf[4][4], u16* perspNorm, float fovy, float aspect, fl
     }
 
     if (perspNorm != (u16*) NULL) {
-        if (near + far <= 2.0) {
+        if (near + far <= 2.0f) {
             *perspNorm = (u16) 0xFFFF;
         } else {
-            *perspNorm = (u16) ((2.0 * 65536.0) / (near + far));
+            *perspNorm = (u16) ((2.0f * 65536.0f) / (near + far));
             if (*perspNorm <= 0) {
                 *perspNorm = (u16) 0x0001;
             }

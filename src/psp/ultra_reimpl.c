@@ -2,6 +2,7 @@
 // https://github.com/jnmartin84/sf64-dc/blob/main/src/ultra_reimpl.c
 
 #include "PR/os.h"
+#include "PR/R4300.h"
 #include "PR/os_internal.h"
 #include "PR/os_message.h"
 #include "PR/os_time.h"
@@ -288,6 +289,8 @@ static int psp_thread_entry(SceSize args, void* argp) {
     }
 
     pspDebugScreenPrintf("[psp] thread %ld enter\n", thread->owner != NULL ? thread->owner->id : -1L);
+    // match n64 threads where dividing by zero gives infinity instead of a trap
+    __asm__ volatile("ctc1 %0, $31" : : "r"(FPCSR_FS | FPCSR_EV));
     thread->entry(thread->arg);
     thread->active = 0;
     pspDebugScreenPrintf("[psp] thread %ld exit\n", thread->owner != NULL ? thread->owner->id : -1L);

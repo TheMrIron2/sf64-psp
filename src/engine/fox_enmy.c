@@ -1,4 +1,5 @@
 #include "global.h"
+#include "scenery360_near.h"
 #ifdef TARGET_PSP
 #include "src/psp/frame_interpolation.h"
 #endif
@@ -190,6 +191,7 @@ void Scenery_Initialize(Scenery* this) {
 
 #ifdef TARGET_PSP
     PspFrameInterpolation_ForgetIdentity(&this->obj);
+    gShotTargetsStale |= SHOT_TARGETS_SCENERY;
 #endif
     for (i = 0; i < sizeof(Scenery); i++, ptr++) {
         *ptr = 0;
@@ -202,6 +204,7 @@ void Sprite_Initialize(Sprite* this) {
 
 #ifdef TARGET_PSP
     PspFrameInterpolation_ForgetIdentity(&this->obj);
+    gShotTargetsStale |= SHOT_TARGETS_SPRITES;
 #endif
     for (i = 0; i < sizeof(Sprite); i++, ptr++) {
         *ptr = 0;
@@ -214,6 +217,7 @@ void Actor_Initialize(Actor* this) {
 
 #ifdef TARGET_PSP
     PspFrameInterpolation_ForgetIdentity(&this->obj);
+    gShotTargetsStale |= SHOT_TARGETS_ACTORS;
 #endif
     for (i = 0; i < sizeof(Actor); i++, ptr++) {
         *ptr = 0;
@@ -252,6 +256,7 @@ void Effect_Initialize(Effect* this) {
 
 #ifdef TARGET_PSP
     PspFrameInterpolation_ForgetIdentity(&this->obj);
+    gShotTargetsStale |= SHOT_TARGETS_EFFECTS;
 #endif
     for (i = 0; i < sizeof(Effect); i++, ptr++) {
         *ptr = 0;
@@ -901,8 +906,7 @@ s32 Object_CheckCollision(s32 index, Vec3f* pos, Vec3f* vel, s32 mode) {
     s32 i;
 
     if ((gLevelMode == LEVELMODE_ALL_RANGE) && (gCurrentLevel != LEVEL_KATINA)) {
-        scenery360 = gScenery360;
-        for (i = 0; i < 200; i++, scenery360++) {
+        FOR_SCENERY360_NEAR(i, scenery360, pos->x, pos->z, 2000.0f) {
             if (scenery360->obj.status == OBJ_ACTIVE) {
                 if ((scenery360->obj.id == OBJ_SCENERY_CO_BUMP_1) || (scenery360->obj.id == OBJ_SCENERY_CO_BUMP_3) ||
                     (scenery360->obj.id == OBJ_SCENERY_AQ_CORAL_REEF_1) ||

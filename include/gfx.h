@@ -153,6 +153,7 @@ void Graphics_DisplayLargeText(s32 xPos, s32 yPos, f32 xScale, f32 yScale, char 
 s32 Graphics_GetLargeTextWidth(char *text);
 void Graphics_DisplayLargeNumber(s32 xPos, s32 yPos, s32 number);
 void Graphics_DisplaySmallText(s32 xPos, s32 yPos, f32 xScale, f32 yScale, char *text);
+void Graphics_DisplaySmallWord(s32 xPos, s32 yPos, char* text);
 s32 Graphics_GetSmallTextWidth(char *text);
 void func_800A1540(s32 arg0, s32 arg1, s32 arg2, s32 arg3);
 void Texture_BlendRGBA16(f32 weight, u16 size, u16 *src1, u16 *src2, u16 *dst);

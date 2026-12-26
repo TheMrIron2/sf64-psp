@@ -382,10 +382,11 @@ static SPTask* Graphics_BuildSimulationTask(u32 simulationVi, s32 pool, s32 task
     Graphics_InitializeTask(gSysFrameCount, pool);
     PspFrameInterpolation_BeginSimulationFrame(gGfxTask, simulationVi, gVIsPerFrame,
                                                Graphics_InterpolationEligible());
+    // Read the pad snapshot from this wake before advancing the game
+    osSendMesg(&gSerialThreadMesgQueue, (OSMesg) SI_READ_CONTROLLER, OS_MESG_BLOCK);
     MQ_WAIT_FOR_MESG(&gControllerMesgQueue, NULL);
     PspInput_FilterGameInput(sNextController);
     Controller_UpdateInput();
-    osSendMesg(&gSerialThreadMesgQueue, (OSMesg) SI_READ_CONTROLLER, OS_MESG_NOBLOCK);
     if (gControllerPress[3].button & U_JPAD) {
         Main_SetVIMode();
     }
@@ -430,6 +431,14 @@ static void Graphics_UpdateAudio(void) {
     PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_AUDIO_UPDATE);
 }
 
+// Start the next tick after the last replay when a tick and its first image crowd one refresh
+static s32 Graphics_SimulateEarly(u32 busyUs) {
+    static s32 sEarly;
+
+    sEarly = busyUs > (sEarly ? 12000u : 14000u);
+    return sEarly;
+}
+
 static void Graphics_RunPspScheduler(SPTask* reusableTask, FrameBuffer* reusableFrameBuffer,
                                      SPTask* initialDependency, s32 taskInFlight) {
     PspFrameScheduler scheduler;
@@ -442,6 +451,9 @@ static void Graphics_RunPspScheduler(SPTask* reusableTask, FrameBuffer* reusable
     u32 simulationTicks;
     u32 submitFailed;
     u32 renderOnly;
+    u32 simulationUs = 0;
+    u32 freshUs = 0;
+    s32 freshInFlight = false;
 
     PspFrameScheduler_Init(&scheduler, currentVi, gVIsPerFrame, Graphics_GetPresentationVIs());
     while (true) {
@@ -455,6 +467,8 @@ static void Graphics_RunPspScheduler(SPTask* reusableTask, FrameBuffer* reusable
         }
         PspInput_Update();
         currentVi = PspPlatform_GetViCount();
+        // the queued image covers a slot that starts one refresh late so keep it
+        if (currentVi - scheduler.nextPresentationVi == 1) currentVi--;
         schedule = PspFrameScheduler_Advance(&scheduler, currentVi);
         simulationTicks = 0;
         submitFailed = false;
@@ -463,6 +477,7 @@ static void Graphics_RunPspScheduler(SPTask* reusableTask, FrameBuffer* reusable
         if (schedule.simulationDue) {
             u32 simulationDeadlineVi;
             u32 simulationTick;
+            u32 started;
 
             if (PspMenu_NeedsBoundary()) {
                 Graphics_WaitForTask(&taskInFlight, GFX_WAIT_MENU);
@@ -491,7 +506,9 @@ static void Graphics_RunPspScheduler(SPTask* reusableTask, FrameBuffer* reusable
                         if (reasons) Graphics_WaitForTask(&taskInFlight, reasons);
                     }
                 }
+                started = sceKernelGetSystemTimeLow();
                 pendingTask = Graphics_BuildSimulationTask(simulationDeadlineVi, nextPool, taskInFlight);
+                simulationUs = sceKernelGetSystemTimeLow() - started;
                 pendingFrameBuffer = gFrameBuffer;
                 simulationDeadlineVi += scheduler.simulationVIs;
                 if ((simulationTick + 1) < simulationTicks) {
@@ -508,6 +525,8 @@ static void Graphics_RunPspScheduler(SPTask* reusableTask, FrameBuffer* reusable
             SPTask* task;
 
             Graphics_WaitForTask(&taskInFlight, GFX_WAIT_PRESENTATION);
+            if (freshInFlight) freshUs = PspRenderer_GetTaskDrawUs();
+            freshInFlight = false;
             inFlightTask = NULL;
             inFlightDependency = NULL;
             if (pendingTask != NULL) {
@@ -523,6 +542,7 @@ static void Graphics_RunPspScheduler(SPTask* reusableTask, FrameBuffer* reusable
             PspCensus_Prepare(1, renderOnly);
             if (Graphics_SubmitTask(task) == 0) {
                 taskInFlight = true;
+                freshInFlight = !renderOnly;
                 inFlightTask = task;
                 reusableTask = task;
                 if (pendingTask != NULL) {
@@ -539,9 +559,29 @@ static void Graphics_RunPspScheduler(SPTask* reusableTask, FrameBuffer* reusable
                 osViSwapBuffer(reusableFrameBuffer);
             }
             Fault_SetFrameBuffer(reusableFrameBuffer, SCREEN_WIDTH, 16);
+
+            // the last replay only reads its own tick so the other pool is free
+            if (renderOnly && taskInFlight && (inFlightDependency == NULL) &&
+                (scheduler.nextSimulationVi == currentVi + scheduler.presentationVIs) &&
+                !PspMenu_NeedsBoundary() && Graphics_SimulateEarly(simulationUs + freshUs)) {
+                PspRenderer_WaitTaskDrawn();
+                if (!PspRenderer_TaskInputsLocked()) {
+                    u32 started = sceKernelGetSystemTimeLow();
+                    u32 deadline = scheduler.nextSimulationVi;
+
+                    pendingTask = Graphics_BuildSimulationTask(
+                        deadline, (gGfxPool - gGfxPools + 1) % GFX_TASK_POOL_COUNT, taskInFlight);
+                    pendingFrameBuffer = gFrameBuffer;
+                    simulationUs = sceKernelGetSystemTimeLow() - started;
+                    simulationTicks = 1;
+                    scheduler.nextSimulationVi += scheduler.simulationVIs;
+                    PspFrameScheduler_SetSimulationVIs(&scheduler, deadline, gVIsPerFrame);
+                    PspFrameScheduler_SetPresentationVIs(&scheduler, currentVi, Graphics_GetPresentationVIs());
+                }
+            }
         }
 
-        if (schedule.simulationDue) {
+        if (simulationTicks != 0) {
             Graphics_UpdateAudio();
         }
         PspRenderer_RecordSimulationTicks(simulationTicks);
@@ -570,7 +610,9 @@ void Graphics_ThreadEntry(void* arg0) {
     PSP_TRACE("gfx game init");
     Game_Initialize();
     PSP_TRACE("gfx game init done");
+#ifndef TARGET_PSP
     osSendMesg(&gSerialThreadMesgQueue, (OSMesg) SI_READ_CONTROLLER, OS_MESG_NOBLOCK);
+#endif
     PSP_TRACE("gfx init task 0");
     Graphics_InitializeTask(gSysFrameCount, gSysFrameCount % GFX_TASK_POOL_COUNT);
 #ifdef TARGET_PSP

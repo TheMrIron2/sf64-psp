@@ -39,6 +39,7 @@ ifdef MANUAL
 $(eval $(call hook,src/psp/gfx/gfx_psp_gu_device,$(EXP)/hud-capture.h))
 $(eval $(call hook,src/sys/sys_main,))
 $(eval $(call hook,src/engine/fox_bg,))
+$(eval $(call hook,src/overlays/ovl_i5/fox_ground,$(if $(GE_TRIAL),experiments/ge-optimisation/producer.inc.c experiments/ge-optimisation/trial.h experiments/frame-pacing/trace.h)))
 $(eval $(call hook,src/engine/fox_std_lib,))
 $(eval $(call hook,src/engine/fox_game,))
 $(eval $(call hook,src/engine/fox_edisplay,))
@@ -86,4 +87,36 @@ $(addprefix $(BUILD_DIR)/,src/engine/fox_game.o src/sys/sys_main.o src/psp/rende
     src/psp/gfx/gfx_psp_gu_device.o src/psp/audio_me.o): $(PACE)/trace.h
 $(BUILD_DIR)/src/psp/renderer_bridge.o: $(PACE)/trace.inc.c
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_gu_device.o: $(PACE)/vsync.inc.c
+endif
+
+ifdef GE_TRIAL
+GE_DIR := experiments/ge-optimisation
+$(BUILD_DIR)/src/overlays/ovl_i5/fox_ground.o: CFLAGS += -DWORLD_GE_LEGACY
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: CFLAGS += -DWORLD_GE_LEGACY
+ifdef PACING
+$(BUILD_DIR)/src/psp/renderer_bridge.o: CFLAGS += -DWORLD_GE_TRIAL
+$(BUILD_DIR)/src/sys/sys_main.o: CFLAGS += -std=gnu99
+$(BUILD_DIR)/src/psp/renderer_bridge.o: $(GE_DIR)/capture.inc.c
+endif
+
+$(BUILD_DIR)/src/overlays/ovl_i5/fox_ground.o: CFLAGS += -std=gnu99
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(GE_DIR)/render.inc.c $(GE_DIR)/trial.h
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_backend_gu.o: $(GE_DIR)/backend.inc.c $(GE_DIR)/trial.h
+endif
+
+ifdef GE_PREVIEW
+$(BUILD_DIR)/src/overlays/ovl_i5/fox_ground.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: CFLAGS += -DWORLD_GE_PREVIEW
+endif
+
+ifdef GE_WIDE
+GE_DIR := experiments/ge-optimisation
+$(addprefix $(BUILD_DIR)/,src/psp/renderer_bridge.o src/psp/settings.o src/engine/fox_display.o src/engine/fox_edisplay.o \
+    src/overlays/ovl_i5/fox_ground.o src/psp/gfx/gfx_psp_dl.o): CFLAGS += -DWORLD_GE_WIDE
+$(BUILD_DIR)/src/psp/renderer_bridge.o: CFLAGS += -DWORLD_GE_TRIAL
+$(BUILD_DIR)/src/sys/sys_main.o: CFLAGS += -std=gnu99 -DWORLD_GE_WIDE
+$(BUILD_DIR)/src/psp/renderer_bridge.o: $(GE_DIR)/capture.inc.c
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(GE_DIR)/wide-trace.inc.c
+$(addprefix $(BUILD_DIR)/,src/psp/renderer_bridge.o src/psp/gfx/gfx_psp_dl.o \
+    src/psp/gfx/gfx_psp_backend_gu.o src/engine/fox_edisplay.o): experiments/actor-geometry/audit.h
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: experiments/actor-geometry/audit.inc.c $(GEN)/gfx_psp_retained_mesh.inc.c
 endif

@@ -26,10 +26,12 @@ PSP_RENDERER_C_FILES := \
     src/psp/display.c \
     src/psp/settings.c \
     src/psp/aquas_particles_emit.c \
+    src/psp/dl_tidy.c \
     src/psp/menu.c \
     src/psp/adhoc.c \
     src/psp/net_stats.c \
     src/psp/spectate.c \
+    src/psp/sqrtf.c \
     src/psp/overlay.c \
     src/psp/gfx/gfx_psp_backend_dispatch.c \
     src/psp/gfx/gfx_psp_device_dispatch.c \
@@ -53,6 +55,7 @@ endif
 
 ifneq ($(PSP_GFX_HAS_GU),0)
 PSP_RENDERER_C_FILES += \
+    src/psp/hud_gauges.c \
     src/psp/overlay_gu.c \
     src/psp/gfx/gfx_psp_backend_gu.c \
     src/psp/gfx/gfx_psp_retained_sources.c \
@@ -228,6 +231,7 @@ PSP_GAME_C_FILES := \
     src/overlays/ovl_i6/fox_ve2.c \
     src/overlays/ovl_menu/fox_i_menu.c \
     src/overlays/ovl_menu/fox_map.c \
+    src/overlays/ovl_menu/fox_map_planets.c \
     src/overlays/ovl_menu/fox_option.c \
     src/overlays/ovl_menu/fox_title.c \
     src/overlays/ovl_unused/fox_unused.c \

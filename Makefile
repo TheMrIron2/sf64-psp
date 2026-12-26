@@ -9,7 +9,6 @@
 #   make bootstrap         # same, isolated under build/psp-bootstrap
 #   make PROFILE_PSP=1 psp # profiling-friendly ELF packaging
 #   make PSP_VME=1 psp # VME validation build
-#   make SCRATCHPAD=1 psp # experimental GU scratchpad execution
 
 -include .make_options
 
@@ -36,12 +35,6 @@ ifneq ($(PSP_GFX_BACKEND),unified)
 PSP_GFX_BACKEND_CFLAGS += -DPSP_GFX_BACKEND_DIRECT_CALLS=1
 endif
 PSP_FULL ?= 1
-SCRATCHPAD ?= 0
-ifneq ($(SCRATCHPAD),0)
-ifneq ($(SCRATCHPAD),1)
-$(error SCRATCHPAD must be 0 or 1)
-endif
-endif
 PROFILE_CENSUS ?= 0
 PROFILE_CENSUS_DISPATCH ?= 0
 ifeq ($(PROFILE_CENSUS_DISPATCH),1)
@@ -452,7 +445,7 @@ endif
 endif
 
 PSP_LINK_FLAG = -Wl,-q,-T$(PSP_LINK_SCRIPT)
-PSP_GFX_GU_SCRATCHPAD := $(if $(filter 1,$(SCRATCHPAD)),$(if $(PSP_LAYOUT_DEPS),1,0),0)
+PSP_GFX_GU_SCRATCHPAD := $(if $(PSP_LAYOUT_DEPS),1,0)
 CFLAGS += -DPSP_GFX_GU_SCRATCHPAD=$(PSP_GFX_GU_SCRATCHPAD)
 LDFLAGS += -specs=$(PSPSDK)/lib/prxspecs \
            $(PSP_LINK_FLAG) \
@@ -659,8 +652,9 @@ ifneq ($(PSP_LAYOUT_DEPS),)
 PSP_LAYOUT_OBJECTS := $(addprefix $(BUILD_DIR)/src/psp/gfx/,gfx_psp_dl.o gfx_psp_backend_gu.o gfx_psp_gu_device.o gfx_psp_gu_texture.o)
 $(PSP_LAYOUT_PLAN): $(PSP_LAYOUT_BASE_PLAN) src/psp/gfx/aquas_layout.py $(PSP_LAYOUT_OBJECTS)
 	$(PYTHON) src/psp/gfx/aquas_layout.py --base $(PSP_LAYOUT_BASE_PLAN) --object $(PSP_LAYOUT_OBJECTS) --output $@
-$(PSP_BASE_LINK_SCRIPT): $(PSP_LAYOUT_PLAN) $(PSP_LAYOUT_TOOL) $(PSPSDK)/lib/linkfile.prx Makefile
+$(PSP_BASE_LINK_SCRIPT): $(PSP_LAYOUT_PLAN) $(PSP_LAYOUT_TOOL) src/psp/hot_order.py src/psp/hot_order.txt $(PSPSDK)/lib/linkfile.prx Makefile
 	$(PYTHON) $(PSP_LAYOUT_TOOL) --plan $(PSP_LAYOUT_PLAN) --template $(PSPSDK)/lib/linkfile.prx --output $@ --build-dir $(BUILD_DIR) --library-dir $(N64PSP_DIR)/$(N64PSP_BUILD_PSP)
+	$(PYTHON) src/psp/hot_order.py $@ src/psp/hot_order.txt
 
 $(PSP_LAYOUT_CONTROL_MAP): $(O_FILES) $(PSPGL_BUILD_DEPS) $(PSP_BASE_LINK_SCRIPT)
 	@mkdir -p $(dir $@)
@@ -713,6 +707,10 @@ $(COMPILE_FLAGS_STAMP): FORCE
 	@printf '%s\n' '$(CFLAGS)' > $@.tmp
 	@if ! cmp -s $@.tmp $@; then mv $@.tmp $@; else rm -f $@.tmp; fi
 
+# doubles run in software so game constants are single precision
+# libultra keeps its doubles for reducing very large angles
+$(foreach dir,engine overlays sys audio,$(BUILD_DIR)/src/$(dir)/%.o): private CFLAGS += -fsingle-precision-constant
+
 $(BUILD_DIR)/%.o: %.c Makefile src/psp/sources.mk $(COMPILE_FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(call print,Compiling:,$<,$@)
@@ -736,6 +734,9 @@ $(BUILD_DIR)/src/psp/hw_counter_profile.o: src/psp/hw_counter_profile.h src/psp/
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_gu_texture.o: src/psp/texture_attribution.h
 $(BUILD_DIR)/src/engine/fox_bg.o: src/psp/command_source.h src/psp/zoness_water_rebatch.h src/psp/zoness_water_cull.h
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: src/psp/hw_counter_profile.h src/psp/zoness_water_cull.h
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: src/psp/gfx/gfx_psp_titania.h src/psp/gfx/gfx_psp_titania.inc.c src/psp/gfx/gfx_psp_titania_dust.inc.c
+$(BUILD_DIR)/src/overlays/ovl_i5/fox_ground.o: src/psp/gfx/gfx_psp_titania.h src/psp/gfx/gfx_psp_titania_producer.inc.c
+$(BUILD_DIR)/src/engine/fox_effect.o $(BUILD_DIR)/src/engine/fox_edisplay.o $(BUILD_DIR)/src/overlays/ovl_i5/fox_ti.o: src/psp/gfx/gfx_psp_titania.h
 CFLAGS += -I$(BUILD_DIR)
 NATIVE_ASSET_MANIFEST := src/psp/gfx/native_assets.json
 NATIVE_SELECTION_STAMP := $(BUILD_DIR)/native-selection.stamp
@@ -753,9 +754,9 @@ $(BUILD_DIR)/native_assets.inc.c: $(NATIVE_ASSET_OBJECTS) $(NATIVE_ASSET_HEADERS
 ifeq ($(PSP_GFX_HAS_GU),1)
 RETAINED_ASSET_SOURCES := $(shell $(PYTHON) src/psp/gfx/native_asset_compile.py --retained-sources)
 RETAINED_ASSET_OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(RETAINED_ASSET_SOURCES))
-RETAINED_ASSET_HEADERS := $(addprefix include/assets/,$(notdir $(RETAINED_ASSET_SOURCES:.c=.h)))
-RETAINED_RUNTIME_SOURCES := $(shell rg --files src/engine src/overlays src/psp -g '*.c' -g '*.h' -g '*.S' -g '*.s')
-$(BUILD_DIR)/retained_assets.h $(BUILD_DIR)/retained_assets.inc.c &: $(RETAINED_ASSET_OBJECTS) $(RETAINED_ASSET_HEADERS) $(RETAINED_RUNTIME_SOURCES) $(BUILD_DIR)/src/engine/fox_rcp.o src/engine/fox_rcp_setup.c src/psp/gfx/native_asset_compile.py $(NATIVE_ASSET_MANIFEST) include/PR/gbi.h
+RETAINED_ASSET_HEADERS := $(addprefix include/assets/,$(notdir $(patsubst %.c,%.h,$(filter src/assets/%,$(RETAINED_ASSET_SOURCES)))))
+RETAINED_AUDIT_SOURCES := $(wildcard src/assets/*/ast_*.c) $(filter-out include/mods.h,$(shell rg --files src include -g '*.c' -g '*.h' -g '*.S' -g '*.s' -g '!src/assets/**'))
+$(BUILD_DIR)/retained_assets.h $(BUILD_DIR)/retained_assets.inc.c &: $(RETAINED_ASSET_OBJECTS) $(RETAINED_ASSET_HEADERS) $(RETAINED_AUDIT_SOURCES) $(BUILD_DIR)/src/engine/fox_rcp.o src/engine/fox_rcp_setup.c src/psp/gfx/native_asset_compile.py $(NATIVE_ASSET_MANIFEST) include/PR/gbi.h
 	$(PYTHON) src/psp/gfx/native_asset_compile.py --retained --build-dir $(BUILD_DIR) $(NATIVE_RETAINED_ARGS)
 
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_retained_sources.o: $(BUILD_DIR)/retained_assets.h
@@ -763,7 +764,7 @@ $(BUILD_DIR)/src/psp/gfx/gfx_psp_retained_sources.o: $(BUILD_DIR)/retained_asset
 endif
 
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: $(BUILD_DIR)/native_assets.inc.c src/psp/gfx/gfx_psp_native_assets.inc.c
-$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: src/psp/gfx/gfx_psp_radar.inc.c src/psp/gfx/gfx_psp_retained_mesh.inc.c lib/n64psp/include/n64psp/native_mesh.h
+$(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: src/psp/gfx/gfx_psp_radar.inc.c src/psp/gfx/gfx_psp_retained_mesh.inc.c src/psp/gfx/gfx_psp_retained_replay.inc.c src/psp/gfx/gfx_psp_dynafloor.inc.c lib/n64psp/include/n64psp/native_mesh.h
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: lib/n64psp/include/n64psp/math.h
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_seams.o: src/psp/gfx/gfx_psp_seams.h
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o $(BUILD_DIR)/src/psp/gfx/gfx_psp_retained_sources.o: src/psp/gfx/gfx_psp_retained_sources.h

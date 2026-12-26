@@ -59,7 +59,37 @@ static const fu zero = { 0x00000000 };
  * ====================================================================
  */
 
+#ifdef TARGET_PSP
+#define PSP_SINGLE_TRIG_LIMIT 1048576.0f
+
+static float psp_fcos_wide(float x);
+
+// doubles run in software so keep the usual range in single precision
 float fcos(float x) {
+    float turns, square, polynomial;
+    int halfTurns;
+
+    if (x < 0.0f) {
+        x = -x;
+    }
+    if (!(x <= PSP_SINGLE_TRIG_LIMIT)) {
+        return psp_fcos_wide(x);
+    }
+
+    halfTurns = (int) (x * 0.31830988618379067f + 1.0f);
+    turns = (float) halfTurns - 0.5f;
+    // exact to 8192 radians and within the input spacing beyond that
+    x = (x - turns * 3.1416015625f) + turns * 8.90891020676154e-6f;
+    square = x * x;
+    polynomial = (((2.6057806e-6f * square - 1.9809603e-4f) * square + 8.3330662e-3f) * square) - 1.6666660e-1f;
+    x += (x * square) * polynomial;
+    return (halfTurns & 1) ? -x : x;
+}
+
+static float __attribute__((noinline)) psp_fcos_wide(float x) {
+#else
+float fcos(float x) {
+#endif
 #ifdef TARGET_PSP
     float absx;
     double dx;
@@ -85,8 +115,8 @@ float fcos(float x) {
         dx = dx - dn * 3.14159262180328369141;
         dx = dx - dn * 3.17865095470563966824e-8;
         xsq = dx * dx;
-        poly = (((2.5907305186363371282e-6 * xsq - 1.9515295891e-4) * xsq + 8.3321608736e-3) * xsq) -
-               1.6666654611e-1;
+        poly = (((2.605780637968037e-6 * xsq - 1.980960290193795e-4) * xsq + 8.333066246082155e-3) * xsq) -
+               1.6666659550427756e-1;
         result = dx + (dx * xsq) * poly;
 
         if ((n & 1) == 0) {

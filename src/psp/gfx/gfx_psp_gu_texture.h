@@ -17,7 +17,13 @@ static inline PspGfxTextureHandle PspGfxGuTexture_Resident(const void* pixels, u
     return handle;
 }
 
+// copy swizzled 5551 pixels to vram and return the source itself when there is no room
+PspGfxTextureHandle PspGfxGuTexture_Place(PspGfxTextureHandle current, const void* pixels, u32 width, u32 height);
+PspGfxTextureHandle PspGfxGuTexture_PlacePsm(PspGfxTextureHandle current, const void* pixels, u32 width, u32 height,
+                                             int psm);
 int PspGfxGuTexture_Resolve(PspGfxTextureHandle handle, const void** pixels, u32* width, u32* height,
-                            int* psm);
+                            int* psm, const void** clut);
+int PspGfxGuTexture_IsHandleValid(PspGfxTextureHandle handle);
+u32 PspGfxGuTexture_GetEvictEpoch(void);
 
 #endif

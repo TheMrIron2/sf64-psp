@@ -193,7 +193,7 @@ def decode_references(data, sections, symbols, symbol_section, asset):
     return words, relocations
 
 
-def compile_asset(words, relocations):
+def compile_asset(words, relocations, ordered_palette=False):
     if not words or words[-1] != (0xb8000000, 0):
         raise ValueError('list must end with ENDDL')
     lines = []
@@ -201,11 +201,21 @@ def compile_asset(words, relocations):
     slots = set()
     totals = collections.Counter()
     in_triangle_run = False
+    image = None
+    image_segmented = False
+    segmented_palettes = set()
     for i, (w0, w1) in enumerate(words):
         op = w0 >> 24
         totals[op] += 1
         if op in (4, 0xfd):
             if i not in relocations:
+                if (ordered_palette and op == 0xfd and
+                        ((w0 >> 21) & 7) == 0 and ((w0 >> 19) & 3) == 2 and
+                        1 <= (w1 >> 24) <= 15):
+                    image = (0, 2)
+                    image_segmented = True
+                    segmented_palettes.add(i)
+                    continue
                 raise ValueError('unresolved source pointer')
             name, value, size, index = relocations[i]
             if not index or not re.fullmatch(r'[A-Za-z_]\w*', name):
@@ -223,6 +233,8 @@ def compile_asset(words, relocations):
                     raise ValueError('invalid texture reference')
                 pointer = name if w1 == 0 else f'(const u8*) {name} + {w1}'
                 args = (pointer, (w0 >> 21) & 7, (w0 >> 19) & 3)
+                image = args[1:]
+                image_segmented = False
                 lines.append(f'    psp_gfx_dl_set_texture_image(ctx, {args[0]}, {args[1]}, {args[2]});')
                 events.append(('image', *args))
         elif op == 0xf5:
@@ -238,6 +250,8 @@ def compile_asset(words, relocations):
                 lines.append('    psp_gfx_dl_set_render_tile_size(ctx, ' + ', '.join(map(str, args)) + ');')
                 events.append(('size', *args))
         elif op in (0xbf, 0xb1):
+            if image_segmented:
+                raise ValueError('unresolved source pointer')
             indices = []
             for word in ([w0, w1] if op == 0xb1 else [w1]):
                 for shift in (16, 8, 0):
@@ -250,6 +264,14 @@ def compile_asset(words, relocations):
             lines.append(f'    psp_gfx_dl_native_tri{2 if op == 0xb1 else 1}(ctx, ' +
                          ', '.join(map(str, indices)) + ', &triangleProjectionSerial);')
             events.append(('tri2' if op == 0xb1 else 'tri1', *indices))
+        elif ordered_palette and w0 == 0xba000e02 and w1 in (0, 0x8000):
+            pass
+        elif ordered_palette and w0 == 0xf0000000 and not (w1 & ~0x073fc000):
+            if image != (0, 2):
+                raise ValueError('palette load needs a local RGBA16 image')
+        elif ordered_palette and (w0 == 0xbb000001 or
+                                  w0 in (0xb6000000, 0xb7000000) and w1 and not w1 & ~0xc0000):
+            pass
         elif op == 0xb8:
             if i != len(words) - 1 or w0 != 0xb8000000 or w1:
                 raise ValueError('invalid list end')
@@ -258,7 +280,7 @@ def compile_asset(words, relocations):
         if op not in (0xbf, 0xb1) and in_triangle_run:
             lines.append('    triangleProjectionSerial = 0;')
         in_triangle_run = op in (0xbf, 0xb1)
-    if set(relocations) != {i for i, (w0, _) in enumerate(words) if w0 >> 24 in (4, 0xfd)}:
+    if set(relocations) != {i for i, (w0, _) in enumerate(words) if w0 >> 24 in (4, 0xfd) and i not in segmented_palettes}:
         raise ValueError('unexpected relocation')
     histogram = ['#if PROFILE_PHASES']
     for op, count in sorted((k, v) for k, v in totals.items() if isinstance(k, int)):
@@ -346,10 +368,48 @@ def generate_tree(names, indent=4, coverage_ab=True):
 
 def asset_object_order():
     source = (Path(__file__).resolve().parents[3] / 'src/psp/sources.mk').read_text()
-    names = re.findall(r'^\s+(src/assets/[A-Za-z_0-9]+/[A-Za-z_0-9]+\.c)\s*', source, re.M)
+    names = re.findall(r'^\s+(src/(?:assets|overlays)/[A-Za-z_0-9]+/[A-Za-z_0-9]+\.c)\s*', source, re.M)
     if not names or len(names) != len(set(names)):
         raise ValueError('expected unique asset sources in PSP link order')
     return {name: index for index, name in enumerate(names)}
+
+
+def scene_files(source):
+    # the asset files that each scene and setup of the game loads
+    source = re.sub(r'/\*.*?\*/', '', source, flags=re.S)
+    scenes = []
+    for name, count, body in re.findall(r'^Scene (\w+)\[(\d+)\] = \{(.*?)^\};', source, re.M | re.S):
+        setups = re.split(r'NO_OVERLAY|OVERLAY_OFFSETS\(\w+\)', body)[1:]
+        if len(setups) != int(count):
+            raise ValueError(f'expected {count} setups in {name}')
+        scenes.append((name, [re.findall(r'ROM_SEGMENT\((\w+)\)', setup) for setup in setups]))
+    if not scenes:
+        raise ValueError('expected scene file lists')
+    return scenes
+
+
+def retained_scenes(rows):
+    ranges = {}
+    for slot, row in enumerate(rows):
+        first, count = ranges.setdefault(Path(row['source']).stem, (slot, 0))
+        if first + count != slot:
+            raise ValueError('retained leaves of one file must be together')
+        ranges[Path(row['source']).stem] = (first, count + 1)
+    if len(ranges) > 64:
+        raise ValueError('too many retained files for the scene masks')
+    bits = {name: 1 << index for index, name in enumerate(ranges)}
+    root = Path(__file__).resolve().parents[3]
+    scenes = scene_files((root / 'src/engine/fox_load_inits.c').read_text())
+    source = '\nconst PspGfxDlRetainedFile sRetainedFiles[] = {\n'
+    source += (''.join(f'    {{ {first}, {count} }}, // {name}\n' for name, (first, count) in ranges.items())
+               or '    { 0, 0 },\n') + '};\n\n'
+    source += ''.join(f'extern Scene {name}[];\n' for name, _ in scenes)
+    source += '\nconst PspGfxDlRetainedScene sRetainedScenes[] = {\n'
+    for name, setups in scenes:
+        for index, files in enumerate(setups):
+            mask = sum(bits.get(file, 0) for file in set(files))
+            source += f'    {{ &{name}[{index}], 0x{mask:016x}ULL }},\n'
+    return source + '};\n'
 
 
 def ordered_groups(manifest):
@@ -629,12 +689,19 @@ def source_uses(text, names, writer_arguments):
     if stack:
         raise ValueError('unbalanced source delimiters')
     reads = {'gSPDisplayList': 1, 'gSPBranchList': 1, 'gsSPDisplayList': 0, 'gsSPBranchList': 0}
+    texture_reads = {'gsDPSetTextureImage': 3, 'gsDPLoadTextureBlock': 0, 'gsDPLoadTextureBlock_4b': 0,
+                     'gsDPLoadTLUT_pal256': 0, 'gsDPLoadTLUT_pal16': 1,
+                     'gDPLoadTLUT_pal256': 1, 'gDPLoadTLUT_pal16': 2,
+                     'gDPSetTextureImage': 4, 'gDPLoadTextureBlock': 1, 'gDPLoadTextureBlock_4b': 1,
+                     'gDPLoadTileTexture': 1,
+                     'Lib_Texture_Scroll': 0, 'Macbeth_Texture_Scroll': 0,
+                     'Macbeth_Texture_Scroll2': 0, 'Macbeth_Texture_RotateZ': 0}
     controls = {'if', 'for', 'while', 'switch'}
     result = []
     for i, ancestors in matches:
         row = {'name': words[i], 'line': bisect.bisect_right(lines, tokens[i][1]) + 1,
                'kind': 'unknown'}
-        if i and words[i - 1] == 'Gfx' and i + 1 < len(words) and words[i + 1] == '[':
+        if i and words[i - 1] in ('Gfx', 'Vtx', 'u8', 'u16', 'u32', 'u64') and i + 1 < len(words) and words[i + 1] == '[':
             end = groups.get(i + 1, {}).get('close', len(words))
             after = words[end + 1:end + 3]
             if after == ['=', '{']:
@@ -672,8 +739,14 @@ def source_uses(text, names, writer_arguments):
                     row['kind'] = 'writer_argument'
                 elif call == 'sizeof':
                     row['kind'] = 'size_read'
+                elif call == 'PspRenderer_MeshMoved':
+                    row['kind'] = 'identity_read'
                 elif reads.get(call) == argument and value == [words[i]]:
                     row['kind'] = 'display_list_read'
+                elif call == 'gsSPVertex' and argument == 0 and value == [words[i]]:
+                    row['kind'] = 'vertex_read'
+                elif texture_reads.get(call) == argument and value == [words[i]]:
+                    row['kind'] = 'texture_read'
                 else:
                     row['kind'] = 'call_alias'
             elif any(g['delimiter'] == '{' and g['open'] and words[g['open'] - 1] == '='
@@ -682,6 +755,9 @@ def source_uses(text, names, writer_arguments):
             elif ((i and words[i - 1] in ('==', '!=')) or
                   (i + 1 < len(words) and words[i + 1] in ('==', '!='))):
                 row['kind'] = 'identity_read'
+            elif (2 <= i < len(words) - 1 and words[i - 1] == '=' and words[i + 1] == ';' and
+                  re.search(r'(?:dList|D[Ll]|gfxPtr)$', words[i - 2])):
+                row['kind'] = 'pointer_read'
         result.append(row)
     return result
 
@@ -889,7 +965,7 @@ def write_output(path, text):
 
 
 def retained_cost(words, relocations):
-    compile_asset(words, relocations)
+    compile_asset(words, relocations, ordered_palette=True)
     slots = {}
     loaded = indices = actions = source_actions = load_spans = 0
     source_span = False
@@ -906,8 +982,8 @@ def retained_cost(words, relocations):
             source_actions += 1
             source_span = False
             vertices.add(relocations[command][0])
-        elif op in (0xfd, 0xf5, 0xf2):
-            if op == 0xfd or not ((w1 >> 24) & 7):
+        elif op in (0xfd, 0xf5, 0xf2, 0xf0, 0xba, 0xb6, 0xb7, 0xbb):
+            if op not in (0xf5, 0xf2) or not ((w1 >> 24) & 7):
                 actions += 1
                 source_actions += 1
                 source_span = False
@@ -948,7 +1024,8 @@ def retained_runtime_users(names):
     expression = re.compile(r'\b(?:' + '|'.join(re.escape(n) for n in sorted(names)) + r')\b')
     for directory in ('src/engine', 'src/overlays', 'src/psp'):
         for path in sorted(Path(directory).rglob('*')):
-            if path.suffix not in ('.c', '.h', '.S', '.s'):
+            # host tests are not part of the game
+            if path.suffix not in ('.c', '.h', '.S', '.s') or 'tests' in path.parts:
                 continue
             text = path.read_text()
             if not expression.search(text):
@@ -959,18 +1036,290 @@ def retained_runtime_users(names):
     return users
 
 
-def retained_payloads(build, row):
-    obj = Path(build) / Path(row['source']).with_suffix('.o')
-    words, relocations, _ = read_asset(obj, row['name'])
-    data, sections, _, _ = read_symbols(obj)
+ASSET_OBJECTS = {}
+
+
+def asset_object_symbols(build):
+    # map each exported asset name to the object that holds it
+    if build not in ASSET_OBJECTS:
+        owners = {}
+        for source in automatic_retained_sources(ACCEPTED_MANIFEST.get('retained', {})):
+            path = Path(build) / Path(source).with_suffix('.o')
+            snapshot = read_symbols(path)
+            for name, _, size, section in snapshot[2]:
+                if name and size and 0 < section < len(snapshot[1]):
+                    owners.setdefault(name, []).append(snapshot)
+        ASSET_OBJECTS[build] = owners
+    return ASSET_OBJECTS[build]
+
+
+def link_references(build, snapshot, name):
+    # large bosses keep their textures and vertices in other asset files
+    data, sections, symbols, symbol_section = snapshot
+    _, relocations = decode_references(*snapshot, name)
+    missing = {symbol[0] for symbol in relocations.values() if symbol[3] == 0}
+    if not missing:
+        return snapshot
+    owners = asset_object_symbols(str(build))
+    sections, symbols = list(sections), list(symbols)
+    for reference in missing:
+        found = owners.get(reference, [])
+        if len(found) != 1:
+            raise ValueError('pointer source must be defined in one asset file')
+        other, other_sections, other_symbols, _ = found[0]
+        value, size, section = next(symbol[1:] for symbol in other_symbols if symbol[0] == reference)
+        kind = other_sections[section]
+        if kind[1] != 1:
+            raise ValueError('pointer source needs stored data')
+        sections.append((*kind[:4], len(data) + kind[4], *kind[5:]))
+        data += other
+        symbols = [(reference, value, size, len(sections) - 1) if symbol[0] == reference else symbol for symbol in symbols]
+    return data, sections, symbols, symbol_section
+
+
+def retained_payloads(build, row, snapshot=None):
+    if snapshot is None:
+        snapshot = read_symbols(Path(build) / Path(row['source']).with_suffix('.o'))
+    snapshot = link_references(build, snapshot, row['name'])
+    data, sections, _, _ = snapshot
+    words, relocations, _ = decode_asset(*snapshot, row['name'])
     cost = retained_cost(words, relocations)
+    validate_retained_palette(data, sections, words, relocations)
     hashes = {}
     for command, symbol in relocations.items():
         if words[command][0] >> 24 != 4:
             continue
         name, value, size, section = symbol
         hashes[name] = hashlib.sha256(data[sections[section][4]+value:sections[section][4]+value+size]).hexdigest()
+    if row.get('qualification') == 'automatic':
+        images = [i for i, (w0, _) in enumerate(words) if w0 >> 24 == 0xfd]
+        if any(i not in relocations for i in images):
+            raise ValueError('automatic retained leaves require local textures and palettes')
+        cost['texture_symbols'] = sorted({relocations[i][0] for i in images})
     return cost, hashes
+
+
+def automatic_retained_sources(config):
+    return ([f'src/assets/{group}/{group}.c' for group in config.get('automatic_groups', [])]
+            + config.get('automatic_sources', []))
+
+
+def retained_header(source):
+    folder = 'include/assets' if source.is_relative_to('src/assets') else 'include'
+    return Path(folder) / (source.stem + '.h')
+
+
+def automatic_retained_uses(names, build=None):
+    uses = collections.defaultdict(list)
+    pattern = re.compile(r'\b(?:' + '|'.join(map(re.escape, sorted(names))) + r')\b')
+    paths = [*Path('src/assets').glob('*/*.c'), *Path('include').rglob('*.h')]
+    paths = [path for path in paths if not path.is_relative_to('src/assets') or path.stem == path.parent.name]
+    for folder in Path('src').iterdir():
+        if folder.is_dir() and folder.name != 'assets':
+            paths.extend(path for path in folder.rglob('*') if path.suffix in ('.c', '.h', '.s', '.S'))
+    has_flags = build is not None and (Path(build) / 'compile-flags.stamp').exists()
+    for path in sorted(paths):
+        source = path.read_text()
+        if not pattern.search(source):
+            continue
+        try:
+            records = source_uses(source, names, {})
+        except ValueError:
+            records = None
+            if has_flags and path.suffix == '.c':
+                try:
+                    records = source_uses(active_source(path, build), names, {})
+                except ValueError:
+                    records = None
+            if records is None:
+                records = [dict(name=name, kind='unknown') for name in set(pattern.findall(source))]
+        for row in records:
+            uses[row['name']].append((path, row))
+    return uses
+
+
+def automatic_readonly_table_sites():
+    sites = collections.defaultdict(set)
+    # Collect Limb definitions across all asset sources
+    for path in sorted(Path('src/assets').glob('*/*.c')):
+        if path.stem != path.parent.name:
+            continue
+        text = path.read_text()
+        for match in re.finditer(r'\bLimb\s+\w+\s*=\s*\{\s*(\w+)\s*,', text):
+            sites[(path, match.group(1))].add(text.count('\n', 0, match.start(1)) + 1)
+    # Collect display list entries from verified read-only lookup tables
+    tables = [
+        (Path('src/engine/fox_edata_info.c'), r'\bObjectInfo\s+(gObjectInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
+        (Path('src/engine/fox_enmy2.c'), r'\bEventActorInfo\s+(sEventActorInfo)\s*\[\s*\d*\s*\]\s*=\s*\{'),
+        (Path('src/psp/gfx/gfx_psp_skinned_models.inc.c'),
+         r'\bstatic\s+const\s+PspSkinnedPart\s+(\w+)\s*\[\s*\]\s*=\s*\{'),
+        (Path('src/overlays/ovl_menu/fox_map.c'), r'\bu8\s*\*\s*(gAssetMapPlanetTextures)\s*\[\s*\d*\s*\]\s*=\s*\{'),
+        (Path('src/overlays/ovl_i1/fox_ve1.c'), r'\bUnkStruct_i1_8019A748\s+(\w+)\s*\[\s*\d*\s*\]\s*=\s*\{'),
+    ]
+    gfx_table_re = r'\bGfx\s*\*\s*(\w+)\s*(?:\[\s*\w*\s*\])+\s*=\s*\{'
+    for folder in ('src/engine', 'src/overlays'):
+        root = Path(folder)
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob('*.c')):
+            tables.append((path, gfx_table_re))
+    table_entries = []
+    for path, header_re in tables:
+        if not path.exists():
+            continue
+        text = path.read_text()
+        for match in re.finditer(header_re, text):
+            depth, pos = 1, match.end()
+            while pos < len(text) and depth > 0:
+                if text[pos] == '{':
+                    depth += 1
+                elif text[pos] == '}':
+                    depth -= 1
+                pos += 1
+            if depth == 0:
+                table_entries.append((path, match.group(1), match.end(), pos - 1, text))
+    if not table_entries:
+        return sites
+    table_names = {entry[1] for entry in table_entries}
+    write_re = re.compile(r'\b(' + '|'.join(map(re.escape, sorted(table_names))) + r')\b'
+                          r'(?:\s*\[[^\]]*\])?(?:\s*(?:\.|->)\s*\w+)*\s*(?:=(?!=)|\+=|-=|\+\+|--)')
+    addr_re = re.compile(r'&\s*(' + '|'.join(map(re.escape, sorted(table_names))) + r')\b')
+    mutated = set()
+    for folder in ('src/engine', 'src/overlays', 'src/psp'):
+        root = Path(folder)
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob('*')):
+            if path.suffix not in ('.c', '.h', '.s', '.S'):
+                continue
+            cleaned = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', ' ', path.read_text(), flags=re.S)
+            for match in write_re.finditer(cleaned):
+                if path not in {e[0] for e in table_entries if e[1] == match.group(1)} or not re.search(
+                        r'\b' + re.escape(match.group(1)) + r'\s*\[[^\]]*\]\s*=\s*\{', cleaned[max(0, match.start() - 32):match.end() + 4]):
+                    mutated.add(match.group(1))
+            for match in addr_re.finditer(cleaned):
+                mutated.add(match.group(1))
+    for path, table_name, start, end, text in table_entries:
+        if table_name in mutated:
+            continue
+        body = text[start:end]
+        base_line = text.count('\n', 0, start) + 1
+        for ident in re.finditer(r'\b[A-Za-z_]\w*\b', body):
+            sites[(path, ident.group(0))].add(base_line + body.count('\n', 0, ident.start()))
+    return sites
+
+
+def automatic_retained(build, config, excluded, skipped):
+    # asset files hold no code so a vertex passed to a macro there is only read
+    candidates = []
+    deny = set(config.get('automatic_deny', []))
+    # their writers report each change with PspRenderer_MeshMoved
+    moved = set(config.get('moved_vertices', []))
+    for source in automatic_retained_sources(config):
+        source_path = Path(source)
+        header = retained_header(source_path)
+        snapshot = read_symbols(Path(build) / source_path.with_suffix('.o'))
+        for name in re.findall(r'extern Gfx (\w+)\[[^\]]*\];', header.read_text()):
+            if name in excluded or name in deny:
+                continue
+            row = dict(name=name, source=source, qualification='automatic')
+            try:
+                row['cost'], row['vertex_sha256'] = retained_payloads(build, row, snapshot)
+            except ValueError as error:
+                skipped[str(error)] += 1
+                continue
+            candidates.append(row)
+    names = {name for row in candidates for name in
+             (row['name'], *row['vertex_sha256'], *row['cost']['texture_symbols'])}
+    if not names:
+        return []
+    init_sites = automatic_readonly_table_sites()
+    uses = automatic_retained_uses(names, build)
+    accepted = []
+    for row in candidates:
+        name = row['name']
+        has_init_site = False
+        blocked = False
+        for path, use in uses[name]:
+            # listed sources only hold constant meshes built from macros
+            if str(path) in config.get('automatic_sources', []) or use['kind'] in ('definition', 'declaration', 'display_list_read', 'identity_read', 'size_read',
+                               'pointer_read'):
+                continue
+            if use['kind'] == 'initializer_alias' and use['line'] in init_sites.get((path, name), ()):
+                has_init_site = True
+                continue
+            blocked = True
+            break
+        if blocked:
+            skipped['automatic command alias or writer'] += 1
+            continue
+        if not has_init_site and not any(use['kind'] in ('display_list_read', 'pointer_read') for _, use in uses[name]):
+            continue
+        if any(use['kind'] not in ('definition', 'declaration', 'size_read')
+               and str(path) not in config.get('automatic_sources', [])
+               and not (path.is_relative_to('src/assets') and use['kind'] in ('vertex_read', 'call_alias'))
+               for vertex in row['vertex_sha256'] if vertex not in moved for path, use in uses[vertex]):
+            skipped['automatic vertex alias or writer'] += 1
+            continue
+        if any(use['kind'] not in ('definition', 'declaration', 'size_read', 'texture_read')
+               and str(path) not in config.get('automatic_sources', [])
+               and not (use['kind'] == 'initializer_alias' and use['line'] in init_sites.get((path, image), ()))
+               for image in row['cost']['texture_symbols'] for path, use in uses[image]):
+            skipped['automatic texture alias or writer'] += 1
+            continue
+        accepted.append(row)
+    return accepted
+
+
+def validate_retained_palette(data, sections, words, relocations):
+    if not any(w0 == 0xf0000000 for w0, _ in words):
+        return
+    image = palette = None
+    segmented_palette = False
+    fmt = size = lut = width = height = entries = 0
+    for i, (w0, w1) in enumerate(words):
+        op = w0 >> 24
+        if op == 0xfd:
+            if i in relocations:
+                _, start, extent, section = relocations[i]
+                start += sections[section][4]
+                image = data[start+w1:start+extent]
+            else:
+                image = None
+        if op == 0xfd or (op == 0xf5 and not (w1 >> 24 & 7)):
+            fmt, size = (w0 >> 21) & 7, (w0 >> 19) & 3
+        if w0 == 0xf0000000:
+            if (fmt, size) != (0, 2):
+                raise ValueError('retained palette needs a local RGBA16 image')
+            if image is None:
+                palette = None
+                segmented_palette = True
+            else:
+                palette = image
+                segmented_palette = False
+            entries = ((w1 >> 14) & 255) + 1
+        elif w0 == 0xba000e02:
+            lut = w1 >> 14
+        elif op == 0xf2 and not (w1 >> 24 & 7):
+            width, height = ((w1 >> 12) & 4095) // 4 + 1, (w1 & 4095) // 4 + 1
+            if w0 & 0xffffff:
+                raise ValueError('retained palette requires a zero tile origin')
+        elif op in (0xbf, 0xb1) and fmt == 2:
+            if size not in (0, 1) or lut != 2 or not image or not width or not height or (not palette and not segmented_palette):
+                raise ValueError('retained local palette needs a complete CI8 tile')
+            if size == 1:
+                texels = image[:width*height]
+                if len(texels) != width*height or (palette and max(texels) >= min(entries, len(palette)//2)):
+                    raise ValueError('retained CI8 texels exceed the local palette')
+            else:
+                nbytes = (width * height + 1) // 2
+                texels = image[:nbytes]
+                if len(texels) != nbytes:
+                    raise ValueError('retained CI4 texels exceed the local palette')
+                if palette:
+                    limit = min(entries, len(palette)//2)
+                    if any((b >> 4) >= limit or (b & 15) >= limit for b in texels):
+                        raise ValueError('retained CI4 texels exceed the local palette')
 
 
 def retained_census(build, policy_path):
@@ -1059,13 +1408,16 @@ def qualify_retained(build, row):
             raise ValueError('stale retained source evidence for ' + source)
     if row['qualification'] == 'reviewed_render_table':
         alias = row.get('alias_review', {})
-        symbol = alias.get('symbol', '')
-        if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
+        symbols = alias.get('symbols', [alias.get('symbol', '')])
+        if not isinstance(symbols, list) or not symbols or any(
+                not isinstance(symbol, str) or not re.fullmatch(r'[A-Za-z_]\w*', symbol) for symbol in symbols):
             raise ValueError('missing render-table review')
-        consumers = retained_runtime_users({symbol}).get(symbol, [])
-        if set(consumers) != set(alias.get('consumers', [])) or not consumers:
+        symbols = set(symbols)
+        uses = retained_runtime_users(symbols)
+        consumers = {source for paths in uses.values() for source in paths}
+        if set(uses) != symbols or consumers != set(alias.get('consumers', [])):
             raise ValueError('render-table consumers changed')
-        if not set(consumers) <= row['source_sha256'].keys():
+        if not consumers <= row['source_sha256'].keys():
             raise ValueError('render-table consumers lack fingerprints')
     cost, hashes = retained_payloads(build, row)
     if hashes != row['vertex_sha256']:
@@ -1073,10 +1425,15 @@ def qualify_retained(build, row):
     return dict(row, cost=cost)
 
 
+def retained_setup_users():
+    # the renderer and the display list tidy only read the table
+    return {source for source in retained_runtime_users({'gRcpSetupDLs'}).get('gRcpSetupDLs', [])
+            if not source.startswith(('src/psp/gfx/', 'src/psp/dl_tidy.c'))}
+
+
 def retained_setup_rows(build, contract):
     expected_users = set(contract.get('setup_users', []))
-    users = {source for source in retained_runtime_users({'gRcpSetupDLs'}).get('gRcpSetupDLs', [])
-             if not source.startswith('src/psp/gfx/')}
+    users = retained_setup_users()
     if not expected_users or users != expected_users:
         raise ValueError('setup table consumers changed')
     proof = contract.get('setup_source_sha256', {})
@@ -1099,7 +1456,7 @@ def retained_setup_rows(build, contract):
     return size // 72
 
 
-def generate_retained(build, experiment=None):
+def generate_retained(build, experiment=None, include_trials=False):
     config = ACCEPTED_MANIFEST.get('retained', {})
     if config.get('version') != 1 or not config.get('assets'):
         raise ValueError('expected retained qualification in shared asset manifest')
@@ -1111,6 +1468,8 @@ def generate_retained(build, experiment=None):
         if row['name'] in seen:
             raise ValueError('duplicate retained source')
         seen.add(row['name'])
+        if row.get('trial_only') and not include_trials:
+            continue
         try:
             qualified = qualify_retained(build, row)
         except (ValueError, OSError) as error:
@@ -1144,6 +1503,13 @@ def generate_retained(build, experiment=None):
     missing_experiment = experiment_names - {row['name'] for row in rows}
     if missing_experiment:
         raise ValueError(f'Unqualified experimental leaves: {sorted(missing_experiment)}')
+    packet_bytes = sum(row['cost']['packet_bytes'] for row in rows)
+    for row in automatic_retained(build, config, seen | experiment_names, skipped):
+        if packet_bytes + row['cost']['packet_bytes'] > 3*1024*1024:
+            skipped['automatic retained cache byte ceiling'] += 1
+            continue
+        rows.append(row)
+        packet_bytes += row['cost']['packet_bytes']
     if sum(row['cost']['packet_bytes'] for row in rows) > 3*1024*1024:
         if experiment:
             raise ValueError('Experimental retained selection exceeds cache byte ceiling')
@@ -1163,8 +1529,12 @@ def generate_retained(build, experiment=None):
     source = ''.join('extern Gfx '+row['name']+'[];\n' for row in rows)
     source += '\nconst PspGfxDlRetainedSource sRetainedSources[PSP_RETAINED_CACHE_SLOTS] = {\n'
     source += (''.join('    { '+row['name']+', '+str(row['cost']['commands'])+' },\n' for row in rows) or '    { NULL, 0 },\n')+'};\n'
+    source += '\nconst u8 sRetainedPersistentActors[PSP_RETAINED_CACHE_SLOTS] = {\n'
+    source += (''.join(f'    [{slot}] = 1,\n' for slot, row in enumerate(rows)
+                       if row.get('persistent_actor') and row['name'] not in experiment_names) or '    0,\n') + '};\n'
     source += '\nconst PspGfxDlRetainedWrites sRetainedWrites[PSP_RETAINED_CACHE_SLOTS] = {\n'
     source += (''.join('    { { 0x%08x, 0x%08x }, %d },\n' % (*row['cost']['written_slots'], row['cost']['final']) for row in rows) or '    { { 0, 0 }, 0 },\n')+'};\n'
+    source += retained_scenes(rows)
     if experiment:
         source += '\nconst char* const sRetainedExperimentNames[PSP_RETAINED_CACHE_SLOTS] = {\n'
         source += ''.join(f'    [{slot}] = "{row["name"]}",\n'
@@ -1189,6 +1559,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--retained', action='store_true')
     parser.add_argument('--retained-sources', action='store_true')
+    parser.add_argument('--retained-trials', action='store_true')
     parser.add_argument('--experimental-retained', nargs=3, metavar=('SOURCE', 'LEVEL_MODELS', 'SHARED_MODELS'))
     parser.add_argument('--retained-census', action='store_true')
     parser.add_argument('--retained-frequency', help='rank qualified candidates using a saved gameplay census')
@@ -1215,12 +1586,13 @@ def main():
         write_output(args.paths[0], json.dumps(result, indent=2)+'\n')
         return
     if args.retained_sources:
-        print(' '.join(sorted({r['source'] for r in ACCEPTED_MANIFEST['retained']['assets']})))
+        config = ACCEPTED_MANIFEST['retained']
+        print(' '.join(sorted({r['source'] for r in config['assets']} | set(automatic_retained_sources(config)))))
         return
     if args.retained:
         if not args.build_dir:
             parser.error('retained generation requires build-dir')
-        generate_retained(args.build_dir, args.experimental_retained)
+        generate_retained(args.build_dir, args.experimental_retained, args.retained_trials)
         return
     if args.candidate and not args.coverage_policy:
         parser.error('--candidate requires --coverage-policy')

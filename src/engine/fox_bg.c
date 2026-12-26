@@ -6,8 +6,13 @@
 #include "src/psp/display.h"
 #include "src/psp/renderer_starfield.h"
 #include "src/psp/zoness_water_rebatch.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_dynafloor.h"
+void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);
+#endif
 // Newlib allocation headers conflict with the game libc types
 void* malloc(size_t size);
+void* memalign(size_t align, size_t size);
 void free(void* pointer);
 #endif
 #include "assets/ast_katina.h"
@@ -278,19 +283,229 @@ void Background_DrawPartialStarfield(s32 yMin, s32 yMax) {
 void func_bg_8003E1E0(void) {
 }
 
+#ifdef TARGET_PSP
+// extend clamped planet backdrops above y 8680 to cover the overscan band
+static Vtx sPspBackdropTopVtx[4] = {
+    {{{  3640, 11680, 0 }, 0, { 2047, -32 }, { 0, 0, 119, 255 }}},
+    {{{ -3640, 11680, 0 }, 0, {    0, -32 }, { 0, 0, 119, 255 }}},
+    {{{ -3640,  8672, 0 }, 0, {    0, -32 }, { 0, 0, 119, 255 }}},
+    {{{  3640,  8672, 0 }, 0, { 2047, -32 }, { 0, 0, 119, 255 }}},
+};
+
+static void Background_DrawPspBackdrop(Gfx* dl, f32 topY) {
+    gSPDisplayList(gMasterDisp++, dl);
+    if (topY < 5000.0f) {
+        gSPVertex(gMasterDisp++, sPspBackdropTopVtx, 4, 0);
+        gSP2Triangles(gMasterDisp++, 1, 2, 3, 0, 1, 3, 0, 0);
+    }
+}
+#endif
+
+static void Background_DrawSpaceBackdrop(s32 levelId) {
+    const f32 depth = 290.0f;
+    const f32 angleScale = 16.0f / 3.0f;
+    f32 xOffset = 0.0f;
+    f32 yOffset = 0.0f;
+    f32 yShift = 0.0f;
+    f32 scaleZ = 1.0f;
+    f32 x;
+    f32 y;
+    f32 yaw;
+    f32 pitch;
+    f32 scale;
+    f32 radius;
+    s32 primAlpha = 0;
+    Gfx* dl;
+#ifdef TARGET_PSP
+    bool wide = PspDisplay_IsWidescreen();
+#else
+    bool wide = false;
+#endif
+
+    if (gPlayer[0].state == PLAYERSTATE_ENTER_WARP_ZONE) {
+        return;
+    }
+    if (wide) {
+        yaw = gPlayer[0].camYaw * M_RTOD;
+        pitch = gPlayer[0].camPitch * M_RTOD;
+    } else {
+        yaw = Math_RadToDeg(gPlayer[0].camYaw);
+        pitch = Math_RadToDeg(gPlayer[0].camPitch);
+        if (!((yaw < 45.0f || yaw > 315.0f) && (pitch < 40.0f || pitch > 325.0f))) {
+            return;
+        }
+        RCP_SetupDL_36();
+    }
+
+    if (((levelId == LEVEL_METEO) || (levelId == LEVEL_SECTOR_X)) && (gLevelPhase == 1)) {
+        levelId = LEVEL_WARP_ZONE;
+    }
+
+    // round the radius of each backdrop up to contain its vertices
+    switch (levelId) {
+        case LEVEL_WARP_ZONE:
+            if ((s32) gWarpZoneBgAlpha == 0) {
+                return;
+            }
+            dl = aWzBackdropDL;
+            scale = 1.7f;
+            radius = 283.0f * 1.07f * 1.07f;
+            break;
+
+        case LEVEL_METEO:
+            if ((gPlayer[0].state == PLAYERSTATE_LEVEL_COMPLETE) && (gCsFrameCount > 260)) {
+                scale = 0.5f;
+                yShift = -30.0f;
+            } else if (gPathProgress > 185668.0f) {
+                scale = 0.4f;
+                yShift = -130.0f;
+            } else {
+                return;
+            }
+            dl = aMeBackdropDL;
+            radius = 283.0f;
+            break;
+
+        case LEVEL_SECTOR_X:
+            if (gSceneSetup != 0) {
+                return;
+            }
+            xOffset = 60.0f;
+            yOffset = -40.0f;
+            dl = aSxBackdropDL;
+            scale = 3.0f;
+            radius = 73.0f;
+            primAlpha = 192;
+            break;
+
+        case LEVEL_TRAINING:
+            xOffset = -30.0f;
+            yOffset = -40.0f;
+            dl = aTrBackdropDL;
+            scale = 0.2f;
+            radius = 283.0f;
+            primAlpha = 255;
+            break;
+
+        case LEVEL_AREA_6:
+        case LEVEL_UNK_4:
+            scale = (gPlayer[0].state == PLAYERSTATE_LEVEL_COMPLETE) ? gArea6BackdropScale
+                                                                    : (gPathProgress * 0.00004f) + 0.5f;
+            if (scale > 3.5f) {
+                scale = 3.5f;
+            }
+            dl = aA6BackdropDL;
+            scale *= 0.75f;
+            radius = 57.0f;
+            break;
+
+        case LEVEL_FORTUNA:
+            xOffset = -34.5f;
+            yOffset = 19.0f;
+            dl = aFoCorneriaDL;
+            scaleZ = scale = ((gCsFrameCount > 400) && (gMissionStatus == MISSION_COMPLETE)) ? 0.75f : 1.5f;
+            radius = 29.0f;
+            break;
+
+        case LEVEL_BOLSE:
+            if ((gPlayer[0].state != PLAYERSTATE_LEVEL_COMPLETE) || (gPlayer[0].csState < 10)) {
+                yOffset = -100.0f;
+            }
+            dl = aBoBackdropDL;
+            scaleZ = scale = ((gCsFrameCount > 500) && (gPlayer[0].state == PLAYERSTATE_LEVEL_COMPLETE)) ? 1.3f : 1.0f;
+            radius = 114.0f;
+            break;
+
+        case LEVEL_SECTOR_Z:
+            dl = aSzBackgroundDL;
+            scaleZ = scale = 0.5f;
+            radius = 257.0f;
+            break;
+
+        case LEVEL_SECTOR_Y:
+            if (gLevelMode == LEVELMODE_ON_RAILS) {
+                xOffset = -60.0f;
+            }
+            dl = aSyBackdropDL;
+            scale = 0.4f;
+            radius = 283.0f;
+            primAlpha = 192;
+            break;
+
+        default:
+            return;
+    }
+
+    if (wide) {
+        // use signed camera angles so a single backdrop never wraps with the stars
+        x = xOffset + gStarfieldScrollX - (yaw * angleScale);
+        y = yShift - (yOffset + gStarfieldScrollY + (pitch * angleScale));
+
+        // bound the viewport at 55 degrees and 480 by 272 for any camera roll
+        if ((SQ(x) + SQ(y)) > SQ(307.0f + radius * fabsf(scale))) {
+            return;
+        }
+        RCP_SetupDL_36();
+    } else {
+        x = gStarfieldX;
+        y = gStarfieldY;
+        if (levelId != LEVEL_BOLSE) {
+            if ((levelId == LEVEL_SECTOR_Y) && (gLevelMode == LEVELMODE_ON_RAILS)) {
+                x += 480.0f;
+            }
+            x = Math_ModF(x + xOffset, 480.0f);
+        }
+        if ((levelId != LEVEL_BOLSE) || (yOffset != 0.0f)) {
+            y = Math_ModF(y + ((yOffset < 0.0f) ? (360.0f + yOffset) : yOffset), 360.0f);
+        }
+        if ((yaw < 180.0f) && (x > 380.0f)) {
+            x -= 480.0f;
+        }
+        if ((pitch > 180.0f) && (y > 280.0f)) {
+            y -= 360.0f;
+        }
+        x -= 120.0f;
+        y = yShift - (y - 120.0f);
+    }
+
+    Matrix_Push(&gGfxMatrix);
+    Matrix_RotateZ(gGfxMatrix, gStarfieldRoll, MTXF_APPLY);
+    if (levelId == LEVEL_WARP_ZONE) {
+        RCP_SetupDL_62();
+        gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 255, 255, 255, (s32) gWarpZoneBgAlpha);
+    }
+    Matrix_Translate(gGfxMatrix, x, y, -depth, MTXF_APPLY);
+    Matrix_Scale(gGfxMatrix, scale, scale, scaleZ, MTXF_APPLY);
+    if (levelId == LEVEL_WARP_ZONE) {
+        f32 angle = (f32) gGameFrameCount * 10.0f * M_DTOR;
+
+        Matrix_RotateZ(gGfxMatrix, -angle, MTXF_APPLY);
+        Matrix_Scale(gGfxMatrix, 1.07f, 0.93f, 1.0f, MTXF_APPLY);
+        Matrix_RotateZ(gGfxMatrix, angle, MTXF_APPLY);
+        Matrix_Scale(gGfxMatrix, 1.07f, 0.93f, 1.0f, MTXF_APPLY);
+    } else if (levelId == LEVEL_SECTOR_Z) {
+        Matrix_RotateX(gGfxMatrix, M_PI / 2, MTXF_APPLY);
+    }
+    Matrix_SetGfxMtx(&gMasterDisp);
+    if (primAlpha != 0) {
+        RCP_SetupDL_62();
+        gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 255, 255, 255, primAlpha);
+    }
+    gSPDisplayList(gMasterDisp++, dl);
+    Matrix_Pop(&gGfxMatrix);
+}
+
 // TODO: use SCREEN_WIDTH and _HEIGHT
 void Background_DrawBackdrop(void) {
     f32 bgXpos2;
-    f32 bgXpos;
     f32 bgYpos;
-    f32 sp130;
     f32 sp12C;
-    f32 bgScale;
     s32 i;
     u8 levelType;
     s32 levelId;
 #ifdef TARGET_PSP
-    s32 wideSpaceBackdrop;
+    Gfx* backdropDL;
+    f32 backdropTopY;
 #endif
 
     if (gDrawBackdrop == 0) {
@@ -305,10 +520,6 @@ void Background_DrawBackdrop(void) {
         levelType = LEVELTYPE_SPACE;
     }
     levelId = gCurrentLevel;
-#ifdef TARGET_PSP
-    wideSpaceBackdrop = ((levelId == LEVEL_SECTOR_Z) || (levelId == LEVEL_BOLSE)) &&
-                        PspDisplay_IsWidescreen();
-#endif
 
     Matrix_Push(&gGfxMatrix);
 
@@ -339,25 +550,41 @@ void Background_DrawBackdrop(void) {
                         Matrix_Translate(gGfxMatrix, 0.0f, -2500.0f, 0, MTXF_APPLY);
                     }
 #ifdef TARGET_PSP
-                    if (PspDisplay_IsWidescreen() &&
-                        ((gCurrentLevel == LEVEL_FORTUNA) || (gCurrentLevel == LEVEL_KATINA))) {
-                        Matrix_Translate(gGfxMatrix, -14560.0f, 0.0f, 0.0f, MTXF_APPLY);
+                    backdropTopY = 6680.0f + bgYpos;
+                    if (gCurrentLevel == LEVEL_FORTUNA) {
+                        backdropTopY -= 2000.0f;
+                    } else if (gCurrentLevel == LEVEL_KATINA) {
+                        backdropTopY -= 2500.0f;
+                    }
+                    switch (gCurrentLevel) {
+                        case LEVEL_FORTUNA:
+                            backdropDL = aFoBackdropDL;
+                            break;
+                        case LEVEL_KATINA:
+                            backdropDL = aKaBackdropDL;
+                            break;
+                        case LEVEL_VENOM_2:
+                            backdropDL = aVe2BackdropDL;
+                            break;
+                        default:
+                            backdropDL = (gVersusStage == VS_STAGE_CORNERIA) ? aVsCorneriaBackdropDL
+                                         : (gVersusStage == VS_STAGE_KATINA) ? aVsKatinaBackdropDL
+                                                                             : aVsSectorZBackdropDL;
+                            break;
+                    }
+                    // three copies cover the rolled widescreen view with room for a fast turn
+                    // a fixed count keeps every copy paired between ticks
+                    while (bgXpos2 > -2860.0f) {
+                        bgXpos2 -= 7280.0f;
+                        Matrix_Translate(gGfxMatrix, -7280.0f, 0.0f, 0.0f, MTXF_APPLY);
+                    }
+                    for (i = 0; i < 3; i++) {
                         Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_FORTUNA) {
-                            gSPDisplayList(gMasterDisp++, aFoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aKaBackdropDL);
-                        }
-                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
-                        Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_FORTUNA) {
-                            gSPDisplayList(gMasterDisp++, aFoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aKaBackdropDL);
-                        }
+                        Background_DrawPspBackdrop(backdropDL, backdropTopY);
                         Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
                     }
-#endif
+                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
+#else
                     Matrix_SetGfxMtx(&gMasterDisp);
 
                     switch (gCurrentLevel) {
@@ -403,27 +630,6 @@ void Background_DrawBackdrop(void) {
                             gSPDisplayList(gMasterDisp++, aVe2BackdropDL);
                             break;
                     }
-#ifdef TARGET_PSP
-                    if (PspDisplay_IsWidescreen() &&
-                        ((gCurrentLevel == LEVEL_FORTUNA) || (gCurrentLevel == LEVEL_KATINA))) {
-                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
-                        Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_FORTUNA) {
-                            gSPDisplayList(gMasterDisp++, aFoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aKaBackdropDL);
-                        }
-                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
-                        Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_FORTUNA) {
-                            gSPDisplayList(gMasterDisp++, aFoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aKaBackdropDL);
-                        }
-                    }
-#endif
-#ifdef TARGET_PSP
-                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
 #endif
                     break;
 
@@ -439,17 +645,26 @@ void Background_DrawBackdrop(void) {
                     Matrix_RotateZ(gGfxMatrix, gPlayer[gPlayerNum].camRoll * M_DTOR, MTXF_APPLY);
                     Matrix_Translate(gGfxMatrix, bgXpos2, -2000.0f + bgYpos, -6000.0f, MTXF_APPLY);
 #ifdef TARGET_PSP
+                    backdropDL = (gCurrentLevel == LEVEL_CORNERIA) ? aCoBackdropDL : aVe1BackdropDL;
+                    backdropTopY = 6680.0f + bgYpos;
                     if (PspDisplay_IsWidescreen()) {
                         Matrix_Translate(gGfxMatrix, -7280.0f, 0.0f, 0.0f, MTXF_APPLY);
                         Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_CORNERIA) {
-                            gSPDisplayList(gMasterDisp++, aCoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aVe1BackdropDL);
-                        }
+                        Background_DrawPspBackdrop(backdropDL, backdropTopY);
                         Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
                     }
-#endif
+                    Matrix_SetGfxMtx(&gMasterDisp);
+                    Background_DrawPspBackdrop(backdropDL, backdropTopY);
+                    Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
+                    Matrix_SetGfxMtx(&gMasterDisp);
+                    Background_DrawPspBackdrop(backdropDL, backdropTopY);
+                    if (PspDisplay_IsWidescreen()) {
+                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
+                        Matrix_SetGfxMtx(&gMasterDisp);
+                        Background_DrawPspBackdrop(backdropDL, backdropTopY);
+                    }
+                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
+#else
                     Matrix_SetGfxMtx(&gMasterDisp);
 
                     switch (gCurrentLevel) {
@@ -472,19 +687,6 @@ void Background_DrawBackdrop(void) {
                             gSPDisplayList(gMasterDisp++, aVe1BackdropDL);
                             break;
                     }
-#ifdef TARGET_PSP
-                    if (PspDisplay_IsWidescreen()) {
-                        Matrix_Translate(gGfxMatrix, 7280.0f, 0.0f, 0.0f, MTXF_APPLY);
-                        Matrix_SetGfxMtx(&gMasterDisp);
-                        if (gCurrentLevel == LEVEL_CORNERIA) {
-                            gSPDisplayList(gMasterDisp++, aCoBackdropDL);
-                        } else {
-                            gSPDisplayList(gMasterDisp++, aVe1BackdropDL);
-                        }
-                    }
-#endif
-#ifdef TARGET_PSP
-                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
 #endif
                     break;
 
@@ -637,6 +839,16 @@ void Background_DrawBackdrop(void) {
                     }
                     Matrix_SetGfxMtx(&gMasterDisp);
 
+#ifdef TARGET_PSP
+                    backdropTopY = bgYpos + ((gCurrentLevel == LEVEL_SOLAR)     ? 5180.0f
+                                             : (gCurrentLevel == LEVEL_MACBETH) ? 4680.0f
+                                                                                : 5680.0f);
+                    backdropDL = (gCurrentLevel == LEVEL_TITANIA)   ? aTiBackdropDL
+                                 : (gCurrentLevel == LEVEL_MACBETH) ? aMaBackdropDL
+                                 : (gCurrentLevel == LEVEL_ZONESS)  ? aZoBackdropDL
+                                                                    : aSoBackdropDL;
+                    Background_DrawPspBackdrop(backdropDL, backdropTopY);
+#else
                     if (gCurrentLevel == LEVEL_TITANIA) {
                         gSPDisplayList(gMasterDisp++, aTiBackdropDL);
                     } else if (gCurrentLevel == LEVEL_MACBETH) {
@@ -646,6 +858,7 @@ void Background_DrawBackdrop(void) {
                     } else if (gCurrentLevel == LEVEL_SOLAR) {
                         gSPDisplayList(gMasterDisp++, aSoBackdropDL);
                     }
+#endif
 
                     if (bgXpos2 < 0) {
                         bgXpos2 = 1.0f;
@@ -656,6 +869,10 @@ void Background_DrawBackdrop(void) {
                     Matrix_Translate(gGfxMatrix, 7280.0f * bgXpos2, 0.0f, 0.0f, MTXF_APPLY);
                     Matrix_SetGfxMtx(&gMasterDisp);
 
+#ifdef TARGET_PSP
+                    Background_DrawPspBackdrop(backdropDL, backdropTopY);
+                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
+#else
                     if (gCurrentLevel == LEVEL_TITANIA) {
                         gSPDisplayList(gMasterDisp++, aTiBackdropDL);
                     } else if (gCurrentLevel == LEVEL_MACBETH) {
@@ -665,188 +882,13 @@ void Background_DrawBackdrop(void) {
                     } else if (gCurrentLevel == LEVEL_SOLAR) {
                         gSPDisplayList(gMasterDisp++, aSoBackdropDL);
                     }
-#ifdef TARGET_PSP
-                    PspFrameInterpolation_SetMatrixWrap(PSP_FRAME_INTERPOLATION_WRAP_NONE, 0.0f, 1.0f);
 #endif
                     break;
             }
             break;
 
         case LEVELTYPE_SPACE:
-            if (gPlayer[0].state != PLAYERSTATE_ENTER_WARP_ZONE) {
-                Matrix_Push(&gGfxMatrix);
-                sp12C = Math_RadToDeg(gPlayer[0].camYaw);
-                sp130 = Math_RadToDeg(gPlayer[0].camPitch);
-                if ((((sp12C < 45.0f) || (sp12C > 315.0f))
-#ifdef TARGET_PSP
-                     || (wideSpaceBackdrop && ((sp12C < 70.0f) || (sp12C > 290.0f)))
-#endif
-                     ) &&
-                    ((sp130 < 40.0f) || (sp130 > 325.0f))) {
-                    RCP_SetupDL_36();
-                    bgXpos = gStarfieldX; /* Range: 0 - 320.0f */
-                    bgYpos = gStarfieldY;
-
-                    if (((gCurrentLevel == LEVEL_SECTOR_X) || (gCurrentLevel == LEVEL_METEO)) && (gLevelPhase == 1)) {
-                        levelId = LEVEL_WARP_ZONE;
-                    }
-
-                    /* Modulus Xpos should be SCREEN_WIDTH + 80.0f * 2 (+ 80.0f for each side) */
-                    /* Modulus Ypos should be SCREEN_HEIGHT + 60.0f * 2 (+ 60.0f for each side) */
-                    if (levelId == LEVEL_SECTOR_X) {
-                        bgXpos = Math_ModF(bgXpos + 60.0f, SCREEN_WIDTH + (80.0f * 2));
-                        bgYpos = Math_ModF(bgYpos + 360.0f - 40.0f, 360.0f);
-                    } else if (levelId == LEVEL_TRAINING) {
-                        bgXpos = Math_ModF(bgXpos - 30.0f, SCREEN_WIDTH + (80.0f * 2));
-                        bgYpos = Math_ModF(bgYpos + 360.0f - 40.0f, 360.0f);
-                    } else if ((levelId == LEVEL_SECTOR_Y) && (gLevelMode == LEVELMODE_ON_RAILS)) {
-                        bgXpos = Math_ModF(bgXpos + 480.0f - 60.0f, SCREEN_WIDTH + (80.0f * 2));
-                        bgYpos = Math_ModF(bgYpos, 360.0f);
-                    } else if (levelId == LEVEL_FORTUNA) {
-                        bgXpos = Math_ModF(bgXpos - 34.5f, SCREEN_WIDTH + (80.0f * 2));
-                        bgYpos = Math_ModF(bgYpos + 19.0f, 360.0f);
-                    } else if (levelId == LEVEL_BOLSE) {
-                        if ((gPlayer[0].state != PLAYERSTATE_LEVEL_COMPLETE) || (gPlayer[0].csState < 10)) {
-                            bgYpos = Math_ModF(bgYpos + 360.0f - 100.0f, 360.0f);
-                        }
-                    } else {
-                        bgXpos = Math_ModF(bgXpos, SCREEN_WIDTH + (80.0f * 2));
-                        bgYpos = Math_ModF(bgYpos, SCREEN_HEIGHT + (60.0f * 2));
-                    }
-
-#ifdef TARGET_PSP
-                    if (wideSpaceBackdrop) {
-                        bgXpos2 = (sp12C > 180.0f) ? (sp12C - 360.0f) : sp12C;
-                        bgXpos = 120.0f - (bgXpos2 * (16.0f / 3.0f)) + gStarfieldScrollX;
-                    }
-#endif
-#ifdef TARGET_PSP
-                    if (!wideSpaceBackdrop && (sp12C < 180.0f) && (bgXpos > 380.0f)) {
-#else
-                    if ((sp12C < 180.0f) && (bgXpos > 380.0f)) {
-#endif
-                        bgXpos = -(480.0f - bgXpos);
-                    }
-                    if ((sp130 > 180.0f) && (bgYpos > 280.0f)) {
-                        bgYpos = -(360.0f - bgYpos);
-                    }
-
-                    Matrix_RotateZ(gGfxMatrix, gStarfieldRoll, MTXF_APPLY);
-
-                    switch (levelId) {
-                        case LEVEL_WARP_ZONE:
-                            if ((s32) gWarpZoneBgAlpha != 0) {
-                                RCP_SetupDL_62();
-                                gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 255, 255, 255, (s32) gWarpZoneBgAlpha);
-                                Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f), -290.0f, MTXF_APPLY);
-                                Matrix_Scale(gGfxMatrix, 1.7f, 1.7f, 1.0f, MTXF_APPLY);
-                                Matrix_Push(&gGfxMatrix);
-                                Matrix_RotateZ(gGfxMatrix, -(f32) gGameFrameCount * 10.0f * M_DTOR, MTXF_APPLY);
-                                Matrix_Scale(gGfxMatrix, 1.07f, 0.93f, 1.0f, MTXF_APPLY);
-                                Matrix_RotateZ(gGfxMatrix, gGameFrameCount * 10.0f * M_DTOR, MTXF_APPLY);
-                                Matrix_Scale(gGfxMatrix, 1.07f, 0.93f, 1.0f, MTXF_APPLY);
-                                Matrix_SetGfxMtx(&gMasterDisp);
-                                gSPDisplayList(gMasterDisp++, aWzBackdropDL);
-                                Matrix_Pop(&gGfxMatrix);
-                            }
-                            break;
-
-                        case LEVEL_METEO:
-                            if ((gPlayer[0].state == PLAYERSTATE_LEVEL_COMPLETE) && (gCsFrameCount > 260)) {
-                                Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f) - 30.0f, -290.0f,
-                                                 MTXF_APPLY);
-                                Matrix_Scale(gGfxMatrix, 0.5f, 0.5f, 1.0f, MTXF_APPLY);
-                                Matrix_SetGfxMtx(&gMasterDisp);
-                                gSPDisplayList(gMasterDisp++, aMeBackdropDL);
-                            } else if (gPathProgress > 185668.0f) {
-                                Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f) - 130.0f, -290.0f,
-                                                 MTXF_APPLY);
-                                Matrix_Scale(gGfxMatrix, 0.4f, 0.4f, 1.0f, MTXF_APPLY);
-                                Matrix_SetGfxMtx(&gMasterDisp);
-                                gSPDisplayList(gMasterDisp++, aMeBackdropDL);
-                            }
-                            break;
-
-                        case LEVEL_SECTOR_X:
-                            if (gSceneSetup == 0) {
-                                Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f), -290.0f, MTXF_APPLY);
-                                Matrix_Scale(gGfxMatrix, 3.0f, 3.0f, 1.0f, MTXF_APPLY);
-                                Matrix_SetGfxMtx(&gMasterDisp);
-                                RCP_SetupDL_62();
-                                gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 255, 255, 255, 192);
-                                gSPDisplayList(gMasterDisp++, aSxBackdropDL);
-                            }
-                            break;
-
-                        case LEVEL_TRAINING:
-                            Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f), -290.0f, MTXF_APPLY);
-                            Matrix_Scale(gGfxMatrix, 0.2f, 0.2f, 1.0f, MTXF_APPLY);
-                            Matrix_SetGfxMtx(&gMasterDisp);
-                            RCP_SetupDL_62();
-                            gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 255, 255, 255, 255);
-                            gSPDisplayList(gMasterDisp++, aTrBackdropDL);
-                            break;
-
-                        case LEVEL_AREA_6:
-                        case LEVEL_UNK_4:
-                            bgScale = (gPathProgress * 0.00004f) + 0.5f;
-                            if (bgScale > 3.5f) {
-                                bgScale = 3.5f;
-                            }
-                            if (gPlayer[0].state == PLAYERSTATE_LEVEL_COMPLETE) {
-                                bgScale = gArea6BackdropScale;
-                                if (bgScale > 3.5f) {
-                                    bgScale = 3.5f;
-                                }
-                            }
-                            Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f), -290.0f, MTXF_APPLY);
-                            Matrix_Scale(gGfxMatrix, bgScale * 0.75f, bgScale * 0.75f, 1.0f, MTXF_APPLY);
-                            Matrix_SetGfxMtx(&gMasterDisp);
-                            gSPDisplayList(gMasterDisp++, aA6BackdropDL);
-                            break;
-
-                        case LEVEL_FORTUNA:
-                            bgScale = 1.5f;
-                            if ((gCsFrameCount > 400) && (gMissionStatus == MISSION_COMPLETE)) {
-                                bgScale = 0.75f;
-                            }
-                            Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f), -290.0f, MTXF_APPLY);
-                            Matrix_Scale(gGfxMatrix, bgScale, bgScale, bgScale, MTXF_APPLY);
-                            Matrix_SetGfxMtx(&gMasterDisp);
-                            gSPDisplayList(gMasterDisp++, aFoCorneriaDL);
-                            break;
-
-                        case LEVEL_BOLSE:
-                            bgScale = 1.0f;
-                            if ((gCsFrameCount > 500) && (gPlayer[0].state == PLAYERSTATE_LEVEL_COMPLETE)) {
-                                bgScale = 1.3f;
-                            }
-                            Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f), -290.0f, MTXF_APPLY);
-                            Matrix_Scale(gGfxMatrix, bgScale, bgScale, bgScale, MTXF_APPLY);
-                            Matrix_SetGfxMtx(&gMasterDisp);
-                            gSPDisplayList(gMasterDisp++, aBoBackdropDL);
-                            break;
-
-                        case LEVEL_SECTOR_Z:
-                            Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f), -290.0f, MTXF_APPLY);
-                            Matrix_Scale(gGfxMatrix, 0.5f, 0.5f, 0.5f, MTXF_APPLY);
-                            Matrix_RotateX(gGfxMatrix, M_PI / 2, MTXF_APPLY);
-                            Matrix_SetGfxMtx(&gMasterDisp);
-                            gSPDisplayList(gMasterDisp++, aSzBackgroundDL);
-                            break;
-
-                        case LEVEL_SECTOR_Y:
-                            Matrix_Translate(gGfxMatrix, bgXpos - 120.0f, -(bgYpos - 120.0f), -290.0f, MTXF_APPLY);
-                            Matrix_Scale(gGfxMatrix, 0.4f, 0.4f, 1.0f, MTXF_APPLY);
-                            Matrix_SetGfxMtx(&gMasterDisp);
-                            RCP_SetupDL_62();
-                            gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 255, 255, 255, 192);
-                            gSPDisplayList(gMasterDisp++, aSyBackdropDL);
-                            break;
-                    }
-                }
-                Matrix_Pop(&gGfxMatrix);
-            }
+            Background_DrawSpaceBackdrop(levelId);
 
             if (gStarWarpDistortion > 0.0f) {
                 f32* xStar = gStarOffsetsX;
@@ -1033,6 +1075,99 @@ void Background_dummy_80040CDC(void) {
 }
 
 #ifdef TARGET_PSP
+#if PSP_GFX_BACKEND_GU
+static PspDynaFloorPool* sPspDynaFloorPools;
+
+static void Background_BoundDynaGrid(PspTitaniaBounds* out, const PspTitaniaVertex* verts, unsigned row,
+                                     unsigned colStart, unsigned colEnd) {
+    const PspTitaniaVertex* first = &verts[row * PSP_DYNAFLOOR_GRID + colStart];
+    float lo[3] = { first->x, first->y, first->z };
+    float hi[3] = { first->x, first->y, first->z };
+    unsigned r, c, axis;
+
+    out->zeroNormal = 0;
+    for (r = row; r <= row + 1; r++) {
+        for (c = colStart; c <= colEnd; c++) {
+            const PspTitaniaVertex* v = &verts[r * PSP_DYNAFLOOR_GRID + c];
+            float p[3] = { v->x, v->y, v->z };
+
+            out->zeroNormal |= !(v->nx | v->ny | v->nz);
+            for (axis = 0; axis < 3; axis++) {
+                if (p[axis] < lo[axis]) lo[axis] = p[axis];
+                if (p[axis] > hi[axis]) hi[axis] = p[axis];
+            }
+        }
+    }
+    for (axis = 0; axis < 3; axis++) {
+        out->center[axis] = (lo[axis] + hi[axis]) * 0.5f;
+        out->extent[axis] = (hi[axis] - lo[axis]) * 0.5f;
+    }
+}
+
+static void Background_UnionBounds(PspTitaniaBounds* out, const PspTitaniaBounds* list, unsigned count) {
+    float lo[3], hi[3];
+    unsigned i, axis;
+
+    for (axis = 0; axis < 3; axis++) {
+        lo[axis] = list[0].center[axis] - list[0].extent[axis];
+        hi[axis] = list[0].center[axis] + list[0].extent[axis];
+    }
+    out->zeroNormal = list[0].zeroNormal;
+    for (i = 1; i < count; i++) {
+        out->zeroNormal |= list[i].zeroNormal;
+        for (axis = 0; axis < 3; axis++) {
+            float a = list[i].center[axis] - list[i].extent[axis];
+            float b = list[i].center[axis] + list[i].extent[axis];
+
+            if (a < lo[axis]) lo[axis] = a;
+            if (b > hi[axis]) hi[axis] = b;
+        }
+    }
+    for (axis = 0; axis < 3; axis++) {
+        out->center[axis] = (lo[axis] + hi[axis]) * 0.5f;
+        out->extent[axis] = (hi[axis] - lo[axis]) * 0.5f;
+    }
+}
+
+static const PspDynaFloorPool* Background_PublishDynaFloor(const Vtx* mesh, const u16* indexTable,
+                                                           const void* texture, const Gfx* sourceDl) {
+    PspDynaFloorPool* pool;
+    unsigned i, r, g;
+
+    if (sPspDynaFloorPools == NULL) {
+        sPspDynaFloorPools = (PspDynaFloorPool*) memalign(64, sizeof(PspDynaFloorPool) * GFX_TASK_POOL_COUNT);
+        if (sPspDynaFloorPools == NULL) {
+            return NULL;
+        }
+    }
+    pool = &sPspDynaFloorPools[gGfxPool - gGfxPools];
+
+    for (i = 0; i < PSP_DYNAFLOOR_VERTICES; i++) {
+        const Vtx* v = &mesh[indexTable[i]];
+
+        pool->sourceVtx[i] = *v;
+        pool->vertices[i] = (PspTitaniaVertex) {
+            (float) v->v.tc[0], (float) v->v.tc[1], 0xffffffffu,
+            v->n.n[0], v->n.n[1], v->n.n[2], 0,
+            (float) v->v.ob[0], (float) v->v.ob[1], (float) v->v.ob[2],
+        };
+    }
+    for (r = 0; r < PSP_DYNAFLOOR_CELLS; r++) {
+        for (g = 0; g < PSP_DYNAFLOOR_GROUPS; g++) {
+            unsigned colStart = g * PSP_DYNAFLOOR_GROUP_CELLS;
+            Background_BoundDynaGrid(&pool->groups[r][g], pool->vertices, r, colStart,
+                                     colStart + PSP_DYNAFLOOR_GROUP_CELLS);
+        }
+        Background_UnionBounds(&pool->rows[r], pool->groups[r], PSP_DYNAFLOOR_GROUPS);
+    }
+    Background_UnionBounds(&pool->fullTile, pool->rows, PSP_DYNAFLOOR_CELLS);
+    pool->sourceDl = sourceDl;
+    pool->texture = texture;
+    PspGfxBackendGu_SealMeshData(pool->vertices, sizeof(pool->vertices));
+    return pool;
+}
+#endif
+
 static Gfx sZonessWaterRebatch[2][PSP_WATER_REBATCH_COMMANDS];
 static int sZonessWaterRebatchReady[2];
 static PspWaterRebatchBounds sZonessWaterGroupBounds[2][PSP_WATER_REBATCH_GROUPS];
@@ -1100,7 +1235,6 @@ void Background_DrawGround(void) {
     s32 i;
     u32 xScroll;
     u32 yScroll;
-    u16* groundTex;
     Gfx* groundDL;
 #ifdef TARGET_PSP
     bool widescreen;
@@ -1287,21 +1421,20 @@ void Background_DrawGround(void) {
             RCP_SetupDL_29(gFogRed, gFogGreen, gFogBlue, gFogAlpha, gFogNear, gFogFar);
             switch (gCurrentLevel) {
                 case LEVEL_VENOM_1:
-                    groundTex = aVe1GroundTex;
                     groundDL = aVe1GroundDL;
-                    gDPLoadTextureBlock(gMasterDisp++, groundTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
+                    gDPLoadTextureBlock(gMasterDisp++, aVe1GroundTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
                                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, 5, 5, G_TX_NOLOD,
                                         G_TX_NOLOD);
+                    gDPSetTextureImage(gMasterDisp++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, aVe1GroundTex);
                     break;
                 case LEVEL_MACBETH:
-                    groundTex = aMaGroundTex;
                     groundDL = aMaGroundDL;
-                    gDPLoadTextureBlock(gMasterDisp++, groundTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
+                    gDPLoadTextureBlock(gMasterDisp++, aMaGroundTex, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
                                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, 5, 5, G_TX_NOLOD,
                                         G_TX_NOLOD);
+                    gDPSetTextureImage(gMasterDisp++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, aMaGroundTex);
                     break;
             }
-            gDPSetTextureImage(gMasterDisp++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, groundTex);
             yScroll = fabsf(Math_ModF(2.0f * (gPathTexScroll * 0.2133333f), 128.0f));
             xScroll = Math_ModF((10000.0f - gPlayer[gPlayerNum].xPath) * 0.32f, 128.0f);
             gDPSetupTile(gMasterDisp++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, xScroll, yScroll,
@@ -1526,16 +1659,58 @@ void Background_DrawGround(void) {
             Matrix_Translate(gGfxMatrix, 0.0f, 0.0f, -2000.0f, MTXF_APPLY);
             Matrix_Scale(gGfxMatrix, 3.0f, 2.0f, 3.0f, MTXF_APPLY);
             Matrix_SetGfxMtx(&gMasterDisp);
-            if ((gGameFrameCount % 2) != 0) {
-                gSPDisplayList(gMasterDisp++, aSoLava1DL);
-            } else {
-                gSPDisplayList(gMasterDisp++, aSoLava2DL);
+            groundDL = (gGameFrameCount % 2) != 0 ? aSoLava1DL : aSoLava2DL;
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+            if (PspDynaFloor_Enabled()) {
+                const Vtx* lavaVtx = (gGameFrameCount % 2) != 0 ? aSoDynaFloorVTX1 : aSoDynaFloorVTX2;
+                const PspDynaFloorPool* pool =
+                    Background_PublishDynaFloor(lavaVtx, aSoDynaFloorIndexes, aSoLavaTex, groundDL);
+
+                if (pool != NULL) {
+                    gMasterDisp->words.w0 = PSP_DYNAFLOOR_BIND;
+                    gMasterDisp->words.w1 = (uintptr_t) pool;
+                    gMasterDisp++;
+                    gSPDisplayList(gMasterDisp++, groundDL);
+                    gMasterDisp->words.w0 = PSP_DYNAFLOOR_BIND;
+                    gMasterDisp->words.w1 = 0;
+                    gMasterDisp++;
+                    break;
+                }
             }
+#endif
+            gSPDisplayList(gMasterDisp++, groundDL);
             break;
 
         case LEVEL_ZONESS:
             RCP_SetupDL_29(gFogRed, gFogGreen, gFogBlue, gFogAlpha, gFogNear, gFogFar);
             groundDL = (gGameFrameCount % 2) != 0 ? aZoWater1DL : aZoWater2DL;
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+            if (PspDynaFloor_Enabled()) {
+                const Vtx* waterVtx = (gGameFrameCount % 2) != 0 ? D_ZO_6009ED0 : D_ZO_600C780;
+                const PspDynaFloorPool* pool =
+                    Background_PublishDynaFloor(waterVtx, D_ZO_602AC50, aZoWaterTex, groundDL);
+
+                if (pool != NULL) {
+                    gMasterDisp->words.w0 = PSP_DYNAFLOOR_BIND;
+                    gMasterDisp->words.w1 = (uintptr_t) pool;
+                    gMasterDisp++;
+                    if (widescreen) {
+                        Background_DrawWideZonessWater(groundDL);
+                    } else {
+                        Matrix_Push(&gGfxMatrix);
+                        Matrix_Translate(gGfxMatrix, 0.0f, 0.0f, -1500.0f, MTXF_APPLY);
+                        Matrix_Scale(gGfxMatrix, 3.0f, 2.0f, 3.0f, MTXF_APPLY);
+                        Matrix_SetGfxMtx(&gMasterDisp);
+                        gSPDisplayList(gMasterDisp++, groundDL);
+                        Matrix_Pop(&gGfxMatrix);
+                    }
+                    gMasterDisp->words.w0 = PSP_DYNAFLOOR_BIND;
+                    gMasterDisp->words.w1 = 0;
+                    gMasterDisp++;
+                    break;
+                }
+            }
+#endif
 #ifdef TARGET_PSP
             groundDL = Background_GetWaterDisplayList(groundDL);
             if (widescreen) {

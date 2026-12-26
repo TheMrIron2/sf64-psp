@@ -10,7 +10,6 @@
 
 #include <pspkernel.h>
 #include <pspintrman.h>
-#include <psppower.h>
 #include <pspthreadman.h>
 
 #include "src/psp/audio_me.h"
@@ -111,7 +110,6 @@ enum {
     PSP_AUDIO_ME_SHARED_EXIT,
     PSP_AUDIO_ME_SHARED_COMPLETION_ENABLED,
     PSP_AUDIO_ME_SHARED_INVALIDATE_MIXER,
-    PSP_AUDIO_ME_SHARED_ENVELOPE,
 #if PSP_AUDIO_VME
     PSP_AUDIO_ME_SHARED_VME_STATE,
     PSP_AUDIO_ME_SHARED_VME_CHECKPOINT,
@@ -5931,6 +5929,22 @@ static void psp_audio_me_profile_env_runs(
 
 #if !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
 #include "src/psp/audio_envelope.h"
+
+static int psp_audio_me_init_envelope(PspAudioEnvelope* storage) {
+    // Missing mapper entries resolve to the core base
+    if ((uintptr_t) meCoreBusClockEnableDMACPrimMux == ME_CORE_BASE_ADDR ||
+        (uintptr_t) meCoreBusClockEnableVMECtrl == ME_CORE_BASE_ADDR ||
+        (uintptr_t) meCoreMemcpy == ME_CORE_BASE_ADDR ||
+        (uintptr_t) meCoreDcacheWritebackInvalidateRange == ME_CORE_BASE_ADDR ||
+        (uintptr_t) meCoreDcacheInvalidateRange == ME_CORE_BASE_ADDR) {
+        return 0;
+    }
+    meLibExceptionHandlerInit(0);
+    vmeLibEnable();
+    vmeLibConfigTransfer(0);
+    envelope_contexts(storage->ctx, Length);
+    return 1;
+}
 #endif
 
 __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
@@ -5938,7 +5952,6 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
 #if !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
     // Keep transfer destinations reserved for the worker lifetime even on timeout
     PspAudioEnvelope storage __attribute__((aligned(64)));
-    int vmeEnabled = 0;
     storage.failure = 0;
     storage.count = 0;
 #endif
@@ -5969,16 +5982,11 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
             psp_audio_me_profile_env_runs(commands, commandCount);
 #endif
 #if !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
-            envelope = NULL;
-            if (PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_ENVELOPE] && !storage.failure) {
-                if (!vmeEnabled && meCoreGetTableIdFromWitnessWord() == ME_CORE_T2_IMG_TABLE) {
-                    meLibExceptionHandlerInit(0);
-                    vmeLibEnable();
-                    vmeLibConfigTransfer(0);
-                    envelope_contexts(storage.ctx, Length);
-                    vmeEnabled = 1;
-                }
-                if (vmeEnabled) envelope = &storage;
+            if (storage.failure) {
+                envelope = NULL;
+            } else if (!envelope) {
+                if (psp_audio_me_init_envelope(&storage)) envelope = &storage;
+                else storage.failure = 1;
             }
 #endif
             sMeResult = PspAudioMixer_ExecuteCommandListMe(commands, commandCount, envelope);
@@ -6006,7 +6014,17 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
             }
 #endif
         } else {
-            meLibDelayPipeline();
+            // Back off idle ME polls to reduce 111 MHz DDR bus contention
+            u32 n = 64;
+            __asm__ volatile(
+                "1:\n\t"
+                "addiu %0, %0, -1\n\t"
+                "bnez %0, 1b\n\t"
+                "nop\n\t"
+                : "+r"(n)
+                :
+                : "memory"
+            );
         }
     }
 
@@ -6277,9 +6295,6 @@ void PspAudioMe_Submit(const Acmd* commands, s32 commandCount) {
     psp_audio_me_collect_ranges(commands, commandCount);
     psp_audio_me_writeback_inputs();
     psp_audio_me_drain_completion();
-    PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_ENVELOPE] =
-        sBootResult == ME_CORE_T2_IMG_TABLE && sceKernelDevkitVersion() == 0x06060110 &&
-        scePowerGetCpuClockFrequencyInt() == 333 && scePowerGetBusClockFrequencyInt() == 166;
     sMeCommands = (u32) (uintptr_t) commands;
     sMeCommandCount = commandCount;
     sMeResult = 0;

@@ -491,6 +491,17 @@ void Radio_Portrait_Draw(void) {
         RCP_SetupDL_76();
         gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 255, 255, 255, 255);
 
+#ifdef TARGET_PSP
+        // the whole portrait fits one upload
+        if (mirror) {
+            Lib_TextureRect_RGBA16_MirX(&gMasterDisp, radioPortraitTex, 44, 44, portraitPosX,
+                                        gRadioPortraitPosY + 20.0f + sp38, 1.0f, gRadioPortraitScaleY);
+        } else {
+            Lib_TextureRect_RGBA16(&gMasterDisp, radioPortraitTex, 44, 44, portraitPosX,
+                                   gRadioPortraitPosY + 20.0f + sp38, 1.0f, gRadioPortraitScaleY);
+        }
+        Radio_PspUiEnd();
+#else
         if (mirror) {
             for (i = 0, j = 0; i < 2; i++, j += 44 * 20) {
                 Lib_TextureRect_RGBA16_MirX(&gMasterDisp, &radioPortraitTex[j], 44, 20, portraitPosX,
@@ -510,8 +521,6 @@ void Radio_Portrait_Draw(void) {
                                    gRadioPortraitPosY + 20.0f + sp38 + (40.0f * gRadioPortraitScaleY), 1.0f,
                                    gRadioPortraitScaleY);
         }
-#ifdef TARGET_PSP
-        Radio_PspUiEnd();
 #endif
     }
 }

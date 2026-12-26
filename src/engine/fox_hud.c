@@ -5,6 +5,9 @@
 #include "src/psp/display.h"
 #include "src/psp/renderer.h"
 #include "src/psp/spectate.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/hud_gauges.h"
+#endif
 #endif
 
 Vec3f D_801616A0;
@@ -57,6 +60,7 @@ f32 sGoldRingsFwork[20];
 s32 D_80161900[20];
 
 #include "global.h"
+#include "scenery360_near.h"
 
 #include "assets/ast_bg_space.h"
 #include "assets/ast_bg_planet.h"
@@ -160,6 +164,12 @@ static void HUD_PspVsWidgetEnd(void) {
 static void HUD_PspLayoutEnd(void) {
     PSP_RENDERER_DL_VIEWPORT_AUTO_MARKER(gMasterDisp++);
 }
+
+#if PSP_GFX_BACKEND_GU
+static bool HUD_NativeGauges(void) {
+    return gGameState == GSTATE_PLAY && gCamCount == 1 && !gVersusMode && PspHudGauges_Available();
+}
+#endif
 #endif
 
 s16 D_hud_800D1970 = 0;
@@ -388,6 +398,28 @@ void HUD_BoostGaugeCool_Draw(f32 xPos, f32 yPos, f32 xScale, f32 yScale) {
     }
 }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+// Flashing rings keep their original meshes
+static bool HUD_GoldRings_Native(void) {
+    int frames[3];
+    s32 i;
+
+    if (!HUD_NativeGauges()) {
+        return false;
+    }
+    for (i = 0; i < 3; i++) {
+        s32 state = sGoldRingsIwork[i + 1];
+
+        if (state < 0 || state > 2 || (state != 0 && D_80161900[i] != 0)) {
+            return false;
+        }
+        frames[i] = state == 1 ? 1 + (s32) sGoldRingsFwork[6] : 0;
+    }
+    PspHudGauges_Rings(frames, gFovY, gFovYMode == 2);
+    return true;
+}
+#endif
+
 void HUD_GoldRings_Draw(void) {
     Gfx* sGoldRingDLs[] = {
         aGoldRingFrame1DL, aGoldRingFrame2DL,  aGoldRingFrame3DL,  aGoldRingFrame4DL,
@@ -402,6 +434,9 @@ void HUD_GoldRings_Draw(void) {
     f32 x;
     f32 y;
     s32 goldRingFrameIdx;
+#ifdef TARGET_PSP
+    bool perspective;
+#endif
 
     sGoldRingsFwork[6] += 0.7f;
     if (sGoldRingsFwork[6] >= 12.0f) {
@@ -440,8 +475,23 @@ void HUD_GoldRings_Draw(void) {
         }
     }
 
+    i = 0;
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_GoldRings_Native()) {
+        i = 3;
+    }
+    PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_LEFT, 20, 18);
+#endif
+#ifdef TARGET_PSP
+    perspective = i == 0;
+    if (perspective) {
+        HUD_PspLayoutBegin(HUD_PSP_ANCHOR_SCALED_TOP_LEFT, 20, 18);
+        Lib_InitPerspectiveAspect(&gMasterDisp, (f32) SCREEN_WIDTH / SCREEN_HEIGHT);
+    }
+#endif
+
     // One for each gold ring slot
-    for (i = 0; i < 3; i++) {
+    for (; i < 3; i++) {
         switch (sGoldRingsIwork[i + 1]) {
             case 0:
                 RCP_SetupDL(&gMasterDisp, SETUPDL_62);
@@ -526,6 +576,13 @@ void HUD_GoldRings_Draw(void) {
                 break;
         }
     }
+
+#ifdef TARGET_PSP
+    if (perspective) {
+        Lib_InitPerspective(&gMasterDisp);
+        HUD_PspLayoutEnd();
+    }
+#endif
 
     if ((gGoldRingCount[1] && ((gGoldRingCount[1] % 3) == 0)) && (D_80161900[4] == 1)) {
         for (j = 0; j < 4; j++) {
@@ -685,11 +742,17 @@ void HUD_VenomTitleCard_Draw(void) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_76);
         gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
 
+#ifdef TARGET_PSP
+        // the whole title card fits one upload
+        Lib_TextureRect_IA8(&gMasterDisp, sVenomTitleCardDLs[i], sVenomTitleCardWidths[i], 19,
+                            sVenomTitleCardHeights[i], sVenomTitleCardxPos[i] - 28.0f, 1.0f, 1.0f);
+#else
         for (j = 0; j < 19; j++) {
             Lib_TextureRect_IA8(&gMasterDisp, sVenomTitleCardDLs[i] + (sVenomTitleCardWidths[i] * j),
                                 sVenomTitleCardWidths[i], 1, sVenomTitleCardHeights[i],
                                 sVenomTitleCardxPos[i] + j - 28.0f, 1.0f, 1.0f);
         }
+#endif
     }
 }
 
@@ -766,11 +829,17 @@ void HUD_TitleCard_Draw(f32 x, f32 y) {
         HUD_VenomTitleCard_Draw();
     }
 
+#ifdef TARGET_PSP
+    // the whole title card fits one upload
+    Lib_TextureRect_IA8(&gMasterDisp, sLevelTitleCard[levelIdx].titleCardTex, sLevelTitleCard[levelIdx].titleCardWidth,
+                        sLevelTitleCard[levelIdx].titleCardHeight, x2, y2, 1.0f, 1.0f);
+#else
     for (i = 0; i < sLevelTitleCard[levelIdx].titleCardHeight; i++) {
         Lib_TextureRect_IA8(&gMasterDisp,
                             sLevelTitleCard[levelIdx].titleCardTex + (sLevelTitleCard[levelIdx].titleCardWidth * i),
                             sLevelTitleCard[levelIdx].titleCardWidth, 1, x2, y2 + i, 1.0f, 1.0f);
     }
+#endif
 
     if ((gSavedObjectLoadIndex == 0) && (gAllRangeCheckpoint == 0) && (gCurrentLevel != LEVEL_VENOM_ANDROSS) &&
         (gCurrentLevel != LEVEL_TRAINING)) {
@@ -964,36 +1033,52 @@ void HUD_DrawLevelClearScreen(void) {
     switch (levelClearState) {
         case LEVEL_CLEAR_STATE_1:
             if (missionStatus != MISSION_COMPLETE) {
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, aTextPLISHED, 136, 23, x + 50.0f, y + 50.0f, 1.0f, 1.0f);
+#else
                 for (i = 0; i < 11; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp, aTextPLISHED + (136 * 2 * i), 136, 2, x + 50.0f,
                                         y + 50.0f + (2 * i), 1.0f, 1.0f);
                 }
                 Lib_TextureRect_IA8(&gMasterDisp, aTextPLISHED + (136 * 2 * i), 136, 1, x + 50.0f, y + 50.0f + (2 * i),
                                     1.0f, 1.0f);
+#endif
             } else {
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, aTextLETE, 80, 21, x + 66.0f, y + 50.0f, 1.0f, 1.0f);
+#else
                 for (i = 0; i < 10; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp, aTextLETE + (80 * 2 * i), 80, 2, x + 66.0f, y + 50.0f + (2 * i),
                                         1.0f, 1.0f);
                 }
                 Lib_TextureRect_IA8(&gMasterDisp, aTextLETE + (80 * 2 * i), 80, 1, x + 66.0f, y + 50.0f + (2 * i), 1.0f,
                                     1.0f);
+#endif
             }
 
         case LEVEL_CLEAR_STATE_2:
             if (missionStatus != MISSION_COMPLETE) {
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, aTextACCOM, 120, 23, x - 62.0f, y + 50.0f, 1.0f, 1.0f);
+#else
                 for (i = 0; i < 11; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp, aTextACCOM + (120 * 2 * i), 120, 2, x - 62.0f,
                                         y + 50.0f + (2 * i), 1.0f, 1.0f);
                 }
                 Lib_TextureRect_IA8(&gMasterDisp, aTextACCOM + (120 * 2 * i), 120, 1, x - 62.0f, y + 50.0f + (2 * i),
                                     1.0f, 1.0f);
+#endif
             } else {
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, aTextCOMP, 96, 23, x - 22.0f, y + 50.0f, 1.0f, 1.0f);
+#else
                 for (i = 0; i < 11; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp, aTextCOMP + (96 * 2 * i), 96, 2, x - 22.0f, y + 50.0f + (2 * i),
                                         1.0f, 1.0f);
                 }
                 Lib_TextureRect_IA8(&gMasterDisp, aTextCOMP + (96 * 2 * i), 96, 1, x - 22.0f, y + 50.0f + (2 * i), 1.0f,
                                     1.0f);
+#endif
             }
 
         case LEVEL_CLEAR_STATE_3:
@@ -1028,6 +1113,19 @@ void HUD_LivesCount2_Draw(f32 x, f32 y, s32 number) {
     s32 i;
     s32 form;
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    // Status screens place this counter elsewhere
+    if (x == 248.0f && y == 11.0f) {
+        if (HUD_NativeGauges()) {
+            PspHudGauges_Lives(player->form == FORM_LANDMASTER    ? PSP_HUD_LIFE_LANDMASTER
+                               : player->form == FORM_BLUE_MARINE ? PSP_HUD_LIFE_BLUE_MARINE
+                                                                  : PSP_HUD_LIFE_ARWING,
+                               number < 0 ? 0 : number > 99 ? 99 : number);
+            return;
+        }
+        PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_RIGHT, 288, 11);
+    }
+#endif
     RCP_SetupDL(&gMasterDisp, SETUPDL_78);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
 
@@ -1124,12 +1222,17 @@ void HUD_TeammateStatus_Draw(void) {
             gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
         }
 
+#ifdef TARGET_PSP
+        // the whole portrait fits one upload and shares the cache entry with radio
+        Lib_TextureRect_RGBA16(&gMasterDisp, portraitTex[j + 1], 44, 44, x[j][0], y[j][0], 1.0f, 1.0f);
+#else
         for (i = 0; i < 2; i++) {
             Lib_TextureRect_RGBA16(&gMasterDisp, portraitTex[j + 1] + (44 * 20 * i), 44, 20, x[j][0],
                                    y[j][0] + (f32) (20 * i), 1.0f, 1.0f);
         }
         Lib_TextureRect_RGBA16(&gMasterDisp, portraitTex[j + 1] + (44 * 20 * 2), 44, 4, x[j][0], y[j][0] + 40.0f, 1.0f,
                                1.0f);
+#endif
 
         HUD_TeamShields_Draw(x[j][2], y[j][2], shield);
     }
@@ -1753,11 +1856,16 @@ void HUD_PauseScreen_Update(void) {
                 RCP_SetupDL(&gMasterDisp, SETUPDL_76);
                 gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
 
+#ifdef TARGET_PSP
+                Lib_TextureRect_IA8(&gMasterDisp, sLevelTitleCard[j].titleCardTex, sLevelTitleCard[j].titleCardWidth,
+                                    sLevelTitleCard[j].titleCardHeight, x2, y2, 1.0f, 1.0f);
+#else
                 for (i = 0; i < sLevelTitleCard[j].titleCardHeight; i++) {
                     Lib_TextureRect_IA8(&gMasterDisp,
                                         sLevelTitleCard[j].titleCardTex + (sLevelTitleCard[j].titleCardWidth * i),
                                         sLevelTitleCard[j].titleCardWidth, 1, x2, y2 + i, 1.0f, 1.0f);
                 }
+#endif
 
                 HUD_MsgWindowBg_Draw2(x1 - 10.0f, y0 - 4.0f, 4.7f, 2.8f);
 
@@ -2334,6 +2442,12 @@ s32 ActorMissileSeek_ModeCheck(ActorMissileSeekMode mode) {
     return ret;
 }
 
+#ifdef TARGET_PSP
+#define HUD_RadioName_Draw(x, name) Graphics_DisplaySmallWord(x, 173, name)
+#else
+#define HUD_RadioName_Draw(x, name) Graphics_DisplaySmallText(x, 173, 1.0f, 1.0f, name)
+#endif
+
 void HUD_RadioCharacterName_Draw(void) {
     if (gGameState == GSTATE_PLAY) {
         s32 namePosX = 73;
@@ -2347,47 +2461,47 @@ void HUD_RadioCharacterName_Draw(void) {
 
         switch ((s32) gRadioMsgRadioId) {
             case RCID_FOX:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "FOX");
+                HUD_RadioName_Draw(namePosX, "FOX");
                 break;
 
             case RCID_FALCO:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "FALCO");
+                HUD_RadioName_Draw(namePosX, "FALCO");
                 break;
 
             case RCID_SLIPPY:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "SLIPPY");
+                HUD_RadioName_Draw(namePosX, "SLIPPY");
                 break;
 
             case RCID_PEPPY:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "PEPPY");
+                HUD_RadioName_Draw(namePosX, "PEPPY");
                 break;
 
             case RCID_WOLF:
             case RCID_WOLF_2:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "WOLF");
+                HUD_RadioName_Draw(namePosX, "WOLF");
                 break;
 
             case RCID_LEON:
             case RCID_LEON_2:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "LEON");
+                HUD_RadioName_Draw(namePosX, "LEON");
                 break;
 
             case RCID_PIGMA:
             case RCID_PIGMA_2:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "PIGMA");
+                HUD_RadioName_Draw(namePosX, "PIGMA");
                 break;
 
             case RCID_ANDREW:
             case RCID_ANDREW_2:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "ANDREW");
+                HUD_RadioName_Draw(namePosX, "ANDREW");
                 break;
 
             case RCID_BILL:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "BILL");
+                HUD_RadioName_Draw(namePosX, "BILL");
                 break;
 
             case RCID_KATT:
-                Graphics_DisplaySmallText(namePosX, 173, 1.0f, 1.0f, "KATT");
+                HUD_RadioName_Draw(namePosX, "KATT");
                 break;
         }
 #ifdef TARGET_PSP
@@ -2545,16 +2659,18 @@ void HUD_PlayerShieldGauge_Draw(f32 x, f32 y) {
 
 void HUD_PlayerShield_GoldRings(void) {
     HUD_PlayerShieldGauge_Update();
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_NativeGauges() && sShieldFillAmount >= 0.0f && sShieldFillAmount <= 1.0f &&
+        sShieldGaugeCurrentScale >= 0.5f && sShieldGaugeCurrentScale <= 2.0f) {
+        PspHudGauges_Shield(sShieldFillAmount, sShieldGaugeCurrentScale, sShieldBorderColorR, sShieldBorderColorG,
+                            sShieldBorderColorB);
+        HUD_GoldRings_Draw();
+        return;
+    }
+    PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_LEFT, 20, 18);
+#endif
     HUD_PlayerShieldGauge_Draw(20.0f, 18.0f);
-#ifdef TARGET_PSP
-    HUD_PspLayoutBegin(HUD_PSP_ANCHOR_SCALED_TOP_LEFT, 20, 18);
-    Lib_InitPerspectiveAspect(&gMasterDisp, (f32) SCREEN_WIDTH / SCREEN_HEIGHT);
-#endif
     HUD_GoldRings_Draw();
-#ifdef TARGET_PSP
-    Lib_InitPerspective(&gMasterDisp);
-    HUD_PspLayoutEnd();
-#endif
 }
 
 s32 HUD_RadioDamage_Type(void) {
@@ -2901,12 +3017,16 @@ void HUD_VsModePortraitTex_Draw(f32 xPos, f32 yPos, f32 scale, s32 idx) {
     };
     s32 i;
 
+#ifdef TARGET_PSP
+    Lib_TextureRect_RGBA16(&gMasterDisp, sVsModeFaceDL[idx], 44, 44, xPos, yPos, scale, scale);
+#else
     for (i = 0; i < 2; i++) {
         Lib_TextureRect_RGBA16(&gMasterDisp, sVsModeFaceDL[idx] + (44 * 20 * i), 44, 20, xPos, (20 * i * scale) + yPos,
                                scale, scale);
     }
     Lib_TextureRect_RGBA16(&gMasterDisp, sVsModeFaceDL[idx] + 44 * 20 * 2, 44, 4, xPos, (40.0f * scale) + yPos, scale,
                            scale);
+#endif
 }
 
 void HUD_EdgeArrows_Draw(s32 idx, bool arg1) {
@@ -3156,6 +3276,13 @@ void HUD_BoostGauge_Draw(f32 xPos, f32 yPos) {
     }
 
     temp_t9 = D_800D19AC[playerNum];
+
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_NativeGauges() && temp_fs0 >= 0.0f && temp_fs0 <= 1.0f) {
+        PspHudGauges_Boost(temp_fs0, temp_t9);
+        return;
+    }
+#endif
 
     RCP_SetupDL(&gMasterDisp, SETUPDL_78);
 
@@ -3555,6 +3682,12 @@ void HUD_Score_Update(f32 xPos, f32 yPos) {
         b = 200;
     }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_NativeGauges() && gHitCount >= 0 && gHitCount == gDisplayedHitCount) {
+        PspHudGauges_Score(gHitCount, r, g, b);
+        return;
+    }
+#endif
     RCP_SetupDL(&gMasterDisp, SETUPDL_76);
     gDPSetPrimColor(gMasterDisp++, 0, 0, r, g, b, 255);
     HUD_Score_Draw(xPos, yPos);
@@ -3691,6 +3824,20 @@ void HUD_BombCounter_Draw(f32 x, f32 y) {
         D_80161784 = 0.0f;
     }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (HUD_NativeGauges() && (gCurrentLevel == LEVEL_AQUAS || sp68 == 0)) {
+        if (gCurrentLevel == LEVEL_AQUAS) {
+            PspHudGauges_BlueMarineBombs();
+        } else {
+            PspHudGauges_Bombs(
+                sHudBombCount,
+                PSP_HUD_GAUGES_RGBA((s32) D_80161770, (s32) D_80161774, (s32) D_80161778, D_hud_80161708),
+                PSP_HUD_GAUGES_RGBA((s32) D_8016177C, (s32) D_80161780, (s32) D_80161784, D_hud_80161708));
+        }
+        return;
+    }
+    PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_RIGHT, 294, 28);
+#endif
     RCP_SetupDL_78();
     gDPSetPrimColor(gMasterDisp++, 0, 0, (s32) D_80161770, (s32) D_80161774, (s32) D_80161778, D_hud_80161708);
 
@@ -3827,6 +3974,9 @@ void HUD_SinglePlayer(void) {
         if (gCurrentLevel != LEVEL_TRAINING) {
             HUD_LivesCount2_Draw(248.0f, 11.0f, gLifeCount[gPlayerNum]);
         }
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+        PspHudGauges_Draw(&gMasterDisp, PSP_HUD_GAUGES_RIGHT, 288, 11);
+#endif
 #ifdef TARGET_PSP
         HUD_PspLayoutEnd();
 #endif
@@ -4483,7 +4633,7 @@ bool ActorTeamBoss_ObstacleCheck(ActorTeamBoss* this) {
     Math_Vec3fFromAngles(&vec, 0.0f, this->orient.y, 650.0f + this->fwork[9] * 10.0f);
 
     if (gLevelMode == LEVELMODE_ALL_RANGE) {
-        for (i = 0, scenery360 = &gScenery360[0]; i < 200; i++, scenery360++) {
+        FOR_SCENERY360_NEAR(i, scenery360, this->obj.pos.x + vec.x, this->obj.pos.z + vec.z, 1200.0f) {
             if (scenery360->obj.status != OBJ_ACTIVE) {
                 continue;
             }

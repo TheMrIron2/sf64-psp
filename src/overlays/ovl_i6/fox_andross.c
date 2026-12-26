@@ -1426,6 +1426,9 @@ void Andross_8018BDD8(void) {
         sp70[i].v.ob[0] = sp74[i].v.ob[0] + spC0[temp_lo];
         sp70[i].v.ob[1] = sp74[i].v.ob[1] + sp7C[temp_lo];
     }
+#ifdef TARGET_PSP
+    PspRenderer_MeshMoved(aAndLightningAttackDL);
+#endif
 
     if (gBossActive) {
         Math_SmoothStepToF(&D_Andross_801A7F58, 0.0f, 1.0f, 10.0f, 0.0f);

@@ -1,6 +1,8 @@
 #include "prevent_bss_reordering.h"
 #include "global.h"
+#include "scenery360_near.h"
 #ifdef TARGET_PSP
+#include <n64psp/trig.h>
 #include "src/psp/frame_interpolation.h"
 #endif
 #include "fox_map.h"
@@ -143,6 +145,18 @@ void Play_UpdateDynaFloor(void) {
 
         spB4[*spB0].n.ob[1] = (s16) *var_s3 + (s16) *var_s0;
 
+#ifdef TARGET_PSP
+        {
+            f32 sn;
+            f32 cs;
+
+            // Rotate 120 0 0 around Z directly without building a matrix
+            n64psp_sincosf(*var_s3 * sp88 * M_DTOR, &sn, &cs);
+            spB4[*spB0].n.n[0] = (s8) (120.0f * cs);
+            spB4[*spB0].n.n[1] = (s8) (120.0f * sn);
+            spB4[*spB0].n.n[2] = 0;
+        }
+#else
         Matrix_RotateZ(gCalcMatrix, *var_s3 * sp88 * M_DTOR, MTXF_NEW);
 
         spC4.x = 120.0f;
@@ -154,6 +168,7 @@ void Play_UpdateDynaFloor(void) {
         spB4[*spB0].n.n[0] = spB8.x;
         spB4[*spB0].n.n[1] = spB8.y;
         spB4[*spB0].n.n[2] = spB8.z;
+#endif
     }
 }
 
@@ -1734,7 +1749,7 @@ void Player_CollisionCheck(Player* player) {
                 sp8C = 4000.0f;
             }
 
-            for (i = 0, scenery360 = gScenery360; i < 200; i++, scenery360++) {
+            FOR_SCENERY360_NEAR(i, scenery360, player->pos.x, player->trueZpos, sp8C) {
                 if (scenery360->obj.status == OBJ_ACTIVE) {
                     spC8.x = scenery360->obj.pos.x - player->pos.x;
                     spC8.z = scenery360->obj.pos.z - player->trueZpos;
@@ -2340,7 +2355,7 @@ void Player_FloorCheck(Player* player) {
         if ((gLevelMode == LEVELMODE_ALL_RANGE) && (gLevelType == LEVELTYPE_PLANET)) {
             player->groundPos.x = player->pos.x;
             player->groundPos.z = player->trueZpos;
-            for (sp144 = 0, scenery360 = gScenery360; sp144 < 200; sp144++, scenery360++) {
+            FOR_SCENERY360_NEAR(sp144, scenery360, player->pos.x, player->trueZpos, 2500.0f) {
                 if ((scenery360->obj.status == OBJ_ACTIVE) &&
                     ((scenery360->obj.id == OBJ_SCENERY_FO_MOUNTAIN_3) ||
                      (scenery360->obj.id == OBJ_SCENERY_FO_MOUNTAIN_2) ||
@@ -6890,6 +6905,9 @@ void Play_Update(void) {
     s32 i;
 
     Play_UpdateFillScreen();
+#ifdef TARGET_PSP
+    Scenery360_FindActive();
+#endif
 
     for (i = TEAM_ID_FALCO; i <= TEAM_ID_PEPPY; i++) {
         if (gTeamDamage[i] > 0) {

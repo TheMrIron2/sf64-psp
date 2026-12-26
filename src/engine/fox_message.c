@@ -1,4 +1,7 @@
 #include "global.h"
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+#include "src/psp/renderer.h"
+#endif
 
 u16* Message_PtrFromId(u16 msgId) {
     s32 i;
@@ -58,11 +61,30 @@ void Message_DisplayChar(Gfx** gfxPtr, u16 msgChar, s32 xpos, s32 ypos) {
                         1024, 1024);
 }
 
+static void Message_DisplayTextChar(Gfx** gfxPtr, u16 glyph, s32 x, s32 y, bool nativeGlyphs) {
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (nativeGlyphs && glyph < PSP_RENDERER_RADIO_GLYPH_COUNT && x >= 0 && x < 499 && y >= 0 && y < 499) {
+        Gfx* packet = (*gfxPtr)++;
+        packet->words.w0 = PSP_RENDERER_DL_RADIO_GLYPH_TAG | glyph;
+        packet->words.w1 = ((u32)x << 16) | (u16)y;
+        return;
+    }
+#else
+    (void)nativeGlyphs;
+#endif
+    Message_DisplayChar(gfxPtr, glyph, x, y);
+}
+
 bool Message_DisplayText(Gfx** gfxPtr, u16* msgPtr, s32 xPos, s32 yPos, s32 len) {
     s32 xChar = xPos;
     s32 yChar = yPos;
     s32 i;
     bool print;
+    bool nativeGlyphs = false;
+
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    nativeGlyphs = gGameState == GSTATE_PLAY && gCamCount == 1 && !gVersusMode && PspRenderer_UsesGu();
+#endif
 
     gDPSetPrimColor((*gfxPtr)++, 0x00, 0x00, 255, 255, 255, 255);
     gDPSetTextureLUT((*gfxPtr)++, G_TT_RGBA16);
@@ -84,14 +106,14 @@ bool Message_DisplayText(Gfx** gfxPtr, u16* msgPtr, s32 xPos, s32 yPos, s32 len)
             case MSGCHAR_CRT:
             case MSGCHAR_CDN:
                 gDPSetPrimColor((*gfxPtr)++, 0x00, 0x00, 255, 255, 0, 255);
-                Message_DisplayChar(gfxPtr, msgPtr[i], xChar, yChar);
+                Message_DisplayTextChar(gfxPtr, msgPtr[i], xChar, yChar, nativeGlyphs);
                 xChar += 14;
                 print = true;
                 gDPSetPrimColor((*gfxPtr)++, 0x00, 0x00, 255, 255, 255, 255);
                 break;
             case MSGCHAR_SPC:
             default:
-                Message_DisplayChar(gfxPtr, msgPtr[i], xChar, yChar);
+                Message_DisplayTextChar(gfxPtr, msgPtr[i], xChar, yChar, nativeGlyphs);
                 xChar += 7;
                 print = true;
                 break;

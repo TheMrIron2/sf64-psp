@@ -157,6 +157,7 @@ typedef struct {
     int pretransformed;
     int pointFilter;
     PspGfxViewportPolicy viewport;
+    u8 compactModel;
 } PspGfxDrawState;
 
 typedef struct {
@@ -301,9 +302,46 @@ typedef struct {
 typedef struct {
     u32 ambient;
     u32 count;
+    u32 serial;
     int powered;
     PspGfxGuMeshLight lights[4];
 } PspGfxGuMeshLighting;
+
+typedef struct {
+    float u, v;
+    float x, y, z;
+} PspGfxGuPosUvVertex;
+
+typedef char PspGfxGuPosUvVertexLayoutCheck[(sizeof(PspGfxGuPosUvVertex) == 20 &&
+    offsetof(PspGfxGuPosUvVertex, x) == 8) ? 1 : -1];
+
+typedef struct {
+    u16 u, v;
+    u32 color;
+    s8 nx, ny, nz, pad;
+    s16 x, y, z, pad2;
+} PspGfxGuCompactLitVertex;
+
+typedef char PspGfxGuCompactLitVertexLayoutCheck[(sizeof(PspGfxGuCompactLitVertex) == 20 &&
+    offsetof(PspGfxGuCompactLitVertex, color) == 4 && offsetof(PspGfxGuCompactLitVertex, nx) == 8 &&
+    offsetof(PspGfxGuCompactLitVertex, x) == 12) ? 1 : -1];
+
+typedef struct {
+    u16 u, v;
+    s16 x, y, z;
+} PspGfxGuCompactPosUvVertex;
+
+typedef char PspGfxGuCompactPosUvVertexLayoutCheck[(sizeof(PspGfxGuCompactPosUvVertex) == 10 &&
+    offsetof(PspGfxGuCompactPosUvVertex, x) == 4) ? 1 : -1];
+
+typedef struct {
+    u16 u, v;
+    u32 color;
+    s16 x, y, z, pad;
+} PspGfxGuCompactColorVertex;
+
+typedef char PspGfxGuCompactColorVertexLayoutCheck[(sizeof(PspGfxGuCompactColorVertex) == 16 &&
+    offsetof(PspGfxGuCompactColorVertex, color) == 4 && offsetof(PspGfxGuCompactColorVertex, x) == 8) ? 1 : -1];
 
 typedef struct {
     float scaleS, scaleT, offsetS, offsetT;
@@ -311,13 +349,42 @@ typedef struct {
 
 // Each allocation starts one model instance shared by the following mesh spans
 void* PspGfxBackendGu_AllocateMeshVertices(u32 count, u32 draws, u32 vertexSize);
+void* PspGfxBackendGu_CopyVertices(const void* vertices, u32 bytes);
 int PspGfxBackendGu_BeginStaticMesh(u32 draws);
 int PspGfxBackendGu_MeshViewportSupported(PspGfxViewportPolicy policy);
+int PspGfxBackendGu_TerrainGuardLimits(PspGfxViewportPolicy policy, float side[2]);
+int PspGfxBackendGu_BeginTerrain(const PspGfxDrawState* state, const PspGfxGuMeshLighting* lighting,
+                                 const PspGfxGuMeshUv* uv);
+void PspGfxBackendGu_DrawTerrainStrip(const void* vertices, const u16* indices, u32 count, const float* modelview);
+void PspGfxBackendGu_DrawTerrainTriangles(const void* vertices, const u16* indices, u32 count, const float* modelview,
+                                          int cullBack);
+void PspGfxBackendGu_EndTerrain(void);
 int PspGfxBackendGu_MeshSideClipSupported(PspGfxViewportPolicy viewport);
 void PspGfxBackendGu_DrawMesh(const void* vertices, const u16* indices, u32 count,
                              const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,
                              const PspGfxGuMeshLighting* lighting, const PspGfxGuMeshUv* uv);
+int PspGfxBackendGu_BeginMeshDraw(const PspGfxDrawState* state, const float* modelview, int cullFront, int cullBack,
+                                  const PspGfxGuMeshLighting* lighting);
+void PspGfxBackendGu_DrawMeshSpan(const void* vertices, const u16* indices, u32 count, int flags,
+                                  const PspGfxDrawState* state, const PspGfxGuMeshUv* uv, int hasColor, u32 color);
+u32* PspGfxBackendGu_SetBone(u32 index, const float* matrix);
+extern u32* gPspGfxGuModelWords;
+extern u32 gPspGfxGuDraws;
+void PspGfxBackendGu_WriteWord(u32 word);
+u32* PspGfxBackendGu_ListPosition(void);
+void PspGfxBackendGu_BeginRun(void);
+// texture coordinates come from the normal until the end call
+u32* PspGfxBackendGu_BeginTexgen(const PspGfxDrawState* state, const float* matrix);
+void PspGfxBackendGu_EndTexgen(void);
+void PspGfxBackendGu_PatchMatrix(u32* words, const float* matrix, float depthBias, u32 command);
+void PspGfxBackendGu_CallRun(const u32* list, u32* end);
+void PspGfxBackendGu_DrawPersistentSprites(const PspGfxVertex* vertices, u32 vertexCount,
+                                           const PspGfxDrawState* state);
 void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);
+int PspGfxBackendGu_BeginHudSublist(void);
+int PspGfxBackendGu_EndHudSublist(void);
+void PspGfxBackendGu_AbortHudSublist(void);
+void PspGfxBackendGu_ReplayHudSublist(void);
 #endif
 
 #include "src/psp/gfx/gfx_psp_backend_impl.h"

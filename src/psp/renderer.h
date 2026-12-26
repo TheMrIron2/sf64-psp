@@ -4,6 +4,7 @@
 #include "PR/ultratypes.h"
 #include "PR/gbi.h"
 #include "sf64thread.h"
+#include "sf64dma.h"
 #include <n64psp/hud_types.h>
 
 #define PSP_RENDERER_DL_MARKER_MAGIC 0x50535200u /* "PSR" plus marker byte. */
@@ -86,6 +87,11 @@
 #define PSP_RENDERER_DL_RADAR_RANGE(pkt, count) \
     gDPNoOpTag((pkt), PSP_RENDERER_DL_RADAR_TAG | (u16)(count))
 
+#define PSP_RENDERER_DL_RADIO_GLYPH_TAG 0x00490000u
+#define PSP_RENDERER_RADIO_GLYPH_COUNT 96u
+#define PSP_RENDERER_DL_RADIO_GLYPH_MATCH(w0) \
+    ((u32)((w0) - PSP_RENDERER_DL_RADIO_GLYPH_TAG) < PSP_RENDERER_RADIO_GLYPH_COUNT)
+
 #define PSP_RENDERER_DL_OP_MTXF G_RESERVED0
 #define PSP_RENDERER_DL_OP_INVALIDATE_RGBA16 G_RESERVED1
 #define PSP_RENDERER_DL_MTXF(pkt, m, p) \
@@ -98,9 +104,16 @@
     gDma1p((pkt), G_DL, (list), (repeat) ? PSP_RENDERER_DL_REUSE_TEXTURE_TAG | (repeat) : 0, G_DL_PUSH)
 
 void PspRenderer_Init(void);
+int PspRenderer_UsesGu(void);
 void PspRenderer_LockTaskInputs(void);
 int PspRenderer_TaskInputsLocked(void);
+void PspRenderer_WaitTaskDrawn(void);
+u32 PspRenderer_GetTaskDrawUs(void);
 int PspRenderer_RenderGfxTask(SPTask* task, u32 taskIndex);
+// call after moving the vertices of a mesh listed in moved_vertices
+void PspRenderer_MeshMoved(const Gfx* list);
+// the scene whose files are loaded now
+void PspRenderer_SceneFiles(const Scene* scene);
 void PspRenderer_RecordSimulationTicks(u32 ticks);
 typedef float (*PspVisualSine)(float radians);
 PspVisualSine PspRenderer_GetVisualSine(void);

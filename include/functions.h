@@ -39,6 +39,17 @@ void PlayerShot_SpawnTorpedoTrail(f32 xPos, f32 yPos, f32 zPos);
 void PlayerShot_Initialize(PlayerShot*);
 void PlayerShot_EffectExplosionMark_Spawn(f32, f32, f32, f32, f32, f32, f32, f32, f32, s32, s32);
 void PlayerShot_UpdateAll(void);
+#ifdef TARGET_PSP
+// spawning an object marks its list so later shots in the same tick see it
+enum {
+    SHOT_TARGETS_EFFECTS = 1,
+    SHOT_TARGETS_ACTORS = 2,
+    SHOT_TARGETS_SCENERY = 4,
+    SHOT_TARGETS_SPRITES = 8,
+    SHOT_TARGETS_ALL = 15
+};
+extern u8 gShotTargetsStale;
+#endif
 void PlayerShot_DrawAll(void);
 
 // fox_bg
@@ -134,6 +145,9 @@ void Object_SetSfxSourceToPos(f32*, Vec3f*);
 void Object_UpdateSfxSource(f32*);
 void Object_SetSfxSourceToView(f32*, Vec3f*);
 void Display_SetSecondLight(Vec3f*);
+#ifdef TARGET_PSP
+bool Display_SphereHidden(Vec3f* viewPos, f32 reach);
+#endif
 bool func_edisplay_8005F9DC(Vec3f*);
 
 // fox_enmy

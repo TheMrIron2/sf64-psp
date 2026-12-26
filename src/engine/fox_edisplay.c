@@ -7,6 +7,7 @@
 #include "global.h"
 #include "src/psp/command_source.h"
 #ifdef TARGET_PSP
+#include <n64psp/trig.h>
 #include "src/psp/spectate.h"
 #endif
 #include "sf64object.h"
@@ -35,6 +36,9 @@
 #ifdef TARGET_PSP
 #include "src/psp/frame_interpolation.h"
 #include "src/psp/renderer.h"
+#if PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_titania.h"
+#endif
 extern int PspSettings_UseFastGraphics(void);
 #endif
 
@@ -990,6 +994,64 @@ void ItemMeteoWarp_Draw(ItemMeteoWarp* this) {
     gSPSetGeometryMode(gMasterDisp++, G_CULL_BACK | G_LIGHTING);
 }
 
+#ifdef TARGET_PSP
+// Test a sphere in view space against the widest supported view
+bool Display_SphereHidden(Vec3f* viewPos, f32 reach) {
+    static f32 fov;
+    static f32 slopeY;
+    f32 slopeX;
+    f32 depth = -viewPos->z;
+
+    // the view angle rarely changes and trigonometry is slow
+    if (fov != gFovY) {
+        f32 sn;
+        f32 cs;
+
+        fov = gFovY;
+        n64psp_sincosf(fov * 0.5f * M_DTOR, &sn, &cs);
+        slopeY = sn / cs;
+    }
+    slopeX = slopeY * (16.0f / 9.0f);
+    // allow for camera and object motion that replay interpolates
+    reach += 60.0f + fabsf(depth) * 0.08f;
+    return (depth < -reach) || (fabsf(viewPos->x) - depth * slopeX > reach * (1.0f + slopeX)) ||
+           (fabsf(viewPos->y) - depth * slopeY > reach * (1.0f + slopeY));
+}
+
+// Give the furthest a simple effect draws from its position or zero when unknown
+static f32 Effect_Reach(Effect* effect) {
+    switch (effect->obj.id) {
+        case OBJ_EFFECT_BUBBLE:
+        case OBJ_EFFECT_364:
+            return effect->scale2 * 45.0f;
+        case OBJ_EFFECT_ELECTRIC_ARC:
+            return effect->scale2 * 1300.0f;
+        default:
+            return 0.0f;
+    }
+}
+
+static bool Effect_SkipHidden(Effect* effect) {
+    Matrix view;
+    Vec3f origin = { 0.0f, 0.0f, 0.0f };
+    Vec3f viewPos;
+    f32 reach = Effect_Reach(effect);
+
+    if ((reach <= 0.0f) || (effect->info.unk_14 == -1)) {
+        return false;
+    }
+    view = *gGfxMatrix;
+    Matrix_Translate(&view, effect->obj.pos.x, effect->obj.pos.y, effect->obj.pos.z + gPathProgress, MTXF_APPLY);
+    Matrix_MultVec3f(&view, &origin, &viewPos);
+    if (!Display_SphereHidden(&viewPos, reach)) {
+        return false;
+    }
+    // the sound position still follows hidden effects
+    D_edisplay_801615F0 = view;
+    return true;
+}
+#endif
+
 void Object_SetMatrix(Object* obj, s32 drawType) {
     if (drawType == 2) {
         Matrix_Translate(gGfxMatrix, 0.0f, 0.0f, gPathProgress, MTXF_APPLY);
@@ -1346,25 +1408,110 @@ void Boss_Draw(Boss* this, s32 arg1) {
     }
 }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+static int psp_effect_batch_pass(const Effect* effect) {
+    switch (effect->obj.id) {
+        case OBJ_EFFECT_TANK_TRACKS:
+            return 0;
+        case OBJ_EFFECT_TI_DUST:
+            return 1;
+        case OBJ_EFFECT_FIRE_SMOKE_1:
+        case OBJ_EFFECT_FIRE_SMOKE_2:
+        case OBJ_EFFECT_FIRE_SMOKE_3:
+            return (gLevelType == LEVELTYPE_PLANET && (u32)effect->unk_4C < 21U) ? 2 : 4;
+        case OBJ_EFFECT_360:
+        case OBJ_EFFECT_361:
+        case OBJ_EFFECT_362:
+        case OBJ_EFFECT_365:
+        case OBJ_EFFECT_SMOKE_1:
+            return 2;
+        case OBJ_EFFECT_SMOKE_2:
+            return effect->alpha != 0 ? 2 : 4;
+        case OBJ_EFFECT_CLOUDS:
+            return 3;
+        default:
+            return 4;
+    }
+}
+
+static int psp_effect_is_batched(const Effect* effect) {
+    return PspTitaniaDust_Enabled() && psp_effect_batch_pass(effect) < 4;
+}
+#endif
+
 void Effect_DrawOnRails(Effect* this, s32 arg1) {
     if ((arg1 < 0) && (this->obj.pos.y < 7.0f)) {
         return;
     }
+#ifdef TARGET_PSP
+    if (Effect_SkipHidden(this)) {
+        return;
+    }
+#endif
 
     if ((this->obj.id == OBJ_EFFECT_ENEMY_LASER) || (this->obj.id == OBJ_EFFECT_369)) {
         ObjSpecial_SetMatrix(&this->obj, this->orient.x, this->orient.y, this->orient.z, 0);
     } else if (this->info.unk_14 == -1) {
         this->obj.pos.y += gCameraShakeY;
-        Object_SetMatrix(&this->obj, 0);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+        if (psp_effect_is_batched(this)) {
+            Boss_SetMatrix(&this->obj, 0);
+        } else
+#endif
+        {
+            Object_SetMatrix(&this->obj, 0);
+        }
         this->obj.pos.y -= gCameraShakeY;
     } else {
-        Object_SetMatrix(&this->obj, 0);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+        if (psp_effect_is_batched(this)) {
+            Boss_SetMatrix(&this->obj, 0);
+        } else
+#endif
+        {
+            Object_SetMatrix(&this->obj, 0);
+        }
     }
 
     if (this->info.draw != NULL) {
         this->info.draw(&this->obj);
     }
 }
+
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+// Both draws load a scaled matrix before their first triangle
+static bool psp_draw_macbeth_effect(Effect* effect, s32 direction, bool debrisRun) {
+    if (effect->obj.id == OBJ_EFFECT_357 && effect->alpha == 0 && effect->info.unk_14 != -1 &&
+        effect->info.draw == (ObjectFunc) Effect_Effect357_Draw) {
+        if (!debrisRun) {
+            RCP_SetupDL(&gMasterDisp, SETUPDL_29);
+        }
+        Boss_SetMatrix(&effect->obj, 0);
+        Graphics_SetScaleMtx(effect->scale2);
+        if (effect->index & 1) {
+            gSPDisplayList(gMasterDisp++, aDebris1DL);
+        } else {
+            gSPDisplayList(gMasterDisp++, aDebris2DL);
+        }
+        return true;
+    }
+
+    if (Effect_SkipHidden(effect)) {
+        return debrisRun;
+    }
+    if (debrisRun) {
+        RCP_SetupDL(&gMasterDisp, SETUPDL_64);
+    }
+    if (effect->obj.id == OBJ_EFFECT_ELECTRIC_ARC && effect->info.unk_14 != -1 &&
+        effect->info.draw == (ObjectFunc) Effect_ElectricArc_Draw) {
+        Boss_SetMatrix(&effect->obj, 0);
+        Effect_ElectricArc_Draw(effect);
+    } else {
+        Effect_DrawOnRails(effect, direction);
+    }
+    return false;
+}
+#endif
 
 void Effect_DrawAllRange(Effect* this) {
     Vec3f src = { 0.0f, 0.0f, 0.0f };
@@ -1394,7 +1541,12 @@ void Effect_DrawAllRange(Effect* this) {
                     Matrix_RotateY(gGfxMatrix, this->obj.rot.y * M_DTOR, MTXF_APPLY);
                     Matrix_RotateX(gGfxMatrix, this->obj.rot.x * M_DTOR, MTXF_APPLY);
                     Matrix_RotateZ(gGfxMatrix, this->obj.rot.z * M_DTOR, MTXF_APPLY);
-                    Matrix_SetGfxMtx(&gMasterDisp);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+                    if (!psp_effect_is_batched(this))
+#endif
+                    {
+                        Matrix_SetGfxMtx(&gMasterDisp);
+                    }
                     this->info.draw(&this->obj);
                 }
                 drawn = true;
@@ -1967,6 +2119,61 @@ void Effect_DrawAll(s32 arg0) {
 
     RCP_SetupDL(&gMasterDisp, SETUPDL_64);
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (PspTitaniaDust_Enabled()) {
+        u8 buckets[5][ARRAY_COUNT(gEffects)];
+        u8 counts[5] = { 0, 0, 0, 0, 0 };
+        s32 pass, slot;
+        bool macbeth = gCurrentLevel == LEVEL_MACBETH && arg0 > 0;
+        bool debrisRun = false;
+
+        // Bucket batched effects so identical sprites form contiguous runs
+        for (i = 0, effect = &gEffects[0]; i < ARRAY_COUNT(gEffects); i++, effect++) {
+            if (effect->obj.status >= OBJ_ACTIVE) {
+                s32 bucket = psp_effect_batch_pass(effect);
+
+                buckets[bucket][counts[bucket]++] = (u8)i;
+            }
+        }
+        for (pass = 0; pass < 5; pass++) {
+            for (slot = 0; slot < counts[pass]; slot++) {
+                i = buckets[pass][slot];
+                effect = &gEffects[i];
+                PSP_EFFECT_TYPE_MARK(gMasterDisp++, effect->obj.id);
+                PspFrameInterpolation_SetMatrixIdentity(&effect->obj);
+                if (effect->info.unk_14 == 1) {
+                    effect->obj.rot.y = RAD_TO_DEG(-gPlayer[gPlayerNum].camYaw);
+                    effect->obj.rot.x = RAD_TO_DEG(gPlayer[gPlayerNum].camPitch);
+                }
+
+                if (gLevelMode == LEVELMODE_ALL_RANGE) {
+                    Matrix_Push(&gGfxMatrix);
+                    Effect_DrawAllRange(effect);
+                    Matrix_Pop(&gGfxMatrix);
+                } else {
+                    Matrix_Push(&gGfxMatrix);
+                    if (macbeth) {
+                        debrisRun = psp_draw_macbeth_effect(effect, arg0, debrisRun);
+                    } else {
+                        Effect_DrawOnRails(effect, arg0);
+                    }
+                    Matrix_Pop(&gGfxMatrix);
+                    Object_UpdateSfxSource(effect->sfxSource);
+                    if (effect->obj.id == OBJ_EFFECT_FLAME_PILLAR) {
+                        Matrix_Push(&gGfxMatrix);
+                        Object_DrawShadow(i, &effect->obj);
+                        Matrix_Pop(&gGfxMatrix);
+                    }
+                }
+                PSP_EFFECT_TYPE_MARK(gMasterDisp++, PSP_EFFECT_TYPE_END);
+            }
+            if (debrisRun) {
+                RCP_SetupDL(&gMasterDisp, SETUPDL_64);
+                debrisRun = false;
+            }
+        }
+    } else
+#endif
     for (i = 0, effect = &gEffects[0]; i < ARRAY_COUNT(gEffects); i++, effect++) {
         if (effect->obj.status >= OBJ_ACTIVE) {
             PSP_EFFECT_TYPE_MARK(gMasterDisp++, effect->obj.id);
