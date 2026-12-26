@@ -716,6 +716,18 @@ $(BUILD_DIR)/%.o: %.c Makefile src/psp/sources.mk $(COMPILE_FLAGS_STAMP)
 	$(call print,Compiling:,$<,$@)
 	$(V)$(CC) -c $(CFLAGS) $(source_warning_flags) -I$(dir $*) -o $@ $<
 
+ifeq ($(VERSION),us)
+$(BUILD_DIR)/ast_radio_psp.c: src/assets/ast_radio/ast_radio.c src/psp/radio_dialogue.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) src/psp/radio_dialogue.py $< $@
+
+$(BUILD_DIR)/src/assets/ast_radio/ast_radio.o: $(BUILD_DIR)/ast_radio_psp.c src/psp/button_prompts.h Makefile \
+    src/psp/sources.mk $(COMPILE_FLAGS_STAMP)
+	@mkdir -p $(dir $@)
+	$(call print,Compiling:,$<,$@)
+	$(V)$(CC) -c $(CFLAGS) $(source_warning_flags) -Isrc/assets/ast_radio/ -MMD -MP -MF $(@:.o=.d) -o $@ $<
+endif
+
 PSP_AUDIO_BANKS := baserom/audio_table.us.rev1.bin baserom/audio_bank.us.rev1.bin
 $(BUILD_DIR)/audio_pcm.inc: src/psp/audio_banks.py src/psp/audio_priority.txt src/audio/audio_tables.c $(PSP_AUDIO_BANKS)
 	@mkdir -p $(@D)
@@ -732,6 +744,8 @@ $(BUILD_DIR)/src/libultra/libc/string.o: lib/n64psp/include/n64psp/detail/memory
 
 $(BUILD_DIR)/src/psp/hw_counter_profile.o: src/psp/hw_counter_profile.h src/psp/texture_attribution.h src/psp/texture_attribution.inc.c
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_gu_texture.o: src/psp/texture_attribution.h
+$(BUILD_DIR)/src/psp/button_prompts.o $(BUILD_DIR)/src/engine/fox_hud.o \
+    $(BUILD_DIR)/src/engine/fox_message.o $(BUILD_DIR)/src/overlays/ovl_menu/fox_option.o: src/psp/button_prompts.h
 $(BUILD_DIR)/src/engine/fox_bg.o: src/psp/command_source.h src/psp/zoness_water_rebatch.h src/psp/zoness_water_cull.h
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: src/psp/hw_counter_profile.h src/psp/zoness_water_cull.h
 $(BUILD_DIR)/src/psp/gfx/gfx_psp_dl.o: src/psp/gfx/gfx_psp_titania.h src/psp/gfx/gfx_psp_titania.inc.c src/psp/gfx/gfx_psp_titania_dust.inc.c

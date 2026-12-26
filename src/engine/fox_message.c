@@ -1,4 +1,7 @@
 #include "global.h"
+#ifdef TARGET_PSP
+#include "src/psp/button_prompts.h"
+#endif
 #if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
 #include "src/psp/renderer.h"
 #endif
@@ -101,6 +104,15 @@ bool Message_DisplayText(Gfx** gfxPtr, u16* msgPtr, s32 xPos, s32 yPos, s32 len)
                 xChar = xPos;
                 yChar += 13;
                 break;
+#ifdef TARGET_PSP
+            case PSP_BUTTON_PROMPT_MSG_BASE ... PSP_BUTTON_PROMPT_MSG_BASE + PSP_BUTTON_PROMPT_COUNT - 1:
+                gDPSetTextureLUT((*gfxPtr)++, G_TT_NONE);
+                PspButtonPrompt_DrawSized(gfxPtr, msgPtr[i] - PSP_BUTTON_PROMPT_MSG_BASE, xChar, yChar, 13.0f);
+                gDPSetTextureLUT((*gfxPtr)++, G_TT_RGBA16);
+                xChar += 14;
+                print = true;
+                break;
+#endif
             case MSGCHAR_CLF:
             case MSGCHAR_CUP:
             case MSGCHAR_CRT:

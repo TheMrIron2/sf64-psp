@@ -2,6 +2,7 @@
 #include "fox_hud.h"
 #include "prevent_bss_reordering.h"
 #ifdef TARGET_PSP
+#include "src/psp/button_prompts.h"
 #include "src/psp/display.h"
 #include "src/psp/renderer.h"
 #include "src/psp/spectate.h"
@@ -331,7 +332,12 @@ void HUD_RadarWindowFrame_Draw(f32 xPos, f32 yPos, f32 xScale, f32 yScale) {
 }
 
 void HUD_IncomingMsgButton_Draw(f32 xPos, f32 yPos) {
+#ifdef TARGET_PSP
+    RCP_SetupDL(&gMasterDisp, SETUPDL_83);
+    PspButtonPrompt_Draw(&gMasterDisp, PSP_BUTTON_PROMPT_DPAD_RIGHT, xPos, yPos + 5.0f);
+#else
     Lib_TextureRect_CI4(&gMasterDisp, aIncomingMsgButtonTex, aIncomingMsgButtonTLUT, 16, 26, xPos, yPos, 1.0f, 1.0f);
+#endif
 }
 
 void HUD_IncomingMsgSignal1_Draw(f32 xPos, f32 yPos) {

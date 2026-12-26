@@ -9,6 +9,7 @@
 #include "global.h"
 
 #ifdef TARGET_PSP
+#include "src/psp/button_prompts.h"
 #include "src/psp/display.h"
 #include "src/psp/menu.h"
 #include "src/psp/spectate.h"
@@ -1503,6 +1504,16 @@ void Option_Sound_SetVolumeLevels(void) {
     }
 }
 
+#ifdef TARGET_PSP
+static void Option_PspButtonPrompt_Draw(PspButtonPrompt button, s32 centerX, s32 textY, char* label) {
+    s32 labelOffset = PSP_BUTTON_PROMPT_SIZE + 4;
+    s32 x = centerX - (labelOffset + Graphics_GetSmallTextWidth(label)) / 2;
+
+    PspButtonPrompt_Draw(&gMasterDisp, button, x, textY - 4);
+    Graphics_DisplaySmallWord(x + labelOffset, textY, label);
+}
+#endif
+
 void Option_Sound_Draw(void) {
     s32 i;
     s32 colorGB;
@@ -1526,7 +1537,11 @@ void Option_Sound_Draw(void) {
 
     RCP_SetupDL(&gMasterDisp, SETUPDL_83);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+#ifdef TARGET_PSP
+    Option_PspButtonPrompt_Draw(PSP_BUTTON_PROMPT_R, (s32)D_menu_801AEFA8[1] + 56, (s32)D_menu_801AEFD4[1], "TEST");
+#else
     Lib_TextureRect_IA8(&gMasterDisp, aOptPressRToTestTex, 112, 13, D_menu_801AEFA8[1], D_menu_801AEFD4[1], 1.0f, 1.0f);
+#endif
 
     for (i = 0; i < 4; i++) {
         if (D_menu_801B9288 == i) {
@@ -1576,7 +1591,11 @@ void Option_Sound_Draw(void) {
             break;
     }
 
+#ifdef TARGET_PSP
+    Option_PspButtonPrompt_Draw(PSP_BUTTON_PROMPT_CIRCLE, 214, 213, "CANCEL");
+#else
     Lib_TextureRect_IA8(&gMasterDisp, aBtoCancelTex, 96, 10, 166.0f, 213.0f, 1.0f, 1.0f);
+#endif
 
     for (i = 0; i < ARRAY_COUNT(D_menu_801AEAA0); i++) {
         Option_DrawCardLabel(D_menu_801AEAA0[i]);
@@ -3521,8 +3540,13 @@ void Option_VsSelectionArrows_Draw(f32 xPos, f32 yPos, f32 offset, s32 r, s32 g,
 void Option_AcceptCancel_Draw(void) {
     RCP_SetupDL(&gMasterDisp, SETUPDL_83);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+#ifdef TARGET_PSP
+    Option_PspButtonPrompt_Draw(PSP_BUTTON_PROMPT_CROSS, 110, 213, "CONFIRM");
+    Option_PspButtonPrompt_Draw(PSP_BUTTON_PROMPT_CIRCLE, 214, 213, "CANCEL");
+#else
     Lib_TextureRect_IA8(&gMasterDisp, aAtoConfirmTex, 96, 10, 62.0f, 213.0f, 1.0f, 1.0f);
     Lib_TextureRect_IA8(&gMasterDisp, aBtoCancelTex, 96, 10, 166.0f, 213.0f, 1.0f, 1.0f);
+#endif
 }
 
 void Option_VsBackToSubMenu(OptionId menuEntryState) {

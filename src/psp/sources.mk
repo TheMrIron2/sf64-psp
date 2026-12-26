@@ -25,6 +25,7 @@ endif
 PSP_RENDERER_C_FILES := \
     src/psp/display.c \
     src/psp/settings.c \
+    src/psp/button_prompts.c \
     src/psp/aquas_particles_emit.c \
     src/psp/dl_tidy.c \
     src/psp/menu.c \
