@@ -379,6 +379,9 @@ void Game_Update(void) {
     s32 fullViewSlot = -1;
     u8 partialFill;
     u8 soundMode;
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+    bool cacheHud;
+#endif
 
     PSP_TRACE("game update: set state");
 #ifdef TARGET_PSP
@@ -662,11 +665,17 @@ void Game_Update(void) {
 
         if (gCamCount == 1) {
             PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_HUD);
+        }
 #if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+        cacheHud = (gCamCount == 1) || (gCamCount == 4 && fullViewSlot < 0 && gVersusMode &&
+                                      gVsViewScale == 1.5f && gDrawMode == DRAW_PLAY);
+        if (cacheHud) {
             gMasterDisp->words.w0 = PSP_HUD_SUBLIST_BEGIN;
             gMasterDisp->words.w1 = 0;
             gMasterDisp++;
+        }
 #endif
+        if (gCamCount == 1) {
             Graphics_FillRectangle(&gMasterDisp, 0, 0, SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1, gPlayerGlareReds[0],
                                    gPlayerGlareGreens[0], gPlayerGlareBlues[0], gPlayerGlareAlphas[0]);
             if ((gDrawMode == DRAW_PLAY) || (gDrawMode == DRAW_ENDING)) {
@@ -720,7 +729,7 @@ void Game_Update(void) {
                                    gFillScreenGreen, gFillScreenBlue, gFillScreenAlpha);
         }
 #if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
-        if (gCamCount == 1) {
+        if (cacheHud) {
             gMasterDisp->words.w0 = PSP_HUD_SUBLIST_END;
             gMasterDisp->words.w1 = 0;
             gMasterDisp++;

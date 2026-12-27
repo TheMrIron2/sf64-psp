@@ -571,6 +571,9 @@ static __attribute__((noinline)) const Gfx* psp_hud_sublist_begin(PspGfxDlContex
         sHudSublistState.widescreen == widescreen && sHudSublistState.quality == quality &&
         sHudSublistState.startPc == pc) {
         PspGfxBackendGu_ReplayHudSublist();
+#if PROFILE_CENSUS
+        if (ctx->censusSawClippedQuadrant) ctx->censusQuadrantHudReplays++;
+#endif
         ctx->hudWidgetActive = 0;
         ctx->hudCanvasScaleX = 1.0f;
         ctx->uiLayout = PSP_GFX_DL_UI_LAYOUT_AUTO;

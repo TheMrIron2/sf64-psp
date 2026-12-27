@@ -432,6 +432,9 @@ static __attribute__((noinline)) u32 chain_draw_copies(PspGfxDlContext* ctx, con
     }
     if (out) PspGfxBackendGu_DrawReservedTriangles(&reservation, out - reservation.vertices, state);
     sRun.meshDraws += gPspGfxGuDraws - before;
+#if PROFILE_CENSUS
+    if (ctx->clippedQuadrant) ctx->censusQuadrantChainDraws += gPspGfxGuDraws - before;
+#endif
     return handled;
 }
 
@@ -446,6 +449,7 @@ static __attribute__((noinline)) u32 chain_draw_copies(PspGfxDlContext* ctx, con
         retained_apply_fog(ctx, &state); \
         state.projectionMatrix = &ctx->projection[0][0]; \
         state.projectionSerial = ctx->projectionSerial; \
+        if (ctx->clippedQuadrant) psp_gfx_dl_apply_rsp_viewport(ctx, &state); \
     }
 
 // starts at a pair or at a mesh whose matrix is already loaded
@@ -488,7 +492,7 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
     if (!ctx->hasProjection || !ctx->textureEnabled ||
         (callerTexgen && (!(geometry & G_LIGHTING) || (texgenLinear && !PspSettings_UseFastGraphics()))) ||
         !psp_gfx_dl_retained_depth_allowed(ctx) || (geometry & G_CULL_BOTH) == G_CULL_BOTH ||
-        psp_gfx_dl_has_subviewport(ctx) ||
+        (psp_gfx_dl_has_subviewport(ctx) && !ctx->clippedQuadrant) ||
         ctx->hudCanvasScaleX != 1.0f) {
         return NULL;
     }
@@ -701,6 +705,9 @@ static __attribute__((noinline)) const Gfx* psp_gfx_dl_retained_chain(PspGfxDlCo
                                                  key.kind == CHAIN_POS_UV, color);
                 }
                 sRun.meshDraws += gPspGfxGuDraws - before;
+#if PROFILE_CENSUS
+                if (ctx->clippedQuadrant) ctx->censusQuadrantChainDraws += gPspGfxGuDraws - before;
+#endif
             }
         }
         if (leaf->exit) exitCount = chain_queue_exit(ctx, exits, exitCount, leaf->exit);

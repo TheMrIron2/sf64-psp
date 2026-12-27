@@ -1302,6 +1302,61 @@ captures separately: in Bolse, phase instrumentation raised mean task time
 from about 14.4 ms to 26.6 ms while still providing useful simulation and
 render-only counts.
 
+Two solo split-screen Versus captures on 27 December averaged 32.06 and
+31.77 ms per graphics task in the phase build. The regular GU Fast build at
+333 MHz was reported at 10–15 ms after restarting. The phase build uses the
+default link layout and disables GU scratchpad routing. Both captures also
+recorded zero component markers, leaving all render cost unattributed to
+individual scene components. Use `PROFILE_CENSUS=1` for the solo and hosted
+timing comparison. With dispatch counting and phase profiling disabled, the
+coarse census retains the production layout and records simulation, frontend,
+submission and presentation intervals.
+
+The 27 December solo census recorded 1,095 presentations over an 18.3-second
+closed-menu window at 480 × 272 and 333 MHz with GU and Async audio requested.
+It delivered 59.7 FPS, with graphics work averaging 14.40 ms and reaching
+15.98 ms at the 95th percentile. The capture has one gameplay window and
+does not identify the room lifecycle state, so the slowdown after hosting
+still needs a paired capture. The census and phase profiler now share the
+`ms0:/PSP/GAME/SF64PROFILE` output directory, with `ef0:` and `host0:`
+fallbacks.
+
+Settled split-screen quadrants can use retained mesh chains and the wider
+retained clipping range when the active scissor stays inside the projected
+quadrant. The GE receives the RSP viewport transform before the mesh draws.
+At eight times the camera clip extent, each supported PSP display mode still
+places the geometry inside the GE coordinate range. The split-screen opening
+transition keeps its previous clipping. The post-world Versus HUD uses the
+same per-task replay cache as campaign HUD drawing after the view settles.
+
+For a hardware comparison, capture the same Corneria Point Match route on
+the same PSP at 333 MHz, 480 × 272, GU Fast and 60 FPS presentation. Use the
+previous coarse census build and the split-screen candidate. Compare
+closed-menu frontend timings and missed presentation deadlines. Candidate
+census rows with `kind=10` give newly emitted quadrant chain draws, standalone
+retained draws and HUD sublist replays in columns `a`, `b` and `c`. Geometry
+replayed through a recorded run is already in the GE list and does not add
+to the emitted draw counters. Check the match opening, quadrant borders,
+ground at the edges of a turn, HUD, pause and results in 16:9 and 4:3.
+
+The 27 December Corneria Point Match captures in
+`SF64PROFILE/ADHOC-27DEC2026/fastpaths` confirmed that both mesh paths ran
+on every presented gameplay frame. In the 333 MHz run, the frontend
+averaged 7.71 ms over 949 presentations, down from 14.31 ms in the earlier
+1,095-presentation baseline. The runs used different gameplay windows. A
+13-second comparison from each capture's first gameplay presentation measured
+13.98 and 7.73 ms respectively. The 222 MHz run averaged 12.90 ms over 826
+presentations, delivered 59.80 FPS and missed two presentation deadlines.
+Its 95th percentile graphics time was 16.11 ms and its 95th percentile
+presentation completion interval was 20.22 ms. Both candidate runs maintained
+the 30 Hz simulation cadence without a missed simulation deadline.
+
+The original HUD counter checked the active scissor at replay time, after
+Versus had restored the full-screen scissor. Its zero counts do not measure
+HUD cache use. The counter now remembers whether the task visited a clipped
+quadrant. The mesh counts and timings from the original captures remain
+usable.
+
 The Bolse reference measured about 1.24 ms/task of retained vertex preparation
 with about 15 admissions per task. Even eliminating all measured preparation
 would miss the 2 ms architecture gate, so this evidence did not justify a

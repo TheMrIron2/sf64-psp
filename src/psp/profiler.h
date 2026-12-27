@@ -3,6 +3,10 @@
 
 #include "PR/ultratypes.h"
 
+#if PROFILE_GPROF || PROFILE_PHASES || PROFILE_CENSUS
+const char* PspProfiler_GetOutputDir(void);
+#endif
+
 #ifndef PROFILE_COMPONENTS
 #define PROFILE_COMPONENTS 0
 #endif

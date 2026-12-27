@@ -8,6 +8,7 @@
 #include "src/psp/gfx/gfx_psp_color.h"
 #include "src/psp/gfx/gfx_psp_seams.h"
 #include "src/psp/display.h"
+#include "src/psp/gu_census.h"
 #include "src/psp/hw_counter_profile.h"
 #include "src/psp/platform.h"
 #include "src/psp/profiler.h"
@@ -418,6 +419,14 @@ typedef struct {
     s16 viewportScaleY;
     s16 viewportTransX;
     s16 viewportTransY;
+#if PSP_GFX_BACKEND_GU
+    u16 scissorLeft, scissorTop, scissorRight, scissorBottom;
+    u8 clippedQuadrant;
+#if PROFILE_CENSUS
+    u32 censusQuadrantChainDraws, censusQuadrantMeshDraws, censusQuadrantHudReplays;
+    u8 censusSawClippedQuadrant;
+#endif
+#endif
     float minX;
     float minY;
     float minZ;
@@ -2359,6 +2368,23 @@ static u32 psp_gfx_dl_batch_owner_component(const PspGfxDlContext* ctx) {
 
 static void psp_gfx_dl_pool_drain(PspGfxDlContext* ctx, PspProfileFlushReason reason);
 
+#if PSP_GFX_BACKEND_GU
+static void psp_gfx_dl_update_clipped_quadrant(PspGfxDlContext* ctx) {
+    int x = ctx->viewportTransX;
+    int y = ctx->viewportTransY;
+
+    // a settled quadrant stays within the ge guard band at eight times its clip extent
+    ctx->clippedQuadrant = ctx->viewportScaleX == SCREEN_WIDTH && ctx->viewportScaleY == SCREEN_HEIGHT &&
+        (x == SCREEN_WIDTH || x == 3 * SCREEN_WIDTH) && (y == SCREEN_HEIGHT || y == 3 * SCREEN_HEIGHT) &&
+        ctx->scissorLeft >= x - SCREEN_WIDTH && ctx->scissorRight <= x + SCREEN_WIDTH &&
+        ctx->scissorTop >= y - SCREEN_HEIGHT && ctx->scissorBottom <= y + SCREEN_HEIGHT &&
+        ctx->scissorLeft < ctx->scissorRight && ctx->scissorTop < ctx->scissorBottom;
+#if PROFILE_CENSUS
+    ctx->censusSawClippedQuadrant |= ctx->clippedQuadrant;
+#endif
+}
+#endif
+
 static void psp_gfx_dl_handle_movemem(PspGfxDlContext* ctx, const Gfx* gfx) {
     u32 index = (gfx->words.w0 >> 16) & 0xFF;
     const Vp* viewport;
@@ -2377,6 +2403,10 @@ static void psp_gfx_dl_handle_movemem(PspGfxDlContext* ctx, const Gfx* gfx) {
         ctx->viewportScaleY = viewport->vp.vscale[1];
         ctx->viewportTransX = viewport->vp.vtrans[0];
         ctx->viewportTransY = viewport->vp.vtrans[1];
+#if PSP_GFX_BACKEND_GU
+        psp_gfx_dl_update_clipped_quadrant(ctx);
+        RUNS_MIXED();
+#endif
         return;
     }
 
@@ -5695,6 +5725,13 @@ static void psp_gfx_dl_handle_set_scissor(PspGfxDlContext* ctx, const Gfx* gfx) 
 
     psp_gfx_dl_flush_all(ctx, PSP_PROFILE_FLUSH_RENDER_STATE_CHANGE);
     PspGfxBackend_SetScissor(ulx, uly, lrx, lry);
+#if PSP_GFX_BACKEND_GU
+    ctx->scissorLeft = (gfx->words.w0 >> 12) & 0xFFF;
+    ctx->scissorTop = gfx->words.w0 & 0xFFF;
+    ctx->scissorRight = (gfx->words.w1 >> 12) & 0xFFF;
+    ctx->scissorBottom = gfx->words.w1 & 0xFFF;
+    psp_gfx_dl_update_clipped_quadrant(ctx);
+#endif
 }
 
 static void psp_gfx_dl_handle_set_fog_color(PspGfxDlContext* ctx, const Gfx* gfx) {
@@ -8065,6 +8102,12 @@ int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats) {
     psp_gfx_dl_flush_all(ctx, PSP_PROFILE_FLUSH_END_OF_TASK);
 #ifdef WORLD_GE_WIDE
     if (gPaceActive) Pace_TitaniaSourcesEnd();
+#endif
+#if PSP_GFX_BACKEND_GU && PROFILE_CENSUS
+    if (ctx->censusQuadrantChainDraws || ctx->censusQuadrantMeshDraws || ctx->censusQuadrantHudReplays) {
+        PspCensus_Event(10, ctx->censusQuadrantChainDraws, ctx->censusQuadrantMeshDraws,
+                        ctx->censusQuadrantHudReplays, 0, 0, 0, 0, 0);
+    }
 #endif
     PspGfxBackend_ClearScissor();
     PspProfiler_PhaseEnd(PSP_PROFILE_PHASE_DL_TRAVERSAL);

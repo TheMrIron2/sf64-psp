@@ -1329,6 +1329,9 @@ static __attribute__((noinline)) void psp_gfx_dl_retained_draw(
     sPartialActive = NULL;
 
     sRun.meshDraws += gPspGfxGuDraws - drawsBefore;
+#if PROFILE_CENSUS
+    if (ctx->clippedQuadrant) ctx->censusQuadrantMeshDraws += gPspGfxGuDraws - drawsBefore;
+#endif
     if (skippedMaterial && !texturePrefix && program->hasExitMaterial) {
         psp_gfx_dl_retained_material(ctx, &program->exitMaterial);
     }
@@ -1439,8 +1442,7 @@ static __attribute__((noinline)) int psp_gfx_dl_retained_dispatch(PspGfxDlContex
     }
 
     viewport = psp_gfx_dl_resolve_viewport(ctx, NULL, 0, &ctx->projection[0][0]);
-    // Eight times the full world viewport half extent stays inside the GE 0..4096 guard band
-    sideClipOk = !psp_gfx_dl_has_subviewport(ctx) && ctx->hudCanvasScaleX == 1.0f &&
+    sideClipOk = (!psp_gfx_dl_has_subviewport(ctx) || ctx->clippedQuadrant) && ctx->hudCanvasScaleX == 1.0f &&
         PspGfxBackendGu_MeshSideClipSupported(viewport);
     boundsResult = psp_gfx_dl_retained_classify_bounds(program->boundsCenter, program->boundsExtent, drawModelview,
                                                        (const n64psp_mat4f*) ctx->projection,
