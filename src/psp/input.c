@@ -2,7 +2,9 @@
 #include <pspctrl.h>
 
 #include <pspkernel.h>
+#include "controller_stick.h"
 #include "src/psp/input.h"
+#include "src/psp/input_stick.h"
 #include "src/psp/menu.h"
 
 static OSContPad sPad;
@@ -34,42 +36,14 @@ const PspInputBinding* PspInput_GetBindings(int* count) {
     return sBindings;
 }
 
-static s8 psp_input_scale_axis(u8 value, int invert) {
-    s32 centered = (s32) value - 128;
-    s32 scaled;
+static u16 psp_input_map_buttons(u32 buttons) {
+    u16 mapped = 0;
+    unsigned i;
 
-    if (centered < 0) {
-        scaled = (centered * 80) / 128;
-    } else {
-        scaled = (centered * 80) / 127;
+    for (i = 0; i < sizeof(sBindings) / sizeof(sBindings[0]); i++) {
+        if (buttons & sBindings[i].pspMask) mapped |= sBindings[i].n64Mask;
     }
-
-    if (invert) {
-        scaled = -scaled;
-    }
-
-    if (scaled < -80) {
-        scaled = -80;
-    } else if (scaled > 80) {
-        scaled = 80;
-    }
-    return (s8) scaled;
-}
-
-static void psp_input_map_buttons(const SceCtrlData* in, OSContPad* out) {
-    const u32 buttons = in->Buttons;
-
-    out->button = 0;
-    out->stick_x = psp_input_scale_axis(in->Lx, 0);
-    out->stick_y = psp_input_scale_axis(in->Ly, 1);
-    out->errno = 0;
-
-    {
-        unsigned i;
-        for (i = 0; i < sizeof(sBindings) / sizeof(sBindings[0]); i++) {
-            if (buttons & sBindings[i].pspMask) out->button |= sBindings[i].n64Mask;
-        }
-    }
+    return mapped;
 }
 
 void PspInput_Init(void) {
@@ -114,12 +88,17 @@ void PspInput_Update(void) {
         sCaptureFired = 0;
     }
 #endif
-    if (!PspMenu_IsOpen() && !sReleaseGate) psp_input_map_buttons(&pad, &mapped);
     sReleaseReady = 0;
-    if (sReleaseGate && !PspMenu_IsOpen() && pad.Buttons == 0) {
-        s8 x = psp_input_scale_axis(pad.Lx, 0);
-        s8 y = psp_input_scale_axis(pad.Ly, 0);
-        sReleaseReady = x >= -16 && x <= 16 && y >= -16 && y <= 16;
+    if (!PspMenu_IsOpen()) {
+        s8 stickX, stickY;
+        PspInput_MapStick(pad.Lx, pad.Ly, &stickX, &stickY);
+        if (!sReleaseGate) {
+            mapped.button = psp_input_map_buttons(pad.Buttons);
+            mapped.stick_x = stickX;
+            mapped.stick_y = stickY;
+        } else if (pad.Buttons == 0) {
+            sReleaseReady = Controller_ApplyStickDeadZone(stickX) == 0 && Controller_ApplyStickDeadZone(stickY) == 0;
+        }
     }
     lock = sceKernelCpuSuspendIntr();
     sPad = mapped;
