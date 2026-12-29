@@ -71,6 +71,36 @@ s32 D_800D4A98 = 0;
 bool sStartVsHurryBgm = false;
 bool sVsHurryBgmPlaying = false;
 
+#ifdef TARGET_PSP
+void Versus_GetResults(PspVersusResults* results) {
+    results->bannerX = D_801787C0;
+    results->bannerScale = D_801787C8;
+    results->upperPanelScale = D_801787CC;
+    results->lowerPanelScale = D_801787D0;
+    results->menuAlpha = D_801787AC;
+    results->pointsShown = D_801787B8;
+    memcpy(results->scoresShown, D_80178838, sizeof(results->scoresShown));
+    results->totalScore = D_800D4A94;
+    results->scoreFlash = D_800D4A98 & 0x20;
+    results->menuOption = sVsMatchMenuOption;
+    results->wipeFrame = D_80178830;
+}
+
+void Versus_ApplyResults(const PspVersusResults* results) {
+    D_801787C0 = results->bannerX;
+    D_801787C8 = results->bannerScale;
+    D_801787CC = results->upperPanelScale;
+    D_801787D0 = results->lowerPanelScale;
+    D_801787AC = results->menuAlpha;
+    D_801787B8 = results->pointsShown;
+    memcpy(D_80178838, results->scoresShown, sizeof(results->scoresShown));
+    D_800D4A94 = results->totalScore;
+    D_800D4A98 = results->scoreFlash;
+    sVsMatchMenuOption = results->menuOption;
+    D_80178830 = results->wipeFrame;
+}
+#endif
+
 void Versus_Exit(void) {
     s32 i;
 
@@ -1168,7 +1198,7 @@ s32 func_versus_800C04DC(f32 xPos, f32 scale, s32 arg2) {
 
         gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
         HUD_Number_Draw(x + 18.0f, y + 16.0f, D_800D4A94, 1.0f, 0, 9999);
-    } else {
+    } else if (scale > 0.0f) {
         if (arg2 < 4) {
             RCP_SetupDL(&gMasterDisp, SETUPDL_78);
             gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
@@ -1244,8 +1274,12 @@ bool func_versus_800C08D0(void) {
 void func_versus_800C0970(f32 yScale1, f32 yScale2) {
     RCP_SetupDL(&gMasterDisp, SETUPDL_78);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 0, 0, 0, 255);
-    func_versus_800BCFFC(98.0f, 72.0f, 5.19f, yScale1);
-    func_versus_800BCFFC(98.0f, 152.0f, 5.19f, yScale2);
+    if (yScale1 > 0.0f) {
+        func_versus_800BCFFC(98.0f, 72.0f, 5.19f, yScale1);
+    }
+    if (yScale2 > 0.0f) {
+        func_versus_800BCFFC(98.0f, 152.0f, 5.19f, yScale2);
+    }
 }
 
 s32 Versus_UpdateMenuOptions(void) {
@@ -1417,6 +1451,9 @@ s32 func_versus_800C1138(s32 max, s32 arg1) {
     s32 i;
     s32 j;
 
+    if (arg1 < 0 || arg1 >= 4) {
+        return 0;
+    }
 #ifdef TARGET_PSP
     if (PspSpectate_FullViewSlot() >= 0) D_800D4CB8[arg1] = 160.0f - max * 4.5f;
 #endif
@@ -1445,6 +1482,8 @@ void Versus_InitMatch(void) {
 
     D_801787CC = 0.0f;
     D_801787D0 = 0.0f;
+    D_800D4A94 = 0;
+    memset(D_80178838, 0, sizeof(D_80178838));
     D_801787AC = 255.0f;
     D_801787B0 = 0.0f;
     gNextVsViewScale = 0.5f;

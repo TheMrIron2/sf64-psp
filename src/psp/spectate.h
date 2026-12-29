@@ -3,6 +3,13 @@
 
 #include "PR/controller.h"
 
+typedef struct {
+    f32 bannerX, bannerScale, upperPanelScale, lowerPanelScale, menuAlpha;
+    s32 pointsShown, scoresShown[4], totalScore, scoreFlash, menuOption, wipeFrame;
+} PspVersusResults;
+
+void Versus_GetResults(PspVersusResults* results);
+void Versus_ApplyResults(const PspVersusResults* results);
 void PspSpectate_Start(void);
 void PspSpectate_Stop(void);
 int PspSpectate_IsWatching(void);

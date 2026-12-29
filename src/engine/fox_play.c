@@ -48,6 +48,11 @@ s32 D_play_80161A5C; // saved hit count for venom -> andross
 u16 gScreenFlashTimer;
 u16 gDropHitCountItem;
 s32 sPlayWingSplashSfx;
+#ifdef TARGET_PSP
+// a predicted step moves the player and leaves the rest of the world alone
+static bool sPredicting;
+static bool sPredictingSound;
+#endif
 Environment* sEnvironment;
 
 #define MEM_ARRAY_ALLOCATE(arr, count) ((arr) = Memory_Allocate((count) * sizeof(*(arr))))
@@ -200,6 +205,12 @@ void Player_WingEffects(Player* player) {
 void Player_DamageEffects(Player* player) {
     s32 frameMask;
     f32 yOffset;
+
+#ifdef TARGET_PSP
+    if (sPredicting) {
+        return;
+    }
+#endif
 
     if (!player->alternateView || (gLevelMode == LEVELMODE_ALL_RANGE)) {
         if (player->arwing.rightWingState <= WINGSTATE_BROKEN) {
@@ -626,6 +637,11 @@ void Play_SetupStarfield(void) {
 }
 
 void Player_PlaySfx(f32* sfxSrc, u32 sfxId, s32 mode) {
+#ifdef TARGET_PSP
+    if (sPredicting && !sPredictingSound) {
+        return;
+    }
+#endif
     if (!gVersusMode) {
         AUDIO_PLAY_SFX(sfxId, sfxSrc, 0);
     } else {
@@ -3330,6 +3346,11 @@ bool Player_UpdateLockOn(Player* player) {
 }
 
 void Player_Shoot(Player* player) {
+#ifdef TARGET_PSP
+    if (sPredicting) {
+        return;
+    }
+#endif
     switch (player->form) {
         case FORM_ARWING:
             if ((player->arwing.rightWingState <= WINGSTATE_BROKEN) ||
@@ -5356,6 +5377,57 @@ s32 D_800D3164[6] = {
     1, 1, -1, 1, -1, 1,
 };
 
+static void Player_UpdateHitMotion(Player* player) {
+    if (player->hitTimer > 0) {
+        if (player->hitTimer > 3) {
+            *gControllerRumble = 1;
+        }
+        player->hitTimer--;
+
+        if (player->form == FORM_ARWING) {
+            player->damageShake =
+                SIN_DEG(player->hitTimer * 400.0f) * player->hitTimer * D_800D3164[player->hitDirection];
+            if (player->state == PLAYERSTATE_ACTIVE) {
+                player->xShake =
+                    SIN_DEG(player->hitTimer * 400.0f) * player->hitTimer * D_800D3164[player->hitDirection] * 0.8f;
+            }
+        } else {
+            player->damageShake =
+                SIN_DEG(player->hitTimer * 400.0f) * player->hitTimer * D_800D3164[player->hitDirection] * 1.5f;
+            player->xShake = 0.0f;
+        }
+
+        if ((gLevelMode != LEVELMODE_TURRET) &&
+            ((player->knockback.x != 0.f) || (player->knockback.y != 0.f) || (player->knockback.z != 0.f)) &&
+            ((player->dmgType >= 40) || (player->dmgType == 21))) {
+            player->boostCooldown = true;
+            player->rot.x = 0;
+            player->rot.y = 0;
+            Math_SmoothStepToF(&player->boostSpeed, 0, 1.0f, 5.0f, 0);
+        }
+
+        if (player->hitTimer == 0) {
+            player->damageShake = 0;
+        }
+    }
+
+    player->pos.x += player->knockback.x;
+    player->pos.y += player->knockback.y;
+
+    if (gLevelMode == LEVELMODE_ALL_RANGE) {
+        player->pos.z += player->knockback.z;
+        Math_SmoothStepToF(&player->knockback.z, 0, 0.1f, 1.0f, 0.5f);
+    }
+
+    Math_SmoothStepToF(&player->knockback.x, 0, 0.1f, 1.0f, 0.5f);
+    Math_SmoothStepToF(&player->knockback.y, 0, 0.1f, 1.0f, 0.5f);
+
+    player->contrailScale -= 0.02f;
+    if (player->contrailScale < 0.0f) {
+        player->contrailScale = 0.0f;
+    }
+}
+
 void Player_UpdateEffects(Player* player) {
     s32 i;
 
@@ -5443,54 +5515,7 @@ void Player_UpdateEffects(Player* player) {
         player->timer_278--;
     }
 
-    if (player->hitTimer > 0) {
-        if (player->hitTimer > 3) {
-            *gControllerRumble = 1;
-        }
-        player->hitTimer--;
-
-        if (player->form == FORM_ARWING) {
-            player->damageShake =
-                SIN_DEG(player->hitTimer * 400.0f) * player->hitTimer * D_800D3164[player->hitDirection];
-            if (player->state == PLAYERSTATE_ACTIVE) {
-                player->xShake =
-                    SIN_DEG(player->hitTimer * 400.0f) * player->hitTimer * D_800D3164[player->hitDirection] * 0.8f;
-            }
-        } else {
-            player->damageShake =
-                SIN_DEG(player->hitTimer * 400.0f) * player->hitTimer * D_800D3164[player->hitDirection] * 1.5f;
-            player->xShake = 0.0f;
-        }
-
-        if ((gLevelMode != LEVELMODE_TURRET) &&
-            ((player->knockback.x != 0.f) || (player->knockback.y != 0.f) || (player->knockback.z != 0.f)) &&
-            ((player->dmgType >= 40) || (player->dmgType == 21))) {
-            player->boostCooldown = true;
-            player->rot.x = 0;
-            player->rot.y = 0;
-            Math_SmoothStepToF(&player->boostSpeed, 0, 1.0f, 5.0f, 0);
-        }
-
-        if (player->hitTimer == 0) {
-            player->damageShake = 0;
-        }
-    }
-
-    player->pos.x += player->knockback.x;
-    player->pos.y += player->knockback.y;
-
-    if (gLevelMode == LEVELMODE_ALL_RANGE) {
-        player->pos.z += player->knockback.z;
-        Math_SmoothStepToF(&player->knockback.z, 0, 0.1f, 1.0f, 0.5f);
-    }
-
-    Math_SmoothStepToF(&player->knockback.x, 0, 0.1f, 1.0f, 0.5f);
-    Math_SmoothStepToF(&player->knockback.y, 0, 0.1f, 1.0f, 0.5f);
-
-    player->contrailScale -= 0.02f;
-    if (player->contrailScale < 0.0f) {
-        player->contrailScale = 0.0f;
-    }
+    Player_UpdateHitMotion(player);
 }
 
 void Player_UpdateShields(Player* player) {
@@ -6601,6 +6626,117 @@ void Camera_Update(Player* player) {
             break;
     }
 }
+
+#ifdef TARGET_PSP
+// one tick of flight and camera for a guest that runs ahead of its host
+// the host still decides collisions and shots and damage
+void Player_Predict(Player* player, bool playSound) {
+    s32 slot = player->num;
+    s32 savedPlayerNum = gPlayerNum;
+    bool wasGrounded;
+    s32 locks[4];
+    s32 i;
+    f32 height;
+
+    sPredicting = true;
+    sPredictingSound = playSound;
+    gPlayerNum = slot;
+    gInputHold = &gControllerHold[slot];
+    gInputPress = &gControllerPress[slot];
+    gControllerRumble = &gControllerRumbleFlags[slot];
+    for (i = 0; i < 4; i++) {
+        locks[i] = gVsLockOnTimers[slot][i];
+    }
+
+    player->xShake = 0.0f;
+    player->basePos = player->pos;
+    if (player->csTimer != 0) {
+        player->csTimer--;
+    }
+    if (player->csEventTimer != 0) {
+        player->csEventTimer--;
+    }
+    if (player->radioDamageTimer != 0) {
+        player->radioDamageTimer--;
+    }
+    if (player->mercyTimer != 0) {
+        player->mercyTimer--;
+    }
+    if (player->dmgEffectTimer != 0) {
+        player->dmgEffectTimer--;
+    }
+    player->dmgEffect = player->dmgEffectTimer & 1;
+    Player_UpdateHitMotion(player);
+    player->flags_228 = 0;
+    player->sfx.bank = player->sfx.roll = 0;
+
+    if (player->state == PLAYERSTATE_ACTIVE) {
+        if (!player->somersault && (gInputPress->button & U_CBUTTONS) && (player->form != FORM_ON_FOOT)) {
+            player->alternateView = 1 - player->alternateView;
+            if (playSound) {
+                AUDIO_PLAY_SFX(player->alternateView ? NA_SE_VIEW_MOVE_IN : NA_SE_VIEW_MOVE_OUT, gDefaultSfxSource, 4);
+            }
+            player->unk_014 = 0.1f;
+        }
+        height = player->pos.y;
+        wasGrounded = player->grounded;
+        switch (player->form) {
+            case FORM_ARWING:
+                Player_ArwingBank(player);
+                Player_ArwingBoost(player);
+                Player_ArwingBrake(player);
+                Player_UpdateArwingRoll(player);
+                if (player->somersault) {
+                    Player_PerformLoop(player);
+                } else {
+                    Player_MoveArwing360(player);
+                }
+                break;
+
+            case FORM_LANDMASTER:
+                Player_UseTankJets(player);
+                Player_UpdateTankJets(player);
+                Player_TankBoostBrake(player);
+                Player_UpdateTankRoll(player);
+                Player_MoveTank360(player);
+                break;
+
+            case FORM_ON_FOOT:
+                Player_OnFootUpdateSpeed(player);
+                Player_MoveOnFoot(player);
+                break;
+
+            default:
+                break;
+        }
+        // no building is checked here so stay on the one underfoot
+        if ((player->form != FORM_ARWING) && wasGrounded && !player->grounded && (player->vel.y <= 0.0f)) {
+            player->pos.y = height;
+            player->vel.y = 0.0f;
+            player->grounded = true;
+        }
+        Player_FloorCheck(player);
+    } else if (player->state == PLAYERSTATE_U_TURN) {
+        Cutscene_UTurn(player);
+    }
+
+    if (player->form == FORM_ARWING) {
+        Math_SmoothStepToF(&player->unk_194, player->unk_190, 0.5f, 5.0f, 0.0f);
+        player->unk_190 = player->boostCooldown ? 0.5f : 1.0f;
+    } else if (player->form == FORM_LANDMASTER) {
+        Math_SmoothStepToF(&player->unk_194, player->unk_190, 0.5f, 0.5f, 0.0f);
+        player->unk_190 = 0.0f;
+    }
+    Camera_Update(player);
+
+    for (i = 0; i < 4; i++) {
+        gVsLockOnTimers[slot][i] = locks[i];
+    }
+    D_ctx_801779A8[slot] = 0.0f;
+    gPlayerNum = savedPlayerNum;
+    sPredicting = false;
+}
+#endif
 
 void Camera_SetupLights(Player* player) {
     Vec3f src;

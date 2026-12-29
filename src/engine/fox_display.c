@@ -5,9 +5,6 @@
 #include "assets/ast_versus.h"
 #include "assets/ast_sector_z.h"
 #include "src/psp/command_source.h"
-#ifdef TARGET_PSP
-#include "src/psp/spectate.h"
-#endif
 
 Vec3f D_display_801613B0[4];
 Vec3f D_display_801613E0[4];
@@ -1742,11 +1739,6 @@ void Display_Update(void) {
     s32 pad;
     Player* player;
     Player* camPlayer = &gPlayer[gPlayerNum];
-    bool fullView = false;
-
-#ifdef TARGET_PSP
-    fullView = PspSpectate_FullViewSlot() >= 0;
-#endif
     sDrawCockpit = false;
 
     // 511 hit count cap
@@ -1981,8 +1973,7 @@ void Display_Update(void) {
 
     Background_DrawLensFlare();
 
-    // a full view draws its hud with the cached overlay after the world
-    if ((gCamCount != 1) && !fullView && ((camPlayer->state == PLAYERSTATE_ACTIVE) || (camPlayer->state == PLAYERSTATE_U_TURN))) {
+    if ((gCamCount != 1) && !gVsHudAfterWorld && ((camPlayer->state == PLAYERSTATE_ACTIVE) || (camPlayer->state == PLAYERSTATE_U_TURN))) {
         HUD_Draw();
         HUD_EdgeArrows_Update();
     }

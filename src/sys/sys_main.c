@@ -361,7 +361,7 @@ static u8 Graphics_GetPresentationVIs(void) {
 }
 
 static s32 Graphics_InterpolationEligible(void) {
-    return !PspSpectate_IsWatching() && gVIsPerFrame > Graphics_GetPresentationVIs();
+    return gVIsPerFrame > Graphics_GetPresentationVIs();
 }
 
 static void Graphics_FinalizeDisplayList(void) {

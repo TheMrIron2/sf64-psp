@@ -16,8 +16,12 @@
 #define ADHOC_PROGRESS_BYTES 28
 #define ADHOC_INPUT_BYTES 36
 #define ADHOC_INPUT_HISTORY 4
+#define ADHOC_INPUT_RING 16
+#define ADHOC_INPUT_QUEUE 8
+#define ADHOC_INPUT_LATE 3
+#define ADHOC_INPUT_SLACK_TICKS 96
 #define ADHOC_INPUT_STALE_US 500000U
-#define ADHOC_PROTOCOL 2
+#define ADHOC_PROTOCOL 3
 #define ADHOC_WORLD_HEADER 32
 #define ADHOC_WORLD_CHUNK 1024
 #define ADHOC_WORLD_SEND_BUDGET 4
@@ -45,8 +49,9 @@ typedef struct {
     u32 lastSeen;
     u32 inputSequence;
     u32 inputUs;
-    PspAdhocInput input;
-    u16 pressed;
+    u32 inputRead;
+    PspAdhocInput inputs[ADHOC_INPUT_QUEUE];
+    u8 inputSlack;
     u8 playing;
 } AdhocPeer;
 
@@ -107,7 +112,7 @@ static int sWorldOffset, sWorldPeer;
 static u32 sWorldPendingUs, sWorldQueuedUs;
 
 static volatile int sPlaying = 1;
-static PspAdhocInput sInputHistory[ADHOC_INPUT_HISTORY];
+static PspAdhocInput sInputHistory[ADHOC_INPUT_RING];
 static u32 sInputSequence, sInputSent;
 
 static u32 adhoc_nonce(void);
@@ -193,7 +198,7 @@ static int adhoc_send_detail(const u8* mac, int type, u32 token, u32 sequence, i
         int i, lock = sceKernelCpuSuspendIntr();
         adhoc_write_u32(packet + 16, sInputSequence);
         for (i = 0; i < ADHOC_INPUT_HISTORY; i++) {
-            const PspAdhocInput* input = &sInputHistory[(sInputSequence - i) % ADHOC_INPUT_HISTORY];
+            const PspAdhocInput* input = &sInputHistory[(sInputSequence - i) % ADHOC_INPUT_RING];
             packet[20 + i * 4] = input->button >> 8;
             packet[21 + i * 4] = input->button & 0xFF;
             packet[22 + i * 4] = (u8) input->stickX;
@@ -536,13 +541,20 @@ static void adhoc_input_packet(AdhocPeer* peer, const u8* packet, u32 now) {
     s32 fresh = (s32) (sequence - peer->inputSequence);
     int i, lock;
     if (fresh <= 0) return;
-    if (fresh > ADHOC_INPUT_HISTORY) fresh = ADHOC_INPUT_HISTORY;
+    if (fresh > ADHOC_INPUT_QUEUE) fresh = ADHOC_INPUT_QUEUE;
     lock = sceKernelCpuSuspendIntr();
-    // gather presses so a tap between two host ticks still counts
-    for (i = 0; i < fresh; i++) peer->pressed |= (packet[20 + i * 4] << 8) | packet[21 + i * 4];
-    peer->input.button = (packet[20] << 8) | packet[21];
-    peer->input.stickX = (s8) packet[22];
-    peer->input.stickY = (s8) packet[23];
+    if (!peer->inputSequence) {
+        peer->inputRead = sequence - 1;
+        fresh = 1;
+    }
+    // samples older than the packet repeat its oldest one
+    for (i = 0; i < fresh; i++) {
+        const u8* sample = packet + 20 + (i < ADHOC_INPUT_HISTORY ? i : ADHOC_INPUT_HISTORY - 1) * 4;
+        PspAdhocInput* input = &peer->inputs[(sequence - i) % ADHOC_INPUT_QUEUE];
+        input->button = (sample[0] << 8) | sample[1];
+        input->stickX = (s8) sample[2];
+        input->stickY = (s8) sample[3];
+    }
     peer->inputSequence = sequence;
     peer->inputUs = peer->lastSeen = now;
     sceKernelCpuResumeIntr(lock);
@@ -978,26 +990,62 @@ void PspAdhoc_SubmitInput(const PspAdhocInput* input) {
     int lock = sceKernelCpuSuspendIntr();
     if (sRequest.action == REQUEST_JOIN && sPublished.state == PSP_ADHOC_CONNECTED) {
         if (++sInputSequence == 0) sInputSequence++;
-        sInputHistory[sInputSequence % ADHOC_INPUT_HISTORY] = *input;
+        sInputHistory[sInputSequence % ADHOC_INPUT_RING] = *input;
     }
     sceKernelCpuResumeIntr(lock);
 }
 
+u32 PspAdhoc_InputSequence(void) { return sInputSequence; }
+
+int PspAdhoc_GetInput(u32 sequence, PspAdhocInput* input) {
+    int lock, valid;
+    memset(input, 0, sizeof(*input));
+    lock = sceKernelCpuSuspendIntr();
+    valid = sequence && sInputSequence - sequence < ADHOC_INPUT_RING;
+    if (valid) *input = sInputHistory[sequence % ADHOC_INPUT_RING];
+    sceKernelCpuResumeIntr(lock);
+    return valid;
+}
+
+// one sample per tick keeps the host in step with the guest prediction
+static void adhoc_take_input(AdhocPeer* peer, PspAdhocInput* input) {
+    u32 waiting = peer->inputSequence - peer->inputRead;
+    u32 take;
+    u16 pressed = 0;
+    if (waiting > ADHOC_INPUT_QUEUE) {
+        waiting = ADHOC_INPUT_QUEUE;
+        peer->inputRead = peer->inputSequence - waiting;
+    }
+    take = waiting != 0;
+    if (waiting > ADHOC_INPUT_LATE) take = waiting - 1;
+    else if (waiting < 2) peer->inputSlack = 0;
+    else if (++peer->inputSlack >= ADHOC_INPUT_SLACK_TICKS) take = 2;
+    if (take > 1) peer->inputSlack = 0;
+    // presses in skipped samples still count
+    while (take > 1) {
+        pressed |= peer->inputs[++peer->inputRead % ADHOC_INPUT_QUEUE].button;
+        take--;
+    }
+    peer->inputRead += take;
+    *input = peer->inputs[peer->inputRead % ADHOC_INPUT_QUEUE];
+    input->button |= pressed;
+}
+
 // returns zero with a neutral pad when the slot has no recent input
-int PspAdhoc_ReadInput(int slot, PspAdhocInput* input) {
+int PspAdhoc_ReadInput(int slot, PspAdhocInput* input, u32* sequence) {
     int lock, valid = 0;
     memset(input, 0, sizeof(*input));
+    *sequence = 0;
     if (slot < 1 || slot > 3) return 0;
     lock = sceKernelCpuSuspendIntr();
     if (sRequest.action == REQUEST_HOST && sPublished.state == PSP_ADHOC_HOSTING) {
         AdhocPeer* peer = &sPeers[slot - 1];
         if (peer->token && peer->playing && peer->inputSequence &&
             sceKernelGetSystemTimeLow() - peer->inputUs < ADHOC_INPUT_STALE_US) {
-            *input = peer->input;
-            input->button |= peer->pressed;
+            adhoc_take_input(peer, input);
+            *sequence = peer->inputRead;
             valid = 1;
         }
-        peer->pressed = 0;
     }
     sceKernelCpuResumeIntr(lock);
     return valid;

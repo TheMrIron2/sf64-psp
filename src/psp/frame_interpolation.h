@@ -19,6 +19,8 @@ void PspFrameInterpolation_Reset(void);
 void PspFrameInterpolation_SetVfpuMatrixLerp(int enabled);
 void PspFrameInterpolation_BeginSimulationFrame(SPTask* task, u32 simulationVi, u8 simulationVIs, s32 record);
 void PspFrameInterpolation_SetWorldScope(s32 enabled);
+void PspFrameInterpolation_SetVersusView(s32 fullViewSlot);
+s32 PspFrameInterpolation_IsArenaJump(const Vec3f* previous, const Vec3f* current);
 void PspFrameInterpolation_SetMatrixIdentity(const void* identity);
 void PspFrameInterpolation_ForgetIdentity(const void* identity);
 void PspFrameInterpolation_SetMatrixWrap(PspFrameInterpolationWrapAxis axis, f32 distance, f32 scale);

@@ -58,9 +58,16 @@ typedef struct {
     u8 simulationVIs;
     u8 valid;
     u8 eligible;
+    u8 arenaCut;
     PspFrameInterpolationMatrix matrices[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY] __attribute__((aligned(64)));
     u32 invalidatedPrevious[(PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY + 31) / 32];
 } PspFrameInterpolationPool;
+
+typedef struct {
+    u8 players;
+    s8 slot;
+    Vec3f pos[4], eye[4], at[4];
+} PspFrameInterpolationVersusView;
 
 typedef struct {
     s16 nextGroup;
@@ -69,6 +76,7 @@ typedef struct {
 } PspFrameInterpolationMatch;
 
 static PspFrameInterpolationPool sPools[GFX_TASK_POOL_COUNT];
+static PspFrameInterpolationVersusView sVersusViews[GFX_TASK_POOL_COUNT];
 static PspFrameInterpolationPresentation sPresentation = { .pool = -1, .previousPool = -1 };
 static s16 sPreviousMatrix[PSP_FRAME_INTERPOLATION_MATRIX_CAPACITY];
 static u32 sGeneration;
@@ -135,6 +143,9 @@ void PspFrameInterpolation_BeginSimulationFrame(SPTask* task, u32 simulationVi, 
     state->simulationVIs = simulationVIs;
     state->valid = false;
     state->eligible = false;
+    state->arenaCut = false;
+    sVersusViews[pool].players = 0;
+    sVersusViews[pool].slot = -2;
     if (record) {
         for (i = 0; i < ARRAY_COUNT(state->invalidatedPrevious); i++) {
             state->invalidatedPrevious[i] = 0;
@@ -145,6 +156,52 @@ void PspFrameInterpolation_BeginSimulationFrame(SPTask* task, u32 simulationVi, 
 
 void PspFrameInterpolation_SetWorldScope(s32 enabled) {
     sWorldScope = enabled != 0;
+}
+
+s32 PspFrameInterpolation_IsArenaJump(const Vec3f* previous, const Vec3f* current) {
+    // a wrap moves a player or camera by one arena width
+    return fabsf(current->x - previous->x) > 12000.0f || fabsf(current->z - previous->z) > 12000.0f;
+}
+
+void PspFrameInterpolation_SetVersusView(s32 fullViewSlot) {
+    PspFrameInterpolationVersusView* current;
+    const PspFrameInterpolationVersusView* previous;
+    PspFrameInterpolationPool* state;
+    s32 i;
+
+    if (sRecordingPool < 0) {
+        return;
+    }
+
+    state = &sPools[sRecordingPool];
+    current = &sVersusViews[sRecordingPool];
+    previous = state->previousPool < 0 ? NULL : &sVersusViews[state->previousPool];
+    current->slot = fullViewSlot;
+    for (i = 0; i < 4; i++) {
+        const Player* player = &gPlayer[i];
+        if (!gPlayerInactive[i]) {
+            current->players |= 1U << i;
+            current->pos[i] = player->pos;
+        }
+        if (fullViewSlot < 0 || fullViewSlot == i) {
+            current->eye[i] = player->cam.eye;
+            current->at[i] = player->cam.at;
+        }
+    }
+    if (previous == NULL || previous->slot != fullViewSlot) {
+        state->arenaCut = true;
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        if (((current->players & previous->players & (1U << i)) &&
+             PspFrameInterpolation_IsArenaJump(&previous->pos[i], &current->pos[i])) ||
+            ((fullViewSlot < 0 || fullViewSlot == i) &&
+             (PspFrameInterpolation_IsArenaJump(&previous->eye[i], &current->eye[i]) ||
+              PspFrameInterpolation_IsArenaJump(&previous->at[i], &current->at[i])))) {
+            state->arenaCut = true;
+            break;
+        }
+    }
 }
 
 void PspFrameInterpolation_SetMatrixIdentity(const void* identity) {
@@ -357,6 +414,10 @@ SPTask* PspFrameInterpolation_PreparePresentation(SPTask* task, u32 presentation
         (current->level != previous->level)) {
         presentation->fallback = 1;
         presentation->missingHistory = 1;
+        return NULL;
+    }
+    if (current->arenaCut) {
+        presentation->fallback = 1;
         return NULL;
     }
     span = current->simulationVi - previous->simulationVi;

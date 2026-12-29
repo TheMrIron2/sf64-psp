@@ -1395,8 +1395,8 @@ Split screen costs more than a campaign view for four reasons:
 - The viewport remap built a new projection with a new serial for every
   quadrant draw. The GU backend compares the serial, so it uploaded the matrix
   again and left its consecutive mesh path every time.
-- Each quadrant draws its HUD inside the world region. The cached HUD sublist
-  and the native gauges do not apply there.
+- Each quadrant drew its HUD inside the world region, so the replay frame built
+  all four again. HUD matrices also ended the replay runs in each quadrant.
 - Skinned on-foot models, the dynamic floor and the Titania path still skip
   subviewports.
 
@@ -1410,6 +1410,14 @@ restores split screen and is saved as `versus_view`. The HUD of a full view is
 drawn after the world inside the cached HUD sublist, which also places the
 marker that ends the replay runs.
 
+A settled split screen now does the same with its four HUDs. Each is drawn with
+its own viewport and scissor, followed by the border lines and the glare fills,
+so the layering is unchanged. View 1 is last because the world also ends on it:
+a sublist must leave the viewport and scissor as it found them. The opening
+transition still draws its HUDs with the world. The gain is unmeasured. The
+split baseline is about 14.5 ms Fresh and 11.5 ms Replay at 222 MHz; judge
+Replay first, and do not use a full view capture to judge split-screen work.
+
 Drawing a view has gameplay effects. It updates that player's camera angles and
 drops the locks on targets that left the view. `Display_UpdateHiddenView` does
 this for an active player whose view is not drawn. Skipping a view without it
@@ -1419,8 +1427,9 @@ The `kind=10` counters sat in the context span that a replay run restores, so
 a replay could overwrite them. They now sit outside it. Do not use the draw
 counts of older captures to judge how much a replay reused. Rows with `kind=11`
 describe each Versus simulation: role (solo, host or guest), full view slot or
-minus one, remote seat mask, own slot, snapshot capture time in microseconds
-and wire bytes.
+minus one, remote seat mask, own slot, snapshot capture time in microseconds,
+wire bytes, guest input lead in ticks and guest prediction time in
+microseconds.
 
 Snapshot packing walked every record twice with a `memcpy` call per word,
 because the build uses `-fno-builtin`. It now packs in one pass of word loads,
@@ -1431,8 +1440,32 @@ further.
 A guest can now hold a seat in the match. The host simulates every ship. The
 guest sends its pad once per tick with the previous three samples, so a lost
 packet drops no press, and draws the host's snapshots. Seats are fixed when a
-match starts. There is no prediction, so the guest sees its own input after a
-round trip and the snapshot interpolation delay.
+match starts.
+
+A hosted full view at 222 MHz with one guest seated averaged 59.93 FPS over
+10.7 seconds with no gap above 25 ms. Fresh was 6.29 ms, Replay 6.21 ms and
+simulation 2.89 ms, of which snapshot capture was 0.72 ms.
+
+The guest predicts its own ship. The host consumes one input sample per tick
+from a small queue and returns the last sequence it used with each snapshot.
+The guest starts from that snapshot and runs its unanswered samples through
+`Player_Predict`, which calls the game's own movement and camera functions.
+Using the same code matters more than the number of samples: a fixture flies
+4,000 ticks and matches the host four ticks ahead to 0.00003 units. That
+fixture covers the Arwing and Landmaster, not on foot.
+
+- The host decides collisions, damage and weapons. A difference it causes fades
+  by a fifth each tick, and one above 600 units is treated as a cut.
+- Prediction stops after 12 unanswered ticks so a stalled link holds the ship.
+- Hover motion reads `gGameFrameCount`, so each predicted step sets it.
+- The host queue drops a standing backlog and merges its presses. Reading the
+  newest sample instead would skip ticks that the guest had already flown.
+
+A guest now draws an interpolated frame between ticks like any other game, so
+it can present 60 frames instead of 30. Object slots are reused between
+snapshots, so a slot whose object changed or jumped forgets its interpolation
+identity. Prediction cost, input lead and guest frame rate are unmeasured on
+hardware.
 
 The Bolse reference measured about 1.24 ms/task of retained vertex preparation
 with about 15 admissions per task. Even eliminating all measured preparation

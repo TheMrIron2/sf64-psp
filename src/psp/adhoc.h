@@ -72,7 +72,11 @@ int PspAdhoc_ReadWorld(void* data, int capacity, u32* sequence);
 void PspAdhoc_SetPlaying(int playing);
 int PspAdhoc_IsPlaying(void);
 void PspAdhoc_SubmitInput(const PspAdhocInput* input);
-int PspAdhoc_ReadInput(int slot, PspAdhocInput* input);
+// the newest sample number and a recent sample by number
+u32 PspAdhoc_InputSequence(void);
+int PspAdhoc_GetInput(u32 sequence, PspAdhocInput* input);
+// the host takes one sample per tick and learns its number
+int PspAdhoc_ReadInput(int slot, PspAdhocInput* input, u32* sequence);
 void PspAdhoc_Shutdown(void);
 
 #endif

@@ -5,6 +5,7 @@
 #include "src/psp/spectate.h"
 #include "src/psp/net_stats.h"
 #include "src/psp/gu_census.h"
+#include "src/psp/frame_interpolation.h"
 
 extern u32 gSysFrameCount;
 extern s32 sVsDrawMode, sStartCountdown, sVsWinner, D_80178850[4];
@@ -12,6 +13,7 @@ extern s32 sUnlockLandmaster, sUnlockOnFoot, sVsPlayerCount;
 extern s32 sPlayerFormOption[4], sPlayerRespawnTimer[4];
 extern f32 D_display_801615A8[4], D_display_801615B8[4];
 void Versus_InitMatch(void);
+void Controller_AddDeadZone(s32 contrNum);
 int PspSettings_UseVersusSplit(void);
 
 enum { WORLD_ACTOR, WORLD_ITEM, WORLD_EFFECT, WORLD_SCENERY };
@@ -20,11 +22,15 @@ typedef struct {
     u32 magic, schema, bytes, epoch, hostTick;
     s32 frame, allRangeFrame, stage, matchType, points, timeLimit, paused;
     s32 matchStart, matchOver, matchWon, matchState, drawMode, countdown, winner;
+    PspVersusResults results;
     s32 inactive[4], cameraLabels[4], bombs[4], pointsScored[4], kills[4][10], countdownTime[3];
     s32 laser[4], reticles[4];
     u16 scores[4];
     s32 lockOn[4][4], charge[4];
     s32 formOption[4], respawn[4], unlocks;
+    // the last input sample each guest had applied and its move timers
+    u32 inputAck[4];
+    u8 moveTimers[4][4];
     f32 fov, viewScale;
     u16 background;
     u8 fillRed, fillGreen, fillBlue, fillAlpha;
@@ -52,6 +58,8 @@ static int sHostNeedsEpoch = 1;
 // the host keeps a mask of remote seats and a guest keeps its own slot
 static int sSeats, sPlayerSlot;
 static u32 sCaptureUs, sCaptureBytes;
+static u32 sInputAck[4];
+static u32 sInputLead;
 #define SPECTATE_REMOTE_BUTTONS \
     (A_BUTTON | B_BUTTON | Z_TRIG | R_TRIG | U_CBUTTONS | D_CBUTTONS | L_CBUTTONS | R_CBUTTONS)
 static u32 sCaptureParts[PSP_NET_PART_COUNT];
@@ -116,6 +124,18 @@ static void spectate_cache_previous_objects(void) {
         }
         at += record.bytes;
     }
+}
+
+// a slot that held another object must not blend from where that one was
+#define SPECTATE_OBJECT_JUMP 600.0f
+static u8 sObjectLive[4][200], sObjectWasLive[4][200];
+
+static void spectate_track_object(int type, int index, const Object* old, const Object* now) {
+    sObjectLive[type][index] = 1;
+    if (sObjectWasLive[type][index] && old->id == now->id &&
+        fabsf(old->pos.x - now->pos.x) < SPECTATE_OBJECT_JUMP && fabsf(old->pos.y - now->pos.y) < SPECTATE_OBJECT_JUMP &&
+        fabsf(old->pos.z - now->pos.z) < SPECTATE_OBJECT_JUMP) return;
+    PspFrameInterpolation_ForgetIdentity(old);
 }
 
 static u32 spectate_schema(void) {
@@ -287,6 +307,8 @@ static int spectate_records(const u8* data, int bytes, int commit, f32 alpha) {
     u8 seen[4][200];
     spectate_zero(seen, sizeof(seen));
     if (commit) {
+        memcpy(sObjectWasLive, sObjectLive, sizeof(sObjectLive));
+        spectate_zero(sObjectLive, sizeof(sObjectLive));
         for (i = 0; i < 60; i++) gActors[i].obj.status = OBJ_FREE;
         for (i = 0; i < 20; i++) gItems[i].obj.status = OBJ_FREE;
         for (i = 0; i < 100; i++) gEffects[i].obj.status = OBJ_FREE;
@@ -327,6 +349,7 @@ static int spectate_records(const u8* data, int bytes, int commit, f32 alpha) {
                 case WORLD_SCENERY:
                     target = &gScenery360[record.index].obj; info = &gScenery360[record.index].info; break;
             }
+            spectate_track_object(record.type, record.index, target, &sDecode.object);
             memcpy(target, &sDecode, record.bytes);
             Object_SetInfo(info, target->id);
             if ((record.type < SPECTATE_OBJECT_TYPES) && (record.index < SPECTATE_OBJECT_SLOTS)) {
@@ -374,8 +397,22 @@ static int spectate_valid(const u8* data, int bytes) {
     if (world->unlocks < 0 || world->unlocks > 3) return spectate_reject("bad unlocks", world->unlocks);
     if (world->winner != 99 && (world->winner < 0 || world->winner > 3))
         return spectate_reject("bad winner", world->winner);
+    if (!(world->results.bannerX >= 0.0f && world->results.bannerX <= 400.0f) ||
+        !(world->results.bannerScale >= 0.0f && world->results.bannerScale <= 1.0f) ||
+        !(world->results.upperPanelScale >= 0.0f && world->results.upperPanelScale <= 1.55f) ||
+        !(world->results.lowerPanelScale >= 0.0f && world->results.lowerPanelScale <= 0.82f) ||
+        !(world->results.menuAlpha >= 0.0f && world->results.menuAlpha <= 255.0f) ||
+        world->results.pointsShown < 0 || world->results.pointsShown > 10 ||
+        world->results.totalScore < 0 || world->results.totalScore > 4 * 65535 ||
+        (world->results.scoreFlash != 0 && world->results.scoreFlash != 0x20) ||
+        world->results.menuOption < 0 || world->results.menuOption > 2 ||
+        world->results.wipeFrame < 0 || world->results.wipeFrame > 496) {
+        return spectate_reject("bad match results", -1);
+    }
     for (i = 0; i < 4; i++) {
         const Player* player = &world->player[i];
+        if (world->results.scoresShown[i] < 0 || world->results.scoresShown[i] > 65535)
+            return spectate_reject("bad result score", i);
         if (player->sfx.srcPos || player->sfx.srcVel) return spectate_reject("player sfx", i);
         if (player->num != i) return spectate_reject("player num", i);
         if (player->state < 0 || player->state >= PLAYERSTATE_MAX) return spectate_reject("player state", i);
@@ -397,6 +434,7 @@ static int spectate_valid(const u8* data, int bytes) {
         if (world->respawn[i] < 0 || world->respawn[i] > 150) return spectate_reject("player respawn", i);
         for (j = 0; j < 4; j++) {
             if (world->lockOn[i][j] < 0 || world->lockOn[i][j] > 100) return spectate_reject("player lock", i);
+            if (world->moveTimers[i][j] > 5) return spectate_reject("player move timer", i);
         }
         for (j = 0; j < 10; j++) {
             if (world->kills[i][j] < 0 || world->kills[i][j] > 3) return spectate_reject("player kills", i);
@@ -420,7 +458,10 @@ static void spectate_blend_player(Player* out, const Player* previous, const Pla
     int i;
     // Never interpolate across a respawn or form change: the host teleports and
     // rebuilds the player, so the in-between pose is meaningless
-    if ((previous->form != current->form) || (previous->state != current->state)) return;
+    if ((previous->form != current->form) || (previous->state != current->state) ||
+        PspFrameInterpolation_IsArenaJump(&previous->pos, &current->pos) ||
+        PspFrameInterpolation_IsArenaJump(&previous->cam.eye, &current->cam.eye) ||
+        PspFrameInterpolation_IsArenaJump(&previous->cam.at, &current->cam.at)) return;
     if (current->state != PLAYERSTATE_ACTIVE) {
         // Standby views only contribute their camera. Blend the follow motion,
         // but take the hard cut to a new attacker/offset whole
@@ -512,6 +553,7 @@ static void spectate_apply(f32 alpha) {
     gVsMatchStart = world->matchStart; gVsMatchOver = world->matchOver;
     gVsMatchWon = world->matchWon; gVsMatchState = world->matchState;
     sVsDrawMode = world->drawMode; sStartCountdown = world->countdown; sVsWinner = world->winner;
+    Versus_ApplyResults(&world->results);
     gFillScreenRed = world->fillRed; gFillScreenGreen = world->fillGreen;
     gFillScreenBlue = world->fillBlue; gFillScreenAlpha = world->fillAlpha;
     gPlayState = world->paused ? PLAY_PAUSE : PLAY_UPDATE;
@@ -520,11 +562,141 @@ static void spectate_apply(f32 alpha) {
     gDrawMode = DRAW_PLAY;
 }
 
+// a seated guest runs its own ship ahead of the snapshot through every input
+// sample the host has yet to apply
+#define PREDICT_MAX_TICKS 12
+#define PREDICT_KEEP_ERROR 0.8f
+#define PREDICT_SNAP_DISTANCE 600.0f
+#define PREDICT_SHOT_TICKS 40.0f
+static Player sPredicted;
+static int sPredictValid;
+static u32 sPredictSequence, sPredictUs;
+static struct { Vec3f pos, eye, at; f32 yaw; } sPredictError;
+
+static void spectate_add_vec(Vec3f* out, const Vec3f* add, f32 scale) {
+    out->x += add->x * scale;
+    out->y += add->y * scale;
+    out->z += add->z * scale;
+}
+
+static int spectate_far(const Vec3f* offset, f32 limit) {
+    return fabsf(offset->x) > limit || fabsf(offset->y) > limit || fabsf(offset->z) > limit;
+}
+
+// runs the ship in its real slot so the sound sources keep their addresses
+static void spectate_predict_step(int slot, u32 sequence, int sound) {
+    s32 frame = gGameFrameCount;
+    OSContPad hold = gControllerHold[slot], press = gControllerPress[slot];
+    PspAdhocInput now, before;
+    PspAdhoc_GetInput(sequence, &now);
+    PspAdhoc_GetInput(sequence - 1, &before);
+    now.button &= SPECTATE_REMOTE_BUTTONS;
+    gControllerHold[slot].button = now.button;
+    gControllerHold[slot].stick_x = now.stickX;
+    gControllerHold[slot].stick_y = now.stickY;
+    gControllerPress[slot].button = now.button & ~before.button;
+    Controller_AddDeadZone(slot);
+    gGameFrameCount = frame + sequence - ((const SpectateWorld*) sWorld.data)->inputAck[slot];
+    Player_Predict(&gPlayer[slot], sound);
+    gGameFrameCount = frame;
+    gControllerHold[slot] = hold;
+    gControllerPress[slot] = press;
+}
+
+// keep showing the old prediction and let the difference fade
+static void spectate_predict_error(const Player* shown, const Player* actual) {
+    spectate_add_vec(&sPredictError.pos, &shown->pos, 1.0f);
+    spectate_add_vec(&sPredictError.pos, &actual->pos, -1.0f);
+    spectate_add_vec(&sPredictError.eye, &shown->cam.eye, 1.0f);
+    spectate_add_vec(&sPredictError.eye, &actual->cam.eye, -1.0f);
+    spectate_add_vec(&sPredictError.at, &shown->cam.at, 1.0f);
+    spectate_add_vec(&sPredictError.at, &actual->cam.at, -1.0f);
+    sPredictError.yaw = spectate_blend_angle(0.0f, sPredictError.yaw + shown->yRot_114 - actual->yRot_114, 1.0f);
+    // a respawn or the edge of the arena is a cut
+    if (shown->form != actual->form || spectate_far(&sPredictError.pos, PREDICT_SNAP_DISTANCE) ||
+        spectate_far(&sPredictError.eye, PREDICT_SNAP_DISTANCE)) spectate_zero(&sPredictError, sizeof(sPredictError));
+}
+
+static void spectate_predict(int fresh) {
+    const SpectateWorld* world = (const SpectateWorld*) sWorld.data;
+    const Player* base;
+    Player* player;
+    Vec3f moved;
+    int i, usable, slot = sPlayerSlot;
+    u32 newest = PspAdhoc_InputSequence(), started = PspNetStats_NowUs(), ahead;
+    f32 keep = PREDICT_KEEP_ERROR;
+
+    sInputLead = sPredictUs = 0;
+    if (!slot) {
+        sPredictValid = 0;
+        return;
+    }
+    base = &world->player[slot];
+    player = &gPlayer[slot];
+    ahead = newest - world->inputAck[slot];
+    usable = world->inputAck[slot] && (s32) ahead >= 0 && !world->paused && world->matchStart && !world->matchOver &&
+             world->matchState < VS_STATE_5 && (base->state == PLAYERSTATE_ACTIVE || base->state == PLAYERSTATE_U_TURN);
+    moved = player->pos;
+    if (!usable) {
+        if (base->state != PLAYERSTATE_DOWN) spectate_zero(&sPredictError, sizeof(sPredictError));
+        else if (sPredictValid) spectate_predict_error(&sPredicted, player);
+        sPredictValid = 0;
+    } else {
+        if (!sPredictValid) spectate_zero(&sPredictError, sizeof(sPredictError));
+        // a stalled network holds the ship after a while
+        if (sPredictValid && newest != sPredictSequence && ahead <= PREDICT_MAX_TICKS) {
+            *player = sPredicted;
+            spectate_predict_step(slot, newest, 1);
+            sPredicted = *player;
+        }
+        if (!sPredictValid || fresh) {
+            *player = *base;
+            player->sfx.srcPos = player->sfxSource;
+            player->sfx.srcVel = player->sfxVel;
+            gLoopDownTimers[slot] = world->moveTimers[slot][0]; gLoopBoostTimers[slot] = world->moveTimers[slot][1];
+            gUturnDownTimers[slot] = world->moveTimers[slot][2]; gUturnBrakeTimers[slot] = world->moveTimers[slot][3];
+            for (i = ahead < PREDICT_MAX_TICKS ? ahead : PREDICT_MAX_TICKS; i > 0; i--)
+                spectate_predict_step(slot, newest - i + 1, 0);
+            if (sPredictValid) spectate_predict_error(&sPredicted, player);
+            sPredicted = *player;
+        }
+        *player = sPredicted;
+        sPredictSequence = newest;
+        sPredictValid = 1;
+        sInputLead = ahead;
+    }
+    spectate_add_vec(&player->pos, &sPredictError.pos, 1.0f);
+    player->trueZpos += sPredictError.pos.z;
+    spectate_add_vec(&player->groundPos, &sPredictError.pos, 1.0f);
+    player->groundPos.y -= sPredictError.pos.y;
+    spectate_add_vec(&player->cam.eye, &sPredictError.eye, 1.0f);
+    spectate_add_vec(&player->cam.at, &sPredictError.at, 1.0f);
+    player->yRot_114 += sPredictError.yaw;
+    sPredictError.pos.x *= keep; sPredictError.pos.y *= keep; sPredictError.pos.z *= keep;
+    sPredictError.eye.x *= keep; sPredictError.eye.y *= keep; sPredictError.eye.z *= keep;
+    sPredictError.at.x *= keep; sPredictError.at.y *= keep; sPredictError.at.z *= keep;
+    sPredictError.yaw *= keep;
+    if (!usable) return;
+    // shots leave the shown ship and join their real path as they age
+    moved.x = player->pos.x - moved.x;
+    moved.y = player->pos.y - moved.y;
+    moved.z = player->pos.z - moved.z;
+    if (!spectate_far(&moved, PREDICT_SNAP_DISTANCE * 2.0f)) {
+        for (i = 0; i < 16; i++) {
+            PlayerShot* shot = &gPlayerShots[i];
+            if (shot->obj.status != SHOT_ACTIVE || shot->sourceId != slot || shot->timer <= 0) continue;
+            spectate_add_vec(&shot->obj.pos, &moved,
+                             shot->timer < PREDICT_SHOT_TICKS ? shot->timer / PREDICT_SHOT_TICKS : 1.0f);
+        }
+    }
+    sPredictUs = PspNetStats_NowUs() - started;
+}
+
 void PspSpectate_Start(void) {
     if (sWatching) return;
     sWatching = 1; sStop = sReady = sInvalid = sBytes = sPrevBytes = 0;
     sCameraSelection = PspSettings_UseVersusSplit() ? -1 : 0;
-    sPlayerSlot = 0;
+    sPlayerSlot = sPredictValid = 0;
     sReceivedSequence = sEpoch = 0;
     sPrevVi = sCurrVi = 0;
     sInvalidReason = NULL; sInvalidIndex = -1; sInvalidValue = 0;
@@ -581,8 +753,9 @@ void PspSpectate_FillRemotePads(OSContPad* pads) {
     PspAdhocInput input;
     int slot;
     for (slot = 1; slot < 4; slot++) {
+        sInputAck[slot] = 0;
         if (!(sSeats & (1 << slot))) continue;
-        PspAdhoc_ReadInput(slot, &input);
+        PspAdhoc_ReadInput(slot, &input, &sInputAck[slot]);
         pads[slot].errno = 0;
         if (gGameState != GSTATE_PLAY || gVsMatchState >= VS_STATE_5) continue;
         pads[slot].button = input.button & SPECTATE_REMOTE_BUTTONS;
@@ -608,7 +781,7 @@ void PspSpectate_BeforeGame(void) {
     PspAdhoc_GetView(&view);
     if (sStop || view.state != PSP_ADHOC_CONNECTED) {
         PspInput_RequireRelease();
-        sWatching = sStop = sReady = sPlayerSlot = 0;
+        sWatching = sStop = sReady = sPlayerSlot = sPredictValid = 0;
         sStatus = "Spectating ended";
         PspAdhoc_Stop();
         gCamCount = 1;
@@ -661,7 +834,7 @@ void PspSpectate_BeforeGame(void) {
         if (world->epoch != sEpoch) {
             sEpoch = world->epoch;
             sPrevBytes = 0;
-            sReady = 0;
+            sReady = sPredictValid = 0;
             gCamCount = 1;
             gVersusMode = false;
             gPlayerGlareAlphas[0] = 0;
@@ -699,6 +872,7 @@ void PspSpectate_BeforeGame(void) {
         sReady = 1;
         sPlayerSlot = view.slot && !world->inactive[view.slot] ? view.slot : 0;
         spectate_apply(alpha);
+        spectate_predict(bytes != 0);
         if (!world->paused && PspNetStats_Active()) {
             u64 poseQ8 = (u64) world->hostTick * 256;
             if (sPrevBytes) {
@@ -777,6 +951,7 @@ static void spectate_capture(void) {
     world->matchStart = gVsMatchStart != 0; world->matchOver = gVsMatchOver != 0;
     world->matchWon = gVsMatchWon != 0; world->matchState = gVsMatchState;
     world->drawMode = sVsDrawMode; world->countdown = sStartCountdown; world->winner = sVsWinner;
+    Versus_GetResults(&world->results);
     world->fov = gFovY; world->viewScale = gVsViewScale; world->background = gBgColor;
     world->fillRed = gFillScreenRed; world->fillGreen = gFillScreenGreen;
     world->fillBlue = gFillScreenBlue; world->fillAlpha = gFillScreenAlpha;
@@ -785,6 +960,11 @@ static void spectate_capture(void) {
     WORLD_ARRAY(countdownTime, gVsCountdown); WORLD_ARRAY(laser, gLaserStrength);
     WORLD_ARRAY(reticles, gShowReticles); WORLD_ARRAY(scores, gPlayerScores);
     WORLD_ARRAY(lockOn, gVsLockOnTimers); WORLD_ARRAY(charge, gChargeTimers);
+    WORLD_ARRAY(inputAck, sInputAck);
+    for (i = 0; i < 4; i++) {
+        world->moveTimers[i][0] = gLoopDownTimers[i]; world->moveTimers[i][1] = gLoopBoostTimers[i];
+        world->moveTimers[i][2] = gUturnDownTimers[i]; world->moveTimers[i][3] = gUturnBrakeTimers[i];
+    }
     WORLD_ARRAY(formOption, sPlayerFormOption); WORLD_ARRAY(respawn, sPlayerRespawnTimer);
     world->unlocks = (sUnlockLandmaster != 0) | ((sUnlockOnFoot != 0) << 1);
     memcpy(world->player, gPlayer, sizeof(world->player));
@@ -818,6 +998,6 @@ void PspSpectate_Capture(void) {
     if (gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_VERSUS) {
         // role is solo then host then guest
         PspCensus_Event(11, sWatching ? 2 : sHostEpoch && !sHostNeedsEpoch, PspSpectate_FullViewSlot(), sSeats,
-                        sPlayerSlot, sCaptureUs, sCaptureBytes, 0, 0);
+                        sPlayerSlot, sCaptureUs, sCaptureBytes, sInputLead, sPredictUs);
     }
 }

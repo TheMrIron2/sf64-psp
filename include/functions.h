@@ -493,6 +493,9 @@ void Camera_UpdateTank360(Player*, s32);
 void Camera_UpdateOnFoot360(Player*, s32);
 void Camera_SetStarfieldPos(f32, f32, f32, f32, f32, f32);
 void Camera_Update360(Player*, bool);
+#ifdef TARGET_PSP
+void Player_Predict(Player* player, bool playSound);
+#endif
 void Camera_SetupLights(Player*);
 void Play_SpawnVsItem(ObjectId, Item*);
 void Play_Main(void);

@@ -24,6 +24,7 @@ void PspPlatform_LogLine(const char* line);
 
 f32 gNextVsViewScale;
 f32 gVsViewScale;
+bool gVsHudAfterWorld;
 s32 gPlayerInactive[4];
 s32 gVsMenuSelection;
 u8 gShowHud;
@@ -374,9 +375,48 @@ void Game_SetScene(void) {
     }
 }
 
+// the lines between the four views
+static void Game_DrawSplitBorder(void) {
+    gDPSetColorDither(gMasterDisp++, G_CD_NOISE);
+    gDPSetAlphaDither(gMasterDisp++, G_AD_NOISE);
+    gDPSetCycleType(gMasterDisp++, G_CYC_1CYCLE);
+    gDPSetCombineMode(gMasterDisp++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
+    gDPSetRenderMode(gMasterDisp++, G_RM_XLU_SURF, G_RM_XLU_SURF2);
+    gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 0, 0, 0, 0);
+    gDPFillRectangle(gMasterDisp++, SCREEN_WIDTH / 2 - 2 - 1, SCREEN_MARGIN, SCREEN_WIDTH / 2 + 2,
+                     SCREEN_HEIGHT - SCREEN_MARGIN);
+    gDPFillRectangle(gMasterDisp++, SCREEN_MARGIN, SCREEN_HEIGHT / 2 - 2 - 1, SCREEN_WIDTH - SCREEN_MARGIN,
+                     SCREEN_HEIGHT / 2 + 2);
+
+    if (gLevelType == LEVELTYPE_PLANET) {
+        gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 0, 0, 0, 255);
+    } else {
+        gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 100, 100, 255, 255);
+    }
+
+    gDPFillRectangle(gMasterDisp++, SCREEN_WIDTH / 2 - 1 - 1, SCREEN_MARGIN, SCREEN_WIDTH / 2 + 1,
+                     SCREEN_HEIGHT - SCREEN_MARGIN);
+    gDPFillRectangle(gMasterDisp++, SCREEN_MARGIN, SCREEN_HEIGHT / 2 - 1 - 1, SCREEN_WIDTH - SCREEN_MARGIN,
+                     SCREEN_HEIGHT / 2 + 1);
+
+    HUD_8008CB8C();
+}
+
+static void Game_DrawVersusHud(s32 playerNum) {
+    if ((gPlayer[playerNum].state == PLAYERSTATE_ACTIVE) || (gPlayer[playerNum].state == PLAYERSTATE_U_TURN)) {
+        s32 savedPlayerNum = gPlayerNum;
+
+        gPlayerNum = playerNum;
+        HUD_Draw();
+        HUD_EdgeArrows_Update();
+        gPlayerNum = savedPlayerNum;
+    }
+}
+
 void Game_Update(void) {
     s32 i;
     s32 fullViewSlot = -1;
+    bool splitBorder = false;
     u8 partialFill;
     u8 soundMode;
 #if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
@@ -607,12 +647,18 @@ void Game_Update(void) {
         PSP_TRACE("game update: draw");
 #ifdef TARGET_PSP
         PspFrameInterpolation_SetWorldScope(true);
+        if (gDrawMode == DRAW_PLAY && gVersusMode && gCamCount == 4) {
+            PspFrameInterpolation_SetVersusView(fullViewSlot);
+        }
         if (fullViewSlot >= 0 && !PspSpectate_IsWatching() && gDrawMode == DRAW_PLAY) {
             for (i = 0; i < gCamCount; i++) {
                 if (i != fullViewSlot && !gPlayerInactive[i]) Display_UpdateHiddenView(i);
             }
         }
         PspSpectate_Capture();
+        // the hud holds still between ticks so it belongs with the cached overlay
+        gVsHudAfterWorld = (gCamCount == 4) && gVersusMode && (gDrawMode == DRAW_PLAY) &&
+                           ((fullViewSlot >= 0) || (gVsViewScale == 1.5f));
 #endif
         Game_Draw(fullViewSlot >= 0 ? fullViewSlot : 0);
         PSP_TRACE("game update: draw done");
@@ -637,29 +683,7 @@ void Game_Update(void) {
             gDPPipeSync(gMasterDisp++);
             gDPSetScissor(gMasterDisp++, G_SC_NON_INTERLACE, SCREEN_MARGIN, SCREEN_MARGIN, SCREEN_WIDTH - SCREEN_MARGIN,
                           SCREEN_HEIGHT - SCREEN_MARGIN);
-            gDPSetColorDither(gMasterDisp++, G_CD_NOISE);
-            gDPSetAlphaDither(gMasterDisp++, G_AD_NOISE);
-            gDPSetCycleType(gMasterDisp++, G_CYC_1CYCLE);
-            gDPSetCombineMode(gMasterDisp++, G_CC_PRIMITIVE, G_CC_PRIMITIVE);
-            gDPSetRenderMode(gMasterDisp++, G_RM_XLU_SURF, G_RM_XLU_SURF2);
-            gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 0, 0, 0, 0);
-            gDPFillRectangle(gMasterDisp++, SCREEN_WIDTH / 2 - 2 - 1, SCREEN_MARGIN, SCREEN_WIDTH / 2 + 2,
-                             SCREEN_HEIGHT - SCREEN_MARGIN);
-            gDPFillRectangle(gMasterDisp++, SCREEN_MARGIN, SCREEN_HEIGHT / 2 - 2 - 1, SCREEN_WIDTH - SCREEN_MARGIN,
-                             SCREEN_HEIGHT / 2 + 2);
-
-            if (gLevelType == LEVELTYPE_PLANET) {
-                gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 0, 0, 0, 255);
-            } else {
-                gDPSetPrimColor(gMasterDisp++, 0x00, 0x00, 100, 100, 255, 255);
-            }
-
-            gDPFillRectangle(gMasterDisp++, SCREEN_WIDTH / 2 - 1 - 1, SCREEN_MARGIN, SCREEN_WIDTH / 2 + 1,
-                             SCREEN_HEIGHT - SCREEN_MARGIN);
-            gDPFillRectangle(gMasterDisp++, SCREEN_MARGIN, SCREEN_HEIGHT / 2 - 1 - 1, SCREEN_WIDTH - SCREEN_MARGIN,
-                             SCREEN_HEIGHT / 2 + 1);
-
-            HUD_8008CB8C();
+            splitBorder = true;
         }
 
 #ifdef TARGET_PSP
@@ -672,14 +696,26 @@ void Game_Update(void) {
             PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_HUD);
         }
 #if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
-        cacheHud = (gCamCount == 1) || (gCamCount == 4 && gVersusMode && gDrawMode == DRAW_PLAY &&
-                                      (fullViewSlot >= 0 || gVsViewScale == 1.5f));
+        cacheHud = (gCamCount == 1) || gVsHudAfterWorld;
         if (cacheHud) {
             gMasterDisp->words.w0 = PSP_HUD_SUBLIST_BEGIN;
             gMasterDisp->words.w1 = 0;
             gMasterDisp++;
         }
 #endif
+        if (splitBorder) {
+            if (gVsHudAfterWorld) {
+                for (i = 4; i > 0; i--) {
+                    // end on the view that the world ended on
+                    Game_InitViewport(&gMasterDisp, gCamCount, i & 3);
+                    Game_DrawVersusHud(i & 3);
+                }
+                gDPPipeSync(gMasterDisp++);
+                gDPSetScissor(gMasterDisp++, G_SC_NON_INTERLACE, SCREEN_MARGIN, SCREEN_MARGIN,
+                              SCREEN_WIDTH - SCREEN_MARGIN, SCREEN_HEIGHT - SCREEN_MARGIN);
+            }
+            Game_DrawSplitBorder();
+        }
         if (gCamCount == 1) {
             Graphics_FillRectangle(&gMasterDisp, 0, 0, SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1, gPlayerGlareReds[0],
                                    gPlayerGlareGreens[0], gPlayerGlareBlues[0], gPlayerGlareAlphas[0]);
@@ -703,10 +739,8 @@ void Game_Update(void) {
                                        gPlayerGlareReds[fullViewSlot], gPlayerGlareGreens[fullViewSlot],
                                        gPlayerGlareBlues[fullViewSlot], gPlayerGlareAlphas[fullViewSlot]);
             }
-            if ((gDrawMode == DRAW_PLAY) && ((gPlayer[fullViewSlot].state == PLAYERSTATE_ACTIVE) ||
-                                             (gPlayer[fullViewSlot].state == PLAYERSTATE_U_TURN))) {
-                HUD_Draw();
-                HUD_EdgeArrows_Update();
+            if (gVsHudAfterWorld) {
+                Game_DrawVersusHud(fullViewSlot);
             }
         } else {
             for (i = 0; i < gCamCount; i++) {
