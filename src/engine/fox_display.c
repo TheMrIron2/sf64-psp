@@ -5,6 +5,9 @@
 #include "assets/ast_versus.h"
 #include "assets/ast_sector_z.h"
 #include "src/psp/command_source.h"
+#ifdef TARGET_PSP
+#include "src/psp/spectate.h"
+#endif
 
 Vec3f D_display_801613B0[4];
 Vec3f D_display_801613E0[4];
@@ -1678,6 +1681,59 @@ void Display_CsLevelCompleteHandleCamera(Player* player) {
     }
 }
 
+#ifdef TARGET_PSP
+// drawing a view also updates its camera angles and drops locks that left it
+void Display_UpdateHiddenView(s32 slot) {
+    Player* camPlayer = &gPlayer[slot];
+    Vec3f* eye = &camPlayer->cam.eye;
+    Vec3f* at = &camPlayer->cam.at;
+    Vec3f offset;
+    Vec3f view;
+    s32 i;
+
+    camPlayer->camYaw = -Math_Atan2F(eye->x - at->x, eye->z - at->z);
+    camPlayer->camPitch = -Math_Atan2F(eye->y - at->y, sqrtf(SQ(eye->z - at->z) + SQ(eye->x - at->x)));
+    Matrix_RotateZ(gCalcMatrix, camPlayer->camRoll * M_DTOR, MTXF_NEW);
+    Matrix_RotateX(gCalcMatrix, -camPlayer->camPitch, MTXF_APPLY);
+    Matrix_RotateY(gCalcMatrix, camPlayer->camYaw, MTXF_APPLY);
+
+    for (i = 0; i < gCamCount; i++) {
+        Player* target = &gPlayer[i];
+
+        if ((gVsLockOnTimers[i][slot] == 0) || !target->draw || (target->form == FORM_ON_FOOT)) {
+            continue;
+        }
+        offset.x = target->pos.x - eye->x;
+        offset.y = target->pos.y - eye->y;
+        offset.z = target->trueZpos + target->zPath - eye->z;
+        if (target->form == FORM_LANDMASTER) {
+            offset.y += target->unk_18C + 30.0f;
+        }
+        Matrix_MultVec3fNoTranslate(gCalcMatrix, &offset, &view);
+        if ((view.z > 300.0f) || (view.z < -8000.0f) || (fabsf(view.x) > (fabsf(view.z * 0.5f) + 100.0f)) ||
+            (fabsf(view.y) > (fabsf(view.z * 0.5f) + 100.0f))) {
+            gVsLockOnTimers[i][slot] = 0;
+        }
+    }
+
+    for (i = 0; i < ARRAY_COUNT(gActors); i++) {
+        Actor* actor = &gActors[i];
+
+        if ((actor->obj.status == OBJ_FREE) || (actor->lockOnTimers[slot] == 0)) {
+            continue;
+        }
+        offset.x = actor->obj.pos.x - eye->x;
+        offset.y = actor->obj.pos.y - eye->y;
+        offset.z = actor->obj.pos.z - eye->z;
+        Matrix_MultVec3fNoTranslate(gCalcMatrix, &offset, &view);
+        if ((view.z > -300.0f) || (view.z < ((actor->info.drawType == 2) ? -12000.0f : -20000.0f)) ||
+            (fabsf(view.x) > (fabsf(view.z * 0.5f) + 500.0f)) || (fabsf(view.y) > (fabsf(view.z * 0.5f) + 500.0f))) {
+            actor->lockOnTimers[slot] = 0;
+        }
+    }
+}
+#endif
+
 void Display_Update(void) {
     s32 i;
     Vec3f tempVec;
@@ -1686,7 +1742,11 @@ void Display_Update(void) {
     s32 pad;
     Player* player;
     Player* camPlayer = &gPlayer[gPlayerNum];
+    bool fullView = false;
 
+#ifdef TARGET_PSP
+    fullView = PspSpectate_FullViewSlot() >= 0;
+#endif
     sDrawCockpit = false;
 
     // 511 hit count cap
@@ -1921,7 +1981,8 @@ void Display_Update(void) {
 
     Background_DrawLensFlare();
 
-    if ((gCamCount != 1) && ((camPlayer->state == PLAYERSTATE_ACTIVE) || (camPlayer->state == PLAYERSTATE_U_TURN))) {
+    // a full view draws its hud with the cached overlay after the world
+    if ((gCamCount != 1) && !fullView && ((camPlayer->state == PLAYERSTATE_ACTIVE) || (camPlayer->state == PLAYERSTATE_U_TURN))) {
         HUD_Draw();
         HUD_EdgeArrows_Update();
     }

@@ -6,6 +6,7 @@
 #include "src/psp/input.h"
 #include "src/psp/input_stick.h"
 #include "src/psp/menu.h"
+#include "src/psp/adhoc.h"
 
 static OSContPad sPad;
 static u32 sPreviousButtons;
@@ -131,17 +132,27 @@ void PspInput_RequireRelease(void) {
 
 // Preserve serial input locks and supply one neutral simulation sample on close
 void PspInput_FilterGameInput(OSContPad* pads) {
-    int i;
+    int i, blocked = sReleaseGate || PspMenu_IsOpen();
     if (PspSpectate_IsWatching()) {
+        if (PspSpectate_PlayerSlot()) {
+            PspAdhocInput input = { 0 };
+            if (!blocked) {
+                input.button = pads[0].button;
+                input.stickX = pads[0].stick_x;
+                input.stickY = pads[0].stick_y;
+            }
+            PspAdhoc_SubmitInput(&input);
+        }
         for (i = 0; i < 4; i++) {
             pads[i].button = 0;
             pads[i].stick_x = pads[i].stick_y = 0;
         }
     }
-    if (sReleaseGate || PspMenu_IsOpen() || PspSpectate_IsWatching()) {
+    if (blocked) {
         pads[0].button = 0;
         pads[0].stick_x = 0;
         pads[0].stick_y = 0;
         if (sReleaseReady) sReleaseGate = 0;
     }
+    if (!PspSpectate_IsWatching()) PspSpectate_FillRemotePads(pads);
 }

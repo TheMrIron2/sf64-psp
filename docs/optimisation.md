@@ -1357,6 +1357,83 @@ HUD cache use. The counter now remembers whether the task visited a clipped
 quadrant. The mesh counts and timings from the original captures remain
 usable.
 
+The follow-up `fastpaths/hud-census-222mhz.csv` confirmed HUD sublist replay on
+339 of 340 render-only presentations during the closed-menu window. The
+346 presentations paired with a simulation update averaged 15.46 ms of
+frontend work and reached 18.13 ms at the 95th percentile. Render-only
+presentations averaged 11.49 ms. The full window delivered 58.66 FPS and
+missed 16 presentation deadlines, with no simulation deadline misses.
+It also recorded about 93 newly emitted chain draws per presentation against
+79 in the earlier 222 MHz capture. The two captures sampled different
+workloads, so the timings do not isolate the cost of the HUD replay.
+
+The two-PSP test on 27 December confirmed that the spectator's single camera
+worked visually. The owner observed about 3 ms in that view and 8 ms in split
+screen. Both `SF64PROFILE/ADHOC-27DEC2026/twopsp` captures were at 222 MHz and
+marked the overlay open throughout. They delivered 58.84 and 55.61 completed
+presentations per second, with 12 and 70 missed presentation deadlines and
+no missed simulation deadlines. They do not label roles or camera selections.
+Solo Versus now has a Leave Versus action in the PSP overlay. It applies the
+match exit at the graphics boundary so a new solo run can start in the same
+launch.
+
+The 29 December 222 MHz host capture with one spectator is in
+`build/experiments/versus-leave/census-000.csv`. Over a 13.19-second
+closed-menu window, it delivered 56.43 presentations per second with 46
+missed presentation deadlines and no missed simulation deadlines. Over an
+equally long solo window from `fastpaths/census-001.csv`, the corresponding
+values were 59.79, two and zero. Mean frontend time was 12.88 ms in both
+windows, while measured game update time rose from 4.16 to 6.66 ms. The two
+windows sampled different play, and game update timing includes more than
+snapshot capture. A hosted run with zero watchers and the same route can
+help locate the extra work.
+
+Split screen costs more than a campaign view for four reasons:
+
+- The world is visited four times in draw generation and four times in each
+  frontend pass. This is inherent to the view and is the largest share.
+- The viewport remap built a new projection with a new serial for every
+  quadrant draw. The GU backend compares the serial, so it uploaded the matrix
+  again and left its consecutive mesh path every time.
+- Each quadrant draws its HUD inside the world region. The cached HUD sublist
+  and the native gauges do not apply there.
+- Skinned on-foot models, the dynamic floor and the Titania path still skip
+  subviewports.
+
+The remap now keeps one projected and one screen space matrix, keyed on the
+source matrix contents, viewport and HUD fit. An unchanged key keeps its
+serial. The result is identical, so Accurate and Fast both use it. The timing
+gain has not been measured on hardware.
+
+Versus now draws one full screen view by default. Graphics > Versus View
+restores split screen and is saved as `versus_view`. The HUD of a full view is
+drawn after the world inside the cached HUD sublist, which also places the
+marker that ends the replay runs.
+
+Drawing a view has gameplay effects. It updates that player's camera angles and
+drops the locks on targets that left the view. `Display_UpdateHiddenView` does
+this for an active player whose view is not drawn. Skipping a view without it
+leaves stale aim and locks that never expire.
+
+The `kind=10` counters sat in the context span that a replay run restores, so
+a replay could overwrite them. They now sit outside it. Do not use the draw
+counts of older captures to judge how much a replay reused. Rows with `kind=11`
+describe each Versus simulation: role (solo, host or guest), full view slot or
+minus one, remote seat mask, own slot, snapshot capture time in microseconds
+and wire bytes.
+
+Snapshot packing walked every record twice with a `memcpy` call per word,
+because the build uses `-fno-builtin`. It now packs in one pass of word loads,
+and the world checksum hashes words. How much of the 2.5 ms host difference
+this removes is unmeasured. Compare `kind=11` capture times before changing it
+further.
+
+A guest can now hold a seat in the match. The host simulates every ship. The
+guest sends its pad once per tick with the previous three samples, so a lost
+packet drops no press, and draws the host's snapshots. Seats are fixed when a
+match starts. There is no prediction, so the guest sees its own input after a
+round trip and the snapshot interpolation delay.
+
 The Bolse reference measured about 1.24 ms/task of retained vertex preparation
 with about 15 admissions per task. Even eliminating all measured preparation
 would miss the 2 ms architecture gate, so this evidence did not justify a

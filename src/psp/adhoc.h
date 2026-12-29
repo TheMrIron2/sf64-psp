@@ -51,7 +51,14 @@ typedef struct {
     int worldBytes;
     int scans;
     int scanGroups;
+    int slot;
+    int playerSlots;
 } PspAdhocView;
+
+typedef struct {
+    u16 button;
+    s8 stickX, stickY;
+} PspAdhocInput;
 
 void PspAdhoc_Host(int matchType);
 void PspAdhoc_Search(int matchType);
@@ -61,6 +68,11 @@ void PspAdhoc_GetView(PspAdhocView* view);
 void PspAdhoc_SetHostProgress(PspAdhocHostPhase phase, int stage, u32 frame);
 int PspAdhoc_PublishWorld(const void* data, int bytes);
 int PspAdhoc_ReadWorld(void* data, int capacity, u32* sequence);
+// a guest asks for a seat and the host hands out slots 1 to 3
+void PspAdhoc_SetPlaying(int playing);
+int PspAdhoc_IsPlaying(void);
+void PspAdhoc_SubmitInput(const PspAdhocInput* input);
+int PspAdhoc_ReadInput(int slot, PspAdhocInput* input);
 void PspAdhoc_Shutdown(void);
 
 #endif

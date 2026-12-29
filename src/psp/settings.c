@@ -32,6 +32,7 @@ static int sGePersistentVertices;
 static int sVfpuMatrixLerp;
 static int sVisualSine;
 static int sReuseTextureBlock;
+static int sVersusSplit, sActiveVersusSplit, sVersusSplitPending;
 static char sExtraSettings[384];
 
 static int sDisplayMode = -1;
@@ -96,6 +97,7 @@ static int psp_settings_read(const char* path) {
     int vfpuMatrixLerp = 0;
     int visualSine = 1;
     int reuseTextureBlock = 1;
+    int versusSplit = 0;
     unsigned version = 0, seenBackend = 0, seenQuality = 0, seenAudio = 0, extraBytes = 0, i, begin;
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
     int bytes;
@@ -131,6 +133,8 @@ static int psp_settings_read(const char* path) {
             }
         } else if (psp_settings_prefix(data + begin, "cpu_clock=")) {
             clockMhz = psp_settings_equal(data + begin + sizeof("cpu_clock=") - 1, "222") ? 222 : 333;
+        } else if (psp_settings_prefix(data + begin, "versus_view=")) {
+            versusSplit = psp_settings_equal(data + begin + sizeof("versus_view=") - 1, "split");
         } else if (i != begin) {
             unsigned length = i - begin;
             if ( !psp_settings_assignment(data + begin) || extraBytes + length + 1 >= sizeof(extras)) return 0;
@@ -167,6 +171,7 @@ static int psp_settings_read(const char* path) {
     sVfpuMatrixLerp = vfpuMatrixLerp;
     sVisualSine = visualSine;
     sReuseTextureBlock = reuseTextureBlock;
+    sVersusSplit = versusSplit;
     psp_settings_copy(sExtraSettings, extras, extraBytes + 1);
     return 1;
 }
@@ -183,10 +188,10 @@ static int psp_settings_save_backend(PspGfxBackendKind backend) {
 
     if (!psp_settings_suffix(temporary, ".tmp") || !psp_settings_suffix(backup, ".bak")) return 0;
 
-    snprintf(data, sizeof(data), "version=2\ngraphics_backend=%s\ngraphics_quality=%s\naudio_mode=%s\ncpu_clock=%d\n%s",
+    snprintf(data, sizeof(data), "version=2\ngraphics_backend=%s\ngraphics_quality=%s\naudio_mode=%s\ncpu_clock=%d\nversus_view=%s\n%s",
              backend == PSP_GFX_KIND_PSPGL ? "pspgl" : "gu",
              sGraphicsQuality == PSP_GRAPHICS_FAST ? "fast" : "accurate", audioNames[sAudioMode],
-             sClockMhz, sExtraSettings);
+             sClockMhz, sVersusSplit ? "split" : "full", sExtraSettings);
     sceIoRemove(temporary);
     fd = sceIoOpen(temporary, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
     if (fd < 0) return 0;
@@ -242,6 +247,7 @@ void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault
     sVfpuMatrixLerp = 0;
     sVisualSine = 1;
     sReuseTextureBlock = 1;
+    sVersusSplit = sVersusSplitPending = 0;
     sQualityPending = 0;
     sAudioPending = 0;
     sExtraSettings[0] = 0;
@@ -255,6 +261,7 @@ void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault
     sGraphicsQuality = PSP_GRAPHICS_FAST;
 #endif
     sActiveGraphicsQuality = sGraphicsQuality;
+    sActiveVersusSplit = sVersusSplit;
     psp_settings_apply_clock();
     PspAudioMode_Request(sAudioMode);
     PspFrameInterpolation_SetVfpuMatrixLerp(sVfpuMatrixLerp);
@@ -302,6 +309,14 @@ void PspSettings_SetClockMhz(int mhz) {
     if (mhz == sClockMhz && !sBackendSaveFailed) return;
     sClockMhz = mhz;
     sClockPending = 1;
+}
+
+int PspSettings_GetVersusSplit(void) { return sVersusSplit; }
+int PspSettings_UseVersusSplit(void) { return sActiveVersusSplit; }
+
+void PspSettings_SetVersusSplit(int split) {
+    sVersusSplit = split != 0;
+    sVersusSplitPending = 1;
 }
 
 PspAudioMode PspSettings_GetAudioMode(void) {
@@ -364,7 +379,8 @@ void PspSettings_SetPresentationHz(int hz) {
 }
 
 int PspSettings_NeedsBoundary(void) {
-    return sDisplayMode >= 0 || sPresentationHz != 0 || sQualityPending || sAudioPending || sClockPending
+    return sDisplayMode >= 0 || sPresentationHz != 0 || sQualityPending || sAudioPending || sClockPending ||
+           sVersusSplitPending
 #if PSP_FPS_OVERLAY
            || sTogglePerformance
 #endif
@@ -374,7 +390,12 @@ int PspSettings_NeedsBoundary(void) {
 // Called before simulation generation with the previous graphics task complete
 void PspSettings_Apply(void) {
     if (sClockPending) psp_settings_apply_clock();
-    if (sQualityPending || sAudioPending || sClockPending) {
+    if (sQualityPending || sAudioPending || sClockPending || sVersusSplitPending) {
+        if (sActiveVersusSplit != sVersusSplit) {
+            sActiveVersusSplit = sVersusSplit;
+            PspFrameInterpolation_Reset();
+            PspGfxBackend_ReplayCacheInvalidate();
+        }
         if (sActiveGraphicsQuality != sGraphicsQuality) {
             sActiveGraphicsQuality = sGraphicsQuality;
             PspFrameInterpolation_Reset();
@@ -384,6 +405,7 @@ void PspSettings_Apply(void) {
         sQualityPending = 0;
         sAudioPending = 0;
         sClockPending = 0;
+        sVersusSplitPending = 0;
     }
 #if PSP_FPS_OVERLAY
     if (sTogglePerformance) {

@@ -607,6 +607,11 @@ void Game_Update(void) {
         PSP_TRACE("game update: draw");
 #ifdef TARGET_PSP
         PspFrameInterpolation_SetWorldScope(true);
+        if (fullViewSlot >= 0 && !PspSpectate_IsWatching() && gDrawMode == DRAW_PLAY) {
+            for (i = 0; i < gCamCount; i++) {
+                if (i != fullViewSlot && !gPlayerInactive[i]) Display_UpdateHiddenView(i);
+            }
+        }
         PspSpectate_Capture();
 #endif
         Game_Draw(fullViewSlot >= 0 ? fullViewSlot : 0);
@@ -667,8 +672,8 @@ void Game_Update(void) {
             PSP_COMMAND_SOURCE_MARK(gMasterDisp++, PSP_COMMAND_SOURCE_HUD);
         }
 #if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
-        cacheHud = (gCamCount == 1) || (gCamCount == 4 && fullViewSlot < 0 && gVersusMode &&
-                                      gVsViewScale == 1.5f && gDrawMode == DRAW_PLAY);
+        cacheHud = (gCamCount == 1) || (gCamCount == 4 && gVersusMode && gDrawMode == DRAW_PLAY &&
+                                      (fullViewSlot >= 0 || gVsViewScale == 1.5f));
         if (cacheHud) {
             gMasterDisp->words.w0 = PSP_HUD_SUBLIST_BEGIN;
             gMasterDisp->words.w1 = 0;
@@ -697,6 +702,11 @@ void Game_Update(void) {
                 Graphics_FillRectangle(&gMasterDisp, 0, 0, SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1,
                                        gPlayerGlareReds[fullViewSlot], gPlayerGlareGreens[fullViewSlot],
                                        gPlayerGlareBlues[fullViewSlot], gPlayerGlareAlphas[fullViewSlot]);
+            }
+            if ((gDrawMode == DRAW_PLAY) && ((gPlayer[fullViewSlot].state == PLAYERSTATE_ACTIVE) ||
+                                             (gPlayer[fullViewSlot].state == PLAYERSTATE_U_TURN))) {
+                HUD_Draw();
+                HUD_EdgeArrows_Update();
             }
         } else {
             for (i = 0; i < gCamCount; i++) {

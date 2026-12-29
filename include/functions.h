@@ -103,6 +103,9 @@ void Display_Arwing_Skel(ArwingInfo*);
 void Display_DrawEngineGlow(EngineGlowColor);
 void Display_SetupPlayerSfxPos(Player*);
 void Display_Update(void);
+#ifdef TARGET_PSP
+void Display_UpdateHiddenView(s32 slot);
+#endif
 
 // fox_edata
 void Ve1Wall1_Draw(Scenery*);

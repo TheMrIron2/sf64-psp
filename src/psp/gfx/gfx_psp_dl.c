@@ -409,8 +409,11 @@ typedef struct {
     u32 cachedProjectionSerial;
     int alignedMatricesValid;
     u32 matrixFlagsSeen;
-    float viewportProjection[4][4] __attribute__((aligned(16)));
-    u32 viewportDrawSerial;
+#if PSP_GFX_BACKEND_GU && PROFILE_CENSUS
+    // replay runs restore the fields below so the counters stay above them
+    u32 censusQuadrantChainDraws, censusQuadrantMeshDraws, censusQuadrantHudReplays;
+    u8 censusSawClippedQuadrant;
+#endif
     float hudCanvasScaleX;
     float hudCanvasAnchorX;
     n64psp_hud_transform hudWidget;
@@ -422,10 +425,6 @@ typedef struct {
 #if PSP_GFX_BACKEND_GU
     u16 scissorLeft, scissorTop, scissorRight, scissorBottom;
     u8 clippedQuadrant;
-#if PROFILE_CENSUS
-    u32 censusQuadrantChainDraws, censusQuadrantMeshDraws, censusQuadrantHudReplays;
-    u8 censusSawClippedQuadrant;
-#endif
 #endif
     float minX;
     float minY;
@@ -2515,24 +2514,62 @@ static int psp_gfx_dl_has_subviewport(const PspGfxDlContext* ctx) {
            ctx->viewportTransX != SCREEN_WIDTH * 2 || ctx->viewportTransY != SCREEN_HEIGHT * 2;
 }
 
+// one entry for screen space draws and one for projected draws
+typedef struct {
+    float projection[4][4] __attribute__((aligned(16)));
+    float source[4][4];
+    float fitScale, fitAnchor;
+    s16 scaleX, scaleY, transX, transY;
+    u32 serial;
+} PspGfxDlViewportProjection;
+
+static PspGfxDlViewportProjection sPspGfxDlViewportProjections[2];
+static u32 sPspGfxDlViewportSerial;
+
+static int psp_gfx_dl_same_matrix(const float (*a)[4], const float (*b)[4]) {
+    const u32* x = (const u32*) a;
+    const u32* y = (const u32*) b;
+    u32 difference = 0;
+    int i;
+
+    for (i = 0; i < 16; i++) difference |= x[i] ^ y[i];
+    return difference == 0;
+}
+
+// keep the matrix and serial while nothing changed so the backend can skip the upload
 static void psp_gfx_dl_apply_rsp_viewport(PspGfxDlContext* ctx, PspGfxDrawState* state) {
-    float identity[4][4];
-    const float (*projection)[4] = (const float (*)[4]) state->projectionMatrix;
+    static const float identity[4][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } };
+    const float (*source)[4] = (const float (*)[4]) state->projectionMatrix;
+    PspGfxDlViewportProjection* cached = &sPspGfxDlViewportProjections[1];
 
     if (!psp_gfx_dl_has_subviewport(ctx) && ctx->hudCanvasScaleX == 1.0f) return;
-    if (state->pretransformed || projection == NULL) {
-        psp_gfx_dl_identity(identity);
-        projection = identity;
+    if (state->pretransformed || source == NULL) {
+        source = identity;
+        cached = &sPspGfxDlViewportProjections[0];
     }
-    n64psp_viewport_project(ctx->viewportProjection, projection,
-        ctx->viewportScaleX, ctx->viewportScaleY, ctx->viewportTransX, ctx->viewportTransY,
-        SCREEN_WIDTH, SCREEN_HEIGHT);
-    if (ctx->hudCanvasScaleX != 1.0f) {
-        n64psp_viewport_fit_projection_x(ctx->viewportProjection, ctx->hudCanvasAnchorX,
-                                        SCREEN_WIDTH, ctx->hudCanvasScaleX);
+    if (cached->serial == 0 || cached->scaleX != ctx->viewportScaleX || cached->scaleY != ctx->viewportScaleY ||
+        cached->transX != ctx->viewportTransX || cached->transY != ctx->viewportTransY ||
+        cached->fitScale != ctx->hudCanvasScaleX || cached->fitAnchor != ctx->hudCanvasAnchorX ||
+        !psp_gfx_dl_same_matrix(cached->source, source)) {
+        __builtin_memcpy(cached->source, source, sizeof(cached->source));
+        cached->scaleX = ctx->viewportScaleX;
+        cached->scaleY = ctx->viewportScaleY;
+        cached->transX = ctx->viewportTransX;
+        cached->transY = ctx->viewportTransY;
+        cached->fitScale = ctx->hudCanvasScaleX;
+        cached->fitAnchor = ctx->hudCanvasAnchorX;
+        n64psp_viewport_project(cached->projection, source,
+            ctx->viewportScaleX, ctx->viewportScaleY, ctx->viewportTransX, ctx->viewportTransY,
+            SCREEN_WIDTH, SCREEN_HEIGHT);
+        if (ctx->hudCanvasScaleX != 1.0f) {
+            n64psp_viewport_fit_projection_x(cached->projection, ctx->hudCanvasAnchorX,
+                                            SCREEN_WIDTH, ctx->hudCanvasScaleX);
+        }
+        if (++sPspGfxDlViewportSerial == 0) sPspGfxDlViewportSerial++;
+        cached->serial = sPspGfxDlViewportSerial;
     }
-    state->projectionMatrix = &ctx->viewportProjection[0][0];
-    state->projectionSerial = ++ctx->viewportDrawSerial;
+    state->projectionMatrix = &cached->projection[0][0];
+    state->projectionSerial = cached->serial;
     state->pretransformed = 0;
 }
 

@@ -536,6 +536,13 @@ void func_versus_800BE924(s32 index) {
     f32 D_800D4B90[] = { 40.0f, 200.0f, 40.0f, 200.0f };
     f32 D_800D4BA0[] = { 20.0f, 20.0f, 140.0f, 140.0f };
 
+#ifdef TARGET_PSP
+    if (PspSpectate_FullViewSlot() == index) {
+        D_800D4B90[index] = 120.0f;
+        D_800D4BA0[index] = 80.0f;
+    }
+#endif
+
     RCP_SetupDL(&gMasterDisp, SETUPDL_78);
 
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
@@ -575,6 +582,13 @@ void func_versus_800BECA8(s32 index) {
     f32 D_800D4BB0[] = { 40.0f, 200.0f, 40.0f, 200.0f };
     f32 D_800D4BC0[] = { 40.0f, 40.0f, 160.0f, 160.0f };
 
+#ifdef TARGET_PSP
+    if (PspSpectate_FullViewSlot() == index) {
+        D_800D4BB0[index] = 120.0f;
+        D_800D4BC0[index] = 100.0f;
+    }
+#endif
+
     RCP_SetupDL(&gMasterDisp, SETUPDL_76);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 30, 0, 255);
     func_versus_800BC88C(D_800D4BB0[index], D_800D4BC0[index], 1.0f);
@@ -595,6 +609,10 @@ void func_versus_800BED78(void) {
 s32 func_versus_800BEDDC(void) {
     s32 i;
     s32 var_s4 = 0;
+    s32 fullView = -1;
+#ifdef TARGET_PSP
+    fullView = PspSpectate_FullViewSlot();
+#endif
 
     if (!sUnlockLandmaster && !sUnlockOnFoot || (gVersusStage == VS_STAGE_SECTOR_Z)) {
         func_versus_800BED78();
@@ -602,7 +620,7 @@ s32 func_versus_800BEDDC(void) {
     }
 
     for (i = 0; i < 4; i++) {
-        if (gPlayerInactive[i]) {
+        if (gPlayerInactive[i] || (fullView >= 0 && i != fullView)) {
             continue;
         }
 
@@ -795,7 +813,10 @@ s32 func_versus_800BF59C(void) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_78);
 
         if (fullView >= 0) {
-            if (gPlayerInactive[i] || gPlayer[i].state == PLAYERSTATE_VS_STANDBY) {
+            if (!gPlayerInactive[i] && D_80178850[i] && (gVsMatchType != VS_MATCH_BATTLE) &&
+                (sUnlockLandmaster || sUnlockOnFoot)) {
+                func_versus_800BE924(i);
+            } else if (gPlayerInactive[i] || gPlayer[i].state == PLAYERSTATE_VS_STANDBY) {
 #ifdef TARGET_PSP
                 Versus_PspHudBegin(4, 300, 228, N64PSP_HUD_RIGHT | N64PSP_HUD_BOTTOM);
 #endif
@@ -1359,7 +1380,7 @@ s32 func_versus_800C0E78(void) {
     };
 
     for (i = 0; i < 4; i++) {
-        if (gControllerPlugged[i] == true) {
+        if (!gPlayerInactive[i]) {
             RCP_SetupDL(&gMasterDisp, SETUPDL_83);
             gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 0, 255);
             Graphics_DisplaySmallText(D_800D4C90[i], D_800D4CA4[i], 1.0f, 1.0f, D_800D4C80[i]);
@@ -1396,6 +1417,9 @@ s32 func_versus_800C1138(s32 max, s32 arg1) {
     s32 i;
     s32 j;
 
+#ifdef TARGET_PSP
+    if (PspSpectate_FullViewSlot() >= 0) D_800D4CB8[arg1] = 160.0f - max * 4.5f;
+#endif
     for (i = 0; i < max; i++) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_77);
         j = gVsKills[arg1][i];
@@ -1523,6 +1547,9 @@ bool Versus_WaitFrames(s32 frame) {
 }
 
 void Versus_PlayAgain(void) {
+#ifdef TARGET_PSP
+    PspSpectate_SeatPlayers();
+#endif
     Player_InitVersus();
     gVsMatchState = VS_STATE_0;
     sVsDrawMode = 0;
@@ -1536,6 +1563,13 @@ void Versus_ReturnToMenu(void) {
     D_game_800D2870 = true;
     gBgColor = 0;
 }
+
+#ifdef TARGET_PSP
+int Versus_CanLeaveMatch(void) {
+    return gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_VERSUS && gVersusMode &&
+           (gPlayState == PLAY_UPDATE || gPlayState == PLAY_PAUSE);
+}
+#endif
 
 void Versus_LeaveMultiplayer(void) {
 #ifdef TARGET_PSP
@@ -1891,6 +1925,9 @@ void Versus_StartMatch(void) {
 
         case 2:
             gDrawMode = DRAW_NONE;
+#ifdef TARGET_PSP
+            PspSpectate_SeatPlayers();
+#endif
             Play_Setup();
 
             if (gVersusStage == VS_STAGE_SECTOR_Z) {
