@@ -12,6 +12,9 @@
 #include "src/psp/overlay.h"
 #include "src/psp/settings.h"
 #include "src/psp/audio_mode.h"
+#if PSP_AUDIO_ME_MIST && PSP_AUDIO
+#include "src/psp/audio_me.h"
+#endif
 #include "src/psp/display.h"
 #include "src/psp/frame_scheduler.h"
 #include "src/psp/profiler.h"
@@ -637,6 +640,10 @@ void PspMenu_Publish(void) {
         ROW("Colour: %s", colours[PspSettings_GetMenuColour()]);
         if (PspAudioMode_GetRequested() != PspAudioMode_GetActive())
             snprintf(view.status, MENU_TEXT, "%s", "Switching audio...");
+#if PSP_AUDIO_ME_MIST && PSP_AUDIO
+        else if (PspAudioMode_GetActive() == PSP_AUDIO_ASYNC)
+            snprintf(view.status, MENU_TEXT, "Mixer: %s", PspAudioMe_IsActive() ? "MIST" : "Allegrex");
+#endif
     } else if (sScreen == MENU_GRAPHICS) {
         int mode = PspDisplay_GetConfig()->mode;
         int vis = PspFrameScheduler_GetPresentationVIs();
