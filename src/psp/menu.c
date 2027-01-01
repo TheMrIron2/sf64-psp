@@ -31,6 +31,7 @@ int Versus_CanLeaveMatch(void);
 
 enum { MENU_MAIN, MENU_SETTINGS, MENU_GRAPHICS, MENU_DIAGNOSTICS,
        MENU_MULTIPLAYER, MENU_MULTIPLAYER_HOST, MENU_MULTIPLAYER_JOIN, MENU_NET_STATS };
+enum { MAIN_RESUME, MAIN_SETTINGS, MAIN_GRAPHICS, MAIN_DIAGNOSTICS, MAIN_ROOM, MAIN_LEAVE_GAME, MAIN_LEAVE_VERSUS, MAIN_COUNT };
 enum { ACTION_NONE, ACTION_START, ACTION_STOP, ACTION_TYPE, ACTION_SCENE_PREV, ACTION_SCENE_NEXT,
        ACTION_TRACE, ACTION_COVERAGE };
 
@@ -106,9 +107,8 @@ static int menu_multiplayer_rows(void) {
     PspAdhocState state = sMultiplayerNet.state;
     if (sScreen == MENU_MULTIPLAYER) return 4;
     if (sScreen == MENU_MULTIPLAYER_HOST && sMultiplayerFromGame) return 3;
-    if (state == PSP_ADHOC_ERROR) return sScreen == MENU_MULTIPLAYER_HOST ? 3 : 2;
-    if (sScreen == MENU_MULTIPLAYER_HOST) return state == PSP_ADHOC_HOSTING ? 3 : 2;
-    if (state == PSP_ADHOC_CONNECTED) return 2;
+    if (state == PSP_ADHOC_ERROR) return 2;
+    if (sScreen == MENU_MULTIPLAYER_HOST) return state == PSP_ADHOC_HOSTING ? 2 : 1;
     if (state == PSP_ADHOC_SEARCHING) return sMultiplayerNet.roomCount + 1;
     if (state == PSP_ADHOC_RESULTS) return sMultiplayerNet.roomCount + 2;
     return 1;
@@ -148,8 +148,10 @@ static void menu_multiplayer_update(u32 pressed) {
         }
         return;
     }
-    // enter the match as soon as the host sends one
-    if (sScreen == MENU_MULTIPLAYER_JOIN && state == PSP_ADHOC_CONNECTED && sMultiplayerNet.worldSnapshots) {
+    if (sScreen == MENU_MULTIPLAYER_JOIN && state == PSP_ADHOC_CONNECTED &&
+        (sMultiplayerNet.worldSnapshots || sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_STAGE ||
+         (sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_HANDICAP &&
+         sMultiplayerNet.slot && (sMultiplayerNet.handicapSlots & (1 << sMultiplayerNet.slot))))) {
         menu_multiplayer_finish(PSP_MULTIPLAYER_WATCH);
         return;
     }
@@ -165,20 +167,15 @@ static void menu_multiplayer_update(u32 pressed) {
         if (sSelected == 0) {
             if (sScreen == MENU_MULTIPLAYER_HOST) PspAdhoc_Host(sMultiplayerMatchType);
             else PspAdhoc_Search(sMultiplayerMatchType);
-        } else if (sScreen == MENU_MULTIPLAYER_HOST && sSelected == 1) {
-            menu_multiplayer_finish(PSP_MULTIPLAYER_SOLO);
         } else menu_multiplayer_back();
     } else if (detail && sScreen == MENU_MULTIPLAYER_HOST) {
         if (state == PSP_ADHOC_HOSTING && sSelected == 0) menu_multiplayer_finish(PSP_MULTIPLAYER_HOST);
-        else if (sSelected == (state == PSP_ADHOC_HOSTING ? 1 : 0)) menu_multiplayer_finish(PSP_MULTIPLAYER_SOLO);
         else menu_multiplayer_back();
     } else if (detail && (state == PSP_ADHOC_SEARCHING || state == PSP_ADHOC_RESULTS)) {
         if (sSelected < sMultiplayerNet.roomCount) PspAdhoc_Join(&sMultiplayerNet.rooms[sSelected]);
         else if (state == PSP_ADHOC_RESULTS && sSelected == sMultiplayerNet.roomCount)
             PspAdhoc_Search(sMultiplayerMatchType);
         else menu_multiplayer_back();
-    } else if (detail && state == PSP_ADHOC_CONNECTED && sSelected == 0) {
-        PspAdhoc_SetPlaying(!PspAdhoc_IsPlaying());
     } else if (detail) {
         menu_multiplayer_back();
     } else if (sSelected < 2) {
@@ -222,9 +219,22 @@ static int menu_can_leave_versus(void) {
     return !sHostingContinued && !PspSpectate_IsWatching() && Versus_CanLeaveMatch();
 }
 
+// lists the items of the main screen in order
+static int menu_main_items(int* items) {
+    int n = 0;
+    items[n++] = MAIN_RESUME;
+    items[n++] = MAIN_SETTINGS;
+    items[n++] = MAIN_GRAPHICS;
+    if (PSP_MENU_DIAGNOSTICS) items[n++] = MAIN_DIAGNOSTICS;
+    if (sHostingContinued) items[n++] = MAIN_ROOM;
+    if (PspSpectate_IsWatching()) items[n++] = MAIN_LEAVE_GAME;
+    if (menu_can_leave_versus()) items[n++] = MAIN_LEAVE_VERSUS;
+    return n;
+}
+
 static int menu_rows(void) {
-    if (sScreen == MENU_MAIN) return 3 + !!PSP_MENU_DIAGNOSTICS + sHostingContinued +
-        2 * PspSpectate_IsWatching() + PspNetStats_Available() + menu_can_leave_versus();
+    int items[MAIN_COUNT];
+    if (sScreen == MENU_MAIN) return menu_main_items(items);
     if (sScreen == MENU_GRAPHICS) {
         return 5 + !!PSP_FPS_OVERLAY + PSP_GFX_BACKEND_SELECTABLE
 #if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
@@ -236,7 +246,8 @@ static int menu_rows(void) {
     if (sScreen == MENU_SETTINGS) return 2;
     if (sScreen == MENU_DIAGNOSTICS) {
         return 2 + (PSP_MENU_CAPTURES ? 3 : 0) + !!PROFILE_HW_COUNTERS +
-               !!PSP_RENDERER_DIAGNOSTICS + !!(PSP_NATIVE_COVERAGE_AB && !PSP_GFX_BACKEND_GU);
+               !!PSP_RENDERER_DIAGNOSTICS + !!(PSP_NATIVE_COVERAGE_AB && !PSP_GFX_BACKEND_GU) +
+               PspNetStats_Available();
     }
     return 1;
 }
@@ -250,7 +261,10 @@ void PspMenu_EndHosting(void) {
 
 void PspMenu_UpdateHosting(int active, PspAdhocHostPhase phase, int stage, u32 frame) {
     if (!sHostingContinued) return;
+    PspAdhoc_SetHostMusic(Audio_GetRequestedBgm());
     if (!active) PspMenu_EndHosting();
+    else if (Option_VersusHandicapActive()) PspAdhoc_SetHostProgress(PSP_ADHOC_HOST_HANDICAP, stage, 0);
+    else if (Option_VersusStageActive()) PspAdhoc_SetHostProgress(PSP_ADHOC_HOST_STAGE, stage, 0);
     else PspAdhoc_SetHostProgress(phase, stage, frame);
 }
 
@@ -283,7 +297,7 @@ void PspMenu_Update(u32 pressed) {
     if (!sOpen) return;
     if (pressed & PSP_CTRL_CIRCLE) {
         if (sScreen == MENU_MAIN) sOpen = 0;
-        sScreen = MENU_MAIN;
+        sScreen = sScreen == MENU_NET_STATS ? MENU_DIAGNOSTICS : MENU_MAIN;
         sSelected = 0;
         return;
     }
@@ -292,40 +306,33 @@ void PspMenu_Update(u32 pressed) {
     if (!activate && !adjust) return;
 
     if (sScreen == MENU_MAIN && activate) {
-        if (sSelected == 0) sOpen = 0;
-        else if (menu_can_leave_versus() && sSelected == menu_rows() - 1) {
-            sLeaveVersus = 1;
-            sOpen = 0;
-            sSelected = 0;
-        }
-        else if (PspNetStats_Available() && sSelected == 3 + !!PSP_MENU_DIAGNOSTICS +
-                 sHostingContinued + 2 * PspSpectate_IsWatching()) {
-            sScreen = MENU_NET_STATS;
-            sSelected = 0;
-        }
-        else if (PspSpectate_IsWatching() &&
-                 sSelected == 3 + !!PSP_MENU_DIAGNOSTICS + sHostingContinued) {
-            if (!PspSpectate_PlayerSlot()) PspSpectate_CycleCamera();
-        }
-        else if (PspSpectate_IsWatching() &&
-                 sSelected == 4 + !!PSP_MENU_DIAGNOSTICS + sHostingContinued) {
-            PspSpectate_Stop();
-            sOpen = 0;
-        }
-        else if (sHostingContinued && sSelected == 3 + !!PSP_MENU_DIAGNOSTICS) {
-            sScreen = MENU_MULTIPLAYER_HOST;
-            sMultiplayerActive = sMultiplayerFromGame = 1;
-            sSelected = 0;
-        }
-        else {
-            sScreen = sSelected == 1 ? MENU_SETTINGS : sSelected == 2 ? MENU_GRAPHICS : MENU_DIAGNOSTICS;
-            sSelected = 0;
+        int items[MAIN_COUNT];
+        menu_main_items(items);
+        row = items[sSelected];
+        sSelected = 0;
+        switch (row) {
+            case MAIN_RESUME: sOpen = 0; break;
+            case MAIN_SETTINGS: sScreen = MENU_SETTINGS; break;
+            case MAIN_GRAPHICS: sScreen = MENU_GRAPHICS; break;
+            case MAIN_DIAGNOSTICS: sScreen = MENU_DIAGNOSTICS; break;
+            case MAIN_ROOM:
+                sScreen = MENU_MULTIPLAYER_HOST;
+                sMultiplayerActive = sMultiplayerFromGame = 1;
+                break;
+            case MAIN_LEAVE_GAME:
+                PspSpectate_Stop();
+                sOpen = 0;
+                break;
+            case MAIN_LEAVE_VERSUS:
+                sLeaveVersus = 1;
+                sOpen = 0;
+                break;
         }
     } else if (sScreen == MENU_NET_STATS) {
         if (sSelected == 0) sStatsPage = (sStatsPage + direction + 7) % 7;
         else if (activate && sSelected == 5) sStatsAction = 1;
         else if (activate && sSelected == 6) sStatsAction = 2;
-        else if (activate && sSelected == 7) { sScreen = MENU_MAIN; sSelected = 0; }
+        else if (activate && sSelected == 7) { sScreen = MENU_DIAGNOSTICS; sSelected = 0; }
     } else if (sScreen == MENU_SETTINGS) {
         if (sSelected == 0) PspSettings_SetAudioMode(
             (PspAudioMode) ((PspSettings_GetAudioMode() + direction + PSP_AUDIO_MODE_COUNT) % PSP_AUDIO_MODE_COUNT));
@@ -378,7 +385,9 @@ void PspMenu_Update(u32 pressed) {
         if (sSelected == row++) sAction = ACTION_COVERAGE;
         else
 #endif
-        if (sSelected == row && activate) { sScreen = MENU_MAIN; sSelected = 0; }
+        if (PspNetStats_Available() && sSelected == row++) {
+            if (activate) { sScreen = MENU_NET_STATS; sSelected = 0; }
+        } else if (sSelected == row && activate) { sScreen = MENU_MAIN; sSelected = 0; }
     } else if (activate) {
         sScreen = MENU_MAIN;
         sSelected = 0;
@@ -585,12 +594,12 @@ void PspMenu_Publish(void) {
             if (sMultiplayerFromGame) {
                 ROW("Resume Game"); ROW("Close Room"); ROW("Back");
             } else {
-                if (sMultiplayerNet.state == PSP_ADHOC_HOSTING) ROW("Continue Hosting");
+                if (sMultiplayerNet.state == PSP_ADHOC_HOSTING) ROW("Start");
                 if (sMultiplayerNet.state == PSP_ADHOC_ERROR) {
                     snprintf(view.subtitle, MENU_TEXT, "%s", "Could not host a room");
                     ROW("Retry");
                 }
-                ROW("Continue Solo"); ROW("Back");
+                ROW("Back");
             }
             snprintf(view.status, MENU_TEXT, "%s", sMultiplayerNet.status);
         } else {
@@ -617,7 +626,10 @@ void PspMenu_Publish(void) {
             } else if (state == PSP_ADHOC_CONNECTED) {
                 static const char* const stages[] = { "Corneria", "Katina", "Sector Z" };
                 snprintf(view.subtitle, MENU_TEXT, "Connected to game %02d - Ch %d", sMultiplayerNet.roomId, sMultiplayerNet.channel);
-                if (sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_SETUP)
+                if (sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_HANDICAP)
+                    snprintf(view.status, MENU_TEXT, "%s", "Host is setting handicaps");
+                else if (sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_SETUP ||
+                         sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_STAGE)
                     snprintf(view.status, MENU_TEXT, "%s", "Host is choosing match settings");
                 else if (sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_PLAYING ||
                          sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_PAUSED)
@@ -625,7 +637,6 @@ void PspMenu_Publish(void) {
                              sMultiplayerNet.hostPhase == PSP_ADHOC_HOST_PAUSED ? "Paused: " : "",
                              stages[sMultiplayerNet.hostStage], (unsigned long) sMultiplayerNet.hostFrame);
                 else snprintf(view.status, MENU_TEXT, "%s", "Host is waiting in lobby");
-                ROW("Join as: %s", PspAdhoc_IsPlaying() ? "Player" : "Spectator");
                 ROW("Back");
             } else {
                 snprintf(view.subtitle, MENU_TEXT, "%s", state == PSP_ADHOC_JOINING ? "Joining game..." : "Starting Ad-Hoc...");
@@ -634,25 +645,16 @@ void PspMenu_Publish(void) {
         }
     } else if (sScreen == MENU_MAIN) {
         snprintf(view.title, MENU_TEXT, "%s", "Star Fox 64 PSP");
-        ROW("Resume Game"); ROW("Settings"); ROW("Graphics & Display");
-#if PSP_MENU_DIAGNOSTICS
-        ROW("Performance / Diagnostics");
-#endif
-        if (sHostingContinued) ROW("Ad-Hoc Room");
+        static const char* const labels[] = { "Resume Game", "Settings", "Graphics & Display",
+            "Performance / Diagnostics", "Ad-Hoc Room", "Leave Game", "Leave Versus" };
+        int items[MAIN_COUNT];
+        int i, count = menu_main_items(items);
+        for (i = 0; i < count; i++) ROW("%s", labels[items[i]]);
         if (PspSpectate_IsWatching()) {
-            PspAdhocView network;
-            int camera = PspSpectate_CameraSelection();
             int player = PspSpectate_PlayerSlot();
-            if (player) { ROW("Playing as Player %d", player + 1); }
-            else if (camera < 0) { ROW("Spectate View: Split Screen"); }
-            else { ROW("Spectate View: Camera %d", camera + 1); }
-            ROW("%s", player ? "Leave Game" : "Leave Spectate");
-            PspAdhoc_GetView(&network);
-            snprintf(view.status, MENU_TEXT, "%s [%lu]", PspSpectate_Status(),
-                     (unsigned long) network.worldSnapshots);
+            if (player) snprintf(view.status, MENU_TEXT, "Player %d: %s", player + 1, PspSpectate_Status());
+            else snprintf(view.status, MENU_TEXT, "%s", PspSpectate_Status());
         }
-        if (PspNetStats_Available()) ROW("Ad-Hoc Statistics");
-        if (menu_can_leave_versus()) ROW("Leave Versus");
     } else if (sScreen == MENU_SETTINGS) {
         static const char* const audio[] = { "Off", "Sync", "Async (fast)" };
         static const char* const colours[] = { "Green", "Red", "Blue" };
@@ -706,6 +708,7 @@ void PspMenu_Publish(void) {
             ROW("Native coverage mode: %lu", (unsigned long) stats.mode);
         }
 #endif
+        if (PspNetStats_Available()) ROW("Ad-Hoc Statistics");
         ROW("Back");
     }
 

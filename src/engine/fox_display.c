@@ -5,6 +5,9 @@
 #include "assets/ast_versus.h"
 #include "assets/ast_sector_z.h"
 #include "src/psp/command_source.h"
+#ifdef TARGET_PSP
+#include "src/psp/spectate.h"
+#endif
 
 Vec3f D_display_801613B0[4];
 Vec3f D_display_801613E0[4];
@@ -1310,6 +1313,25 @@ bool Display_CheckPlayerVisible(s32 index, s32 reflectY) {
 // unused
 s32 D_display_800CA2E8[16] = { 60, 40, 20, 20, 20, 20, 20, 20, 0, 0, 0, 0, 0, 0, 0, 0 };
 
+static bool Display_PlayerLockInView(const Vec3f* pos) {
+    f32 extent = fabsf(pos->z * 0.5f) + 100.0f;
+    return pos->z <= 300.0f && pos->z >= -8000.0f && fabsf(pos->x) <= extent && fabsf(pos->y) <= extent;
+}
+
+static void Display_SetPlayerLockPosition(s32 target, s32 shooter, Vec3f* origin) {
+    Vec3f* pos = &gLockOnTargetViewPos[shooter];
+    Matrix_MultVec3f(gGfxMatrix, origin, pos);
+    if (shooter == gPlayerNum && !Display_PlayerLockInView(pos)) {
+#ifdef TARGET_PSP
+        if (PspSpectate_IsWatching()) {
+            pos->z = 100.0f;
+            return;
+        }
+#endif
+        gVsLockOnTimers[target][shooter] = 0;
+    }
+}
+
 void Display_Player_Update(Player* player, s32 reflectY) {
     s32 i;
     Vec3f sp50 = { 0.0f, 0.0f, 0.0f };
@@ -1325,14 +1347,7 @@ void Display_Player_Update(Player* player, s32 reflectY) {
             if (gVersusMode) {
                 for (i = 0; i < gCamCount; i++) {
                     if (gVsLockOnTimers[player->num][i] != 0) {
-                        Matrix_MultVec3f(gGfxMatrix, &sp50, &gLockOnTargetViewPos[i]);
-                        if ((i == gPlayerNum) &&
-                            ((gLockOnTargetViewPos[i].z > 300.0f) || (gLockOnTargetViewPos[i].z < -8000.0f) ||
-                             (fabsf(gLockOnTargetViewPos[i].x) > (fabsf(gLockOnTargetViewPos[i].z * 0.5f) + 100.0f)) ||
-                             (fabsf(gLockOnTargetViewPos[i].y)) > (fabsf(gLockOnTargetViewPos[i].z * 0.5f) + 100.0f))) {
-
-                            gVsLockOnTimers[player->num][i] = 0;
-                        }
+                        Display_SetPlayerLockPosition(player->num, i, &sp50);
                     }
                 }
             }
@@ -1378,14 +1393,7 @@ void Display_Player_Update(Player* player, s32 reflectY) {
             if (gVersusMode) {
                 for (i = 0; i < gCamCount; i++) {
                     if (gVsLockOnTimers[player->num][i] != 0) {
-                        Matrix_MultVec3f(gGfxMatrix, &sp50, &gLockOnTargetViewPos[i]);
-                        if ((i == gPlayerNum) &&
-                            ((gLockOnTargetViewPos[i].z > 300.0f) || (gLockOnTargetViewPos[i].z < -8000.0f) ||
-                             (fabsf(gLockOnTargetViewPos[i].x) > (fabsf(gLockOnTargetViewPos[i].z * 0.5f) + 100.0f)) ||
-                             (fabsf(gLockOnTargetViewPos[i].y) > (fabsf(gLockOnTargetViewPos[i].z * 0.5f) + 100.0f)))) {
-
-                            gVsLockOnTimers[player->num][i] = 0;
-                        }
+                        Display_SetPlayerLockPosition(player->num, i, &sp50);
                     }
                 }
             }
@@ -1679,6 +1687,36 @@ void Display_CsLevelCompleteHandleCamera(Player* player) {
 }
 
 #ifdef TARGET_PSP
+static void Display_VersusViewMatrix(Matrix* matrix, const Player* player, f32 yaw, f32 pitch) {
+    Matrix_RotateZ(matrix, player->camRoll * M_DTOR, MTXF_NEW);
+    Matrix_RotateX(matrix, -pitch, MTXF_APPLY);
+    Matrix_RotateY(matrix, yaw, MTXF_APPLY);
+}
+
+static void Display_VersusTargetPosition(Matrix* matrix, const Vec3f* eye, const Player* target, Vec3f* view) {
+    Vec3f offset;
+    offset.x = target->pos.x - eye->x;
+    offset.y = target->pos.y - eye->y;
+    offset.z = target->trueZpos + target->zPath - eye->z;
+    if (target->form == FORM_LANDMASTER) {
+        offset.y += target->unk_18C + 30.0f;
+    }
+    Matrix_MultVec3fNoTranslate(matrix, &offset, view);
+}
+
+bool Display_IsPlayerLockVisible(const Player* shooter, const Player* target) {
+    const Vec3f* eye = &shooter->cam.eye;
+    const Vec3f* at = &shooter->cam.at;
+    f32 yaw = -Math_Atan2F(eye->x - at->x, eye->z - at->z);
+    f32 pitch = -Math_Atan2F(eye->y - at->y, sqrtf(SQ(eye->z - at->z) + SQ(eye->x - at->x)));
+    Matrix matrix;
+    Vec3f view;
+
+    Display_VersusViewMatrix(&matrix, shooter, yaw, pitch);
+    Display_VersusTargetPosition(&matrix, eye, target, &view);
+    return target->draw && view.z < 0.0f && Display_PlayerLockInView(&view);
+}
+
 // drawing a view also updates its camera angles and drops locks that left it
 void Display_UpdateHiddenView(s32 slot) {
     Player* camPlayer = &gPlayer[slot];
@@ -1690,9 +1728,7 @@ void Display_UpdateHiddenView(s32 slot) {
 
     camPlayer->camYaw = -Math_Atan2F(eye->x - at->x, eye->z - at->z);
     camPlayer->camPitch = -Math_Atan2F(eye->y - at->y, sqrtf(SQ(eye->z - at->z) + SQ(eye->x - at->x)));
-    Matrix_RotateZ(gCalcMatrix, camPlayer->camRoll * M_DTOR, MTXF_NEW);
-    Matrix_RotateX(gCalcMatrix, -camPlayer->camPitch, MTXF_APPLY);
-    Matrix_RotateY(gCalcMatrix, camPlayer->camYaw, MTXF_APPLY);
+    Display_VersusViewMatrix(gCalcMatrix, camPlayer, camPlayer->camYaw, camPlayer->camPitch);
 
     for (i = 0; i < gCamCount; i++) {
         Player* target = &gPlayer[i];
@@ -1700,15 +1736,8 @@ void Display_UpdateHiddenView(s32 slot) {
         if ((gVsLockOnTimers[i][slot] == 0) || !target->draw || (target->form == FORM_ON_FOOT)) {
             continue;
         }
-        offset.x = target->pos.x - eye->x;
-        offset.y = target->pos.y - eye->y;
-        offset.z = target->trueZpos + target->zPath - eye->z;
-        if (target->form == FORM_LANDMASTER) {
-            offset.y += target->unk_18C + 30.0f;
-        }
-        Matrix_MultVec3fNoTranslate(gCalcMatrix, &offset, &view);
-        if ((view.z > 300.0f) || (view.z < -8000.0f) || (fabsf(view.x) > (fabsf(view.z * 0.5f) + 100.0f)) ||
-            (fabsf(view.y) > (fabsf(view.z * 0.5f) + 100.0f))) {
+        Display_VersusTargetPosition(gCalcMatrix, eye, target, &view);
+        if (!Display_PlayerLockInView(&view)) {
             gVsLockOnTimers[i][slot] = 0;
         }
     }

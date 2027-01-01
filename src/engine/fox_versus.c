@@ -1228,6 +1228,10 @@ s32 Versus_GetMenuInput(void) {
     for (i = 0; i < 4; i++) {
         if (gControllerPlugged[i] == true) {
             stick_y = gControllerPress[i].stick_y;
+#ifdef TARGET_PSP
+            if (gControllerHold[i].button & U_JPAD) stick_y = 80;
+            if (gControllerHold[i].button & D_JPAD) stick_y = -80;
+#endif
             if (stick_y != 0) {
                 break;
             }
@@ -1616,6 +1620,11 @@ void Versus_LeaveMultiplayer(void) {
     PspPlatform_LogValue("close room level", (u32) gCurrentLevel);
 #endif
     if (gGameState == GSTATE_VS_INIT || gGameState == GSTATE_PLAY) {
+#ifdef TARGET_PSP
+        if (gGameState == GSTATE_PLAY && gPlayState == PLAY_PAUSE) {
+            Audio_PlayPauseSfx(0);
+        }
+#endif
         Versus_ReturnToMenu();
     }
 }
@@ -1629,9 +1638,38 @@ void Versus_dummy_800C175C(void) {
 void Versus_dummy_800C1764(void) {
 }
 
+#ifdef TARGET_PSP
+// the host wins when every guest has gone
+static void Versus_EndForHost(void) {
+    s32 i;
+
+    if (gVsMatchState == VS_STATE_2) {
+        Player_InitVersus();
+    }
+    for (i = 1; i < 4; i++) {
+        if (gPlayer[i].attacker >= 0) {
+            gPlayer[i].attacker = 1;
+        }
+        gPlayer[i].state = PLAYERSTATE_VS_STANDBY;
+    }
+    sVsWinner = 0;
+    gVsMatchWon = true;
+    SEQCMD_STOP_SEQUENCE(SEQ_PLAYER_BGM, 1);
+    SEQCMD_STOP_SEQUENCE(SEQ_PLAYER_FANFARE, 1);
+    sVsDrawMode = (gVsMatchType == VS_MATCH_TIME) ? 11 : 0;
+    gVsMatchState = VS_STATE_5;
+    Versus_ClearFrameCounter();
+}
+#endif
+
 bool Versus_Update(void) {
     s32 ret = 0;
 
+#ifdef TARGET_PSP
+    if (gVsMatchState >= VS_STATE_2 && gVsMatchState < VS_STATE_5 && PspSpectate_GuestsLeft()) {
+        Versus_EndForHost();
+    }
+#endif
     switch (gVsMatchState) {
         case VS_STATE_0:
             Versus_InitMatch();

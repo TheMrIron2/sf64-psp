@@ -44,6 +44,10 @@ static u16 psp_input_map_buttons(u32 buttons) {
     for (i = 0; i < sizeof(sBindings) / sizeof(sBindings[0]); i++) {
         if (buttons & sBindings[i].pspMask) mapped |= sBindings[i].n64Mask;
     }
+    if (buttons & PSP_CTRL_UP) mapped |= U_JPAD;
+    if (buttons & PSP_CTRL_DOWN) mapped |= D_JPAD;
+    if (buttons & PSP_CTRL_LEFT) mapped |= L_JPAD;
+    if (buttons & PSP_CTRL_RIGHT) mapped |= R_JPAD;
     return mapped;
 }
 
@@ -134,7 +138,7 @@ void PspInput_RequireRelease(void) {
 void PspInput_FilterGameInput(OSContPad* pads) {
     int i, blocked = sReleaseGate || PspMenu_IsOpen();
     if (PspSpectate_IsWatching()) {
-        if (PspSpectate_PlayerSlot()) {
+        if (PspSpectate_CanSendInput()) {
             PspAdhocInput input = { 0 };
             if (!blocked) {
                 input.button = pads[0].button;

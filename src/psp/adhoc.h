@@ -22,7 +22,9 @@ typedef enum {
     PSP_ADHOC_HOST_LOBBY,
     PSP_ADHOC_HOST_SETUP,
     PSP_ADHOC_HOST_PLAYING,
-    PSP_ADHOC_HOST_PAUSED
+    PSP_ADHOC_HOST_PAUSED,
+    PSP_ADHOC_HOST_HANDICAP,
+    PSP_ADHOC_HOST_STAGE
 } PspAdhocHostPhase;
 
 typedef struct {
@@ -53,6 +55,15 @@ typedef struct {
     int scanGroups;
     int slot;
     int playerSlots;
+    u8 handicapSlots;
+    u8 handicapReady;
+    u8 handicapChoices;
+    // the match setup screen of the host
+    u8 setupStep;
+    u8 setupStage;
+    u8 setupLimit;
+    // the sequence the host plays or zero when unknown
+    u8 hostMusic;
 } PspAdhocView;
 
 typedef struct {
@@ -66,11 +77,12 @@ void PspAdhoc_Join(const PspAdhocRoom* room);
 void PspAdhoc_Stop(void);
 void PspAdhoc_GetView(PspAdhocView* view);
 void PspAdhoc_SetHostProgress(PspAdhocHostPhase phase, int stage, u32 frame);
+void PspAdhoc_SetHostHandicap(u8 slots, u8 ready, u8 choices);
+void PspAdhoc_SetHostSetup(u8 step, u8 stage, u8 limit);
+void PspAdhoc_SetHostMusic(u8 music);
 int PspAdhoc_PublishWorld(const void* data, int bytes);
 int PspAdhoc_ReadWorld(void* data, int capacity, u32* sequence);
-// a guest asks for a seat and the host hands out slots 1 to 3
-void PspAdhoc_SetPlaying(int playing);
-int PspAdhoc_IsPlaying(void);
+// a guest is given a seat from 1 to 3
 void PspAdhoc_SubmitInput(const PspAdhocInput* input);
 // the newest sample number and a recent sample by number
 u32 PspAdhoc_InputSequence(void);

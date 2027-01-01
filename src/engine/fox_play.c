@@ -4,6 +4,7 @@
 #ifdef TARGET_PSP
 #include <n64psp/trig.h>
 #include "src/psp/frame_interpolation.h"
+#include "src/psp/spectate.h"
 #endif
 #include "fox_map.h"
 #include "assets/ast_corneria.h"
@@ -52,6 +53,9 @@ s32 sPlayWingSplashSfx;
 // a predicted step moves the player and leaves the rest of the world alone
 static bool sPredicting;
 static bool sPredictingSound;
+#define PREDICTING sPredicting
+#else
+#define PREDICTING false
 #endif
 Environment* sEnvironment;
 
@@ -3117,6 +3121,16 @@ void Player_ArwingLaser(Player* player) {
     }
 }
 
+static void Player_PlayBombSfx(Player* player) {
+#ifdef TARGET_PSP
+    if (sPredicting && !sPredictingSound) {
+        return;
+    }
+#endif
+    Audio_InitBombSfx(player->num, 1);
+    Audio_PlayBombFlightSfx(player->num, gPlayerShots[ARRAY_COUNT(gPlayerShots) - 1].sfxSource);
+}
+
 void Player_SmartBomb(Player* player) {
     if ((gBombCount[player->num] != 0) && (gBombButton[player->num] & gInputPress->button) &&
         (gPlayerShots[ARRAY_COUNT(gPlayerShots) - 1].obj.status == SHOT_FREE)) {
@@ -3138,8 +3152,7 @@ void Player_SmartBomb(Player* player) {
         gPlayerShots[ARRAY_COUNT(gPlayerShots) - 1].unk_48 = 30.0f;
         gPlayerShots[ARRAY_COUNT(gPlayerShots) - 1].unk_60 = 0;
 
-        Audio_InitBombSfx(player->num, 1);
-        Audio_PlayBombFlightSfx(player->num, gPlayerShots[ARRAY_COUNT(gPlayerShots) - 1].sfxSource);
+        Player_PlayBombSfx(player);
     }
 }
 
@@ -3242,7 +3255,7 @@ bool Player_UpdateLockOn(Player* player) {
             gChargeTimers[player->num] = 21;
         }
         if (gChargeTimers[player->num] == 20) {
-            Object_PlayerSfx(player->sfxSource, NA_SE_LOCK_SEARCH, player->num);
+            Player_PlaySfx(player->sfxSource, NA_SE_LOCK_SEARCH, player->num);
         }
 
         if (!((gInputHold->button & R_TRIG) && (gInputHold->button & Z_TRIG) && (player->form == FORM_ARWING) &&
@@ -3281,8 +3294,10 @@ bool Player_UpdateLockOn(Player* player) {
                     } else {
                         Player_SetupTankShot(player, &gPlayerShots[14 - player->num], PLAYERSHOT_LOCK_ON, 70.0f);
                     }
-                    Object_PlayerSfx(player->sfxSource, NA_SE_LOCK_ON_LASER, player->num);
-                    gControllerRumbleTimers[player->num] = 5;
+                    Player_PlaySfx(player->sfxSource, NA_SE_LOCK_ON_LASER, player->num);
+                    if (!PREDICTING) {
+                        gControllerRumbleTimers[player->num] = 5;
+                    }
                     return true;
                 }
                 break;
@@ -3300,9 +3315,11 @@ bool Player_UpdateLockOn(Player* player) {
                 } else {
                     Player_SetupTankShot(player, &gPlayerShots[14 - player->num], PLAYERSHOT_LOCK_ON, 70.0f);
                 }
-                Object_PlayerSfx(player->sfxSource, NA_SE_LOCK_ON_LASER, player->num);
                 gChargeTimers[player->num] = 0;
-                gControllerRumbleTimers[player->num] = 5;
+                Player_PlaySfx(player->sfxSource, NA_SE_LOCK_ON_LASER, player->num);
+                if (!PREDICTING) {
+                    gControllerRumbleTimers[player->num] = 5;
+                }
                 return true;
             }
         }
@@ -3337,8 +3354,7 @@ bool Player_UpdateLockOn(Player* player) {
             }
             gPlayerShots[ARRAY_COUNT(gPlayerShots) - 1].unk_48 = 30.0f;
             gPlayerShots[ARRAY_COUNT(gPlayerShots) - 1].unk_60 = 0;
-            Audio_InitBombSfx(player->num, 1);
-            Audio_PlayBombFlightSfx(player->num, gPlayerShots[ARRAY_COUNT(gPlayerShots) - 1].sfxSource);
+            Player_PlayBombSfx(player);
             return true;
         }
     }
@@ -3346,11 +3362,6 @@ bool Player_UpdateLockOn(Player* player) {
 }
 
 void Player_Shoot(Player* player) {
-#ifdef TARGET_PSP
-    if (sPredicting) {
-        return;
-    }
-#endif
     switch (player->form) {
         case FORM_ARWING:
             if ((player->arwing.rightWingState <= WINGSTATE_BROKEN) ||
@@ -6628,8 +6639,8 @@ void Camera_Update(Player* player) {
 }
 
 #ifdef TARGET_PSP
-// one tick of flight and camera for a guest that runs ahead of its host
-// the host still decides collisions and shots and damage
+// one tick of flight and camera and gunfire for a guest that runs ahead of its host
+// the host still decides collisions and damage
 void Player_Predict(Player* player, bool playSound) {
     s32 slot = player->num;
     s32 savedPlayerNum = gPlayerNum;
@@ -6646,6 +6657,10 @@ void Player_Predict(Player* player, bool playSound) {
     gControllerRumble = &gControllerRumbleFlags[slot];
     for (i = 0; i < 4; i++) {
         locks[i] = gVsLockOnTimers[slot][i];
+        // the target counts this down on the host
+        if ((gVsLockOnTimers[i][slot] != 0) && !(gInputHold->button & A_BUTTON)) {
+            gVsLockOnTimers[i][slot]--;
+        }
     }
 
     player->xShake = 0.0f;
@@ -6667,6 +6682,10 @@ void Player_Predict(Player* player, bool playSound) {
     }
     player->dmgEffect = player->dmgEffectTimer & 1;
     Player_UpdateHitMotion(player);
+    Math_SmoothStepToF(&gMuzzleFlashScale[slot], 0.0f, 1.0f, 0.4f, 0.01f);
+    if ((player->form == FORM_LANDMASTER) && (player->unk_1A0 != 0)) {
+        player->unk_1A0--;
+    }
     player->flags_228 = 0;
     player->sfx.bank = player->sfx.roll = 0;
 
@@ -6709,6 +6728,7 @@ void Player_Predict(Player* player, bool playSound) {
             default:
                 break;
         }
+        Player_Shoot(player);
         // no building is checked here so stay on the one underfoot
         if ((player->form != FORM_ARWING) && wasGrounded && !player->grounded && (player->vel.y <= 0.0f)) {
             player->pos.y = height;
@@ -7223,6 +7243,13 @@ void Play_Main(void) {
             break;
 
         case PLAY_PAUSE:
+#ifdef TARGET_PSP
+            if (gVersusMode && PspSpectate_GuestsLeft()) {
+                Audio_PlayPauseSfx(0);
+                gPlayState = PLAY_UPDATE;
+                break;
+            }
+#endif
             if (!gVersusMode) {
                 if ((gControllerPress[gMainController].button & R_TRIG) && (gPlayer[0].form != FORM_BLUE_MARINE) &&
                     (gPlayer[0].state != PLAYERSTATE_STANDBY)) {

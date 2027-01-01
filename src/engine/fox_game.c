@@ -148,6 +148,10 @@ void Game_SetGameState(void) {
         gFillScreenRed = gFillScreenGreen = gFillScreenBlue = 255;
     } else {
         gFillScreenRed = gFillScreenGreen = gFillScreenBlue = 0;
+#ifdef TARGET_PSP
+        // nothing raises the volume again for a wireless guest
+        if (!PspSpectate_KeepsSound())
+#endif
         Audio_FadeOutAll(1);
     }
     gFillScreenAlpha = 255;
@@ -311,7 +315,6 @@ void Game_Draw(s32 playerNum) {
             PSP_TRACE("draw title: done");
             break;
         case DRAW_OPTION:
-            Background_DrawStarfield();
             OvlMenu_CallFunction(OVLCALL_OPTION_DRAW, NULL);
             break;
         case DRAW_MAP:

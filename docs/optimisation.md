@@ -1454,7 +1454,7 @@ Using the same code matters more than the number of samples: a fixture flies
 4,000 ticks and matches the host four ticks ahead to 0.00003 units. That
 fixture covers the Arwing and Landmaster, not on foot.
 
-- The host decides collisions, damage and weapons. A difference it causes fades
+- The host decides collisions, damage and hits. A difference it causes fades
   by a fifth each tick, and one above 600 units is treated as a cut.
 - Prediction stops after 12 unanswered ticks so a stalled link holds the ship.
 - Hover motion reads `gGameFrameCount`, so each predicted step sets it.
@@ -1464,8 +1464,63 @@ fixture covers the Arwing and Landmaster, not on foot.
 A guest now draws an interpolated frame between ticks like any other game, so
 it can present 60 frames instead of 30. Object slots are reused between
 snapshots, so a slot whose object changed or jumped forgets its interpolation
-identity. Prediction cost, input lead and guest frame rate are unmeasured on
-hardware.
+identity. The original fullscreen prediction capture measured about 59.9
+completed presentations per second on each PSP. Median graphics time was
+6.50 ms on the 222 MHz host and 4.35 ms on the 333 MHz guest.
+
+Short graphics times can still accompany uneven motion if the guest advances
+its pose on packet arrival. The guest now keeps three snapshots and advances
+the playback tick at simulation cadence while buffered snapshots are available.
+Census event 12 records the newest host tick, playback tick and selected
+snapshot tick in fields A through C. Compare those with the match and ship
+states in fields D and E and the presentation gaps in the same capture. The
+playback change still needs a two-PSP check through a down and the results.
+
+A guest capture on 31 December held 59.95 FPS with no gap above 25 ms over
+16.2 seconds with the menu closed. Prediction took 0.22 ms per tick. Input lead
+averaged 2.8 ticks and playback one more, so a shot drawn only from snapshots
+came out about 126 ms after the button.
+
+The guest now fires its own lasers, cannon and gun in `Player_Predict` and
+`PlayerShot_Predict` moves them. Each snapshot restarts them from the shots of
+the host, so a wrong guess lasts until the next answer. The late copies of the
+same shots are hidden. A shot is hidden early when it meets an opponent moved
+ahead to the same tick, but the hit mark and damage wait for the host. Buildings
+are not tested because they already cover a shot that has gone inside. The
+fixture fires 439 shots over 8,000 ticks and every one matches the host four
+ticks ahead, bombs and charged shots included.
+
+Charged shots share their steering with the host and follow targets moved ahead
+to the same tick. Pressing the bomb button again is the guest's own input, so it
+draws the blast at once. Without that the bomb would fly on until the answer and
+then jump back about 700 units. A homing shot or bomb that touches a player
+stops there on that tick and waits for the host to confirm. Testing for contact
+one tick later let it slip past a moving target. The guest also ends the flight
+sound of a bomb that the host refused.
+
+A guest never runs the simulation that starts sounds, so the host sends them.
+Each snapshot repeats the sounds started and stopped in the last ten ticks, at
+most 32 of 20 bytes each before packing. A lost snapshot therefore drops none,
+and the guest plays each one on the tick it shows. Sounds made while drawing are
+left out because the guest draws them itself. A sound the guest already made by
+prediction cancels the host's copy for 20 ticks. If a longer gap loses a stop,
+the guest stops all effects so that none can loop for good.
+
+The guest compares the host's current sequence with its own every tick, so its
+music recovers without events. It does not match the position within a track.
+`Audio_FadeOutAll` must not run on a guest. Only an audio spec change raises
+those volumes again, and on PSP every `*_ROM_START` shares one address, so
+`Load_SceneFiles` reports no scene change and Versus never makes that change.
+
+The host's match setup screen travels in one byte of the progress packet. A guest
+with a seat sends its input samples there too, although the host ignores them,
+because each one brings back the current setup without waiting for the slow
+status interval.
+
+Shots had no interpolation identity and matched by draw order, so a shot that
+ended could pair the next one with the wrong previous pose. Each slot now has an
+identity that is dropped when the slot is reused. This applies to every mode.
+The cost and feel of predicted shots are unmeasured on hardware.
 
 The Bolse reference measured about 1.24 ms/task of retained vertex preparation
 with about 15 admissions per task. Even eliminating all measured preparation

@@ -39,6 +39,8 @@ void PlayerShot_SpawnTorpedoTrail(f32 xPos, f32 yPos, f32 zPos);
 void PlayerShot_Initialize(PlayerShot*);
 void PlayerShot_EffectExplosionMark_Spawn(f32, f32, f32, f32, f32, f32, f32, f32, f32, s32, s32);
 void PlayerShot_UpdateAll(void);
+bool PlayerShot_IsPredicted(const PlayerShot* shot, s32 slot);
+void PlayerShot_Predict(s32 slot);
 #ifdef TARGET_PSP
 // spawning an object marks its list so later shots in the same tick see it
 enum {
@@ -105,6 +107,7 @@ void Display_SetupPlayerSfxPos(Player*);
 void Display_Update(void);
 #ifdef TARGET_PSP
 void Display_UpdateHiddenView(s32 slot);
+bool Display_IsPlayerLockVisible(const Player* shooter, const Player* target);
 #endif
 
 // fox_edata
