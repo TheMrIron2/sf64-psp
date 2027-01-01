@@ -5,6 +5,7 @@
 #include "assets/ast_text.h"
 #include "assets/ast_versus.h"
 #ifdef TARGET_PSP
+#include "src/psp/button_prompts.h"
 #include "src/psp/display.h"
 #include "src/psp/platform.h"
 #include "src/psp/renderer.h"
@@ -489,6 +490,17 @@ s32 Versus_DrawCountdown(f32 xPos, f32 yPos, s32* countdown) {
     return 0;
 }
 
+static s32 Versus_ReadFormChoice(u16 buttons) {
+#ifdef TARGET_PSP
+    if (buttons & U_JPAD) return 1;
+    if (buttons & L_JPAD) return sUnlockLandmaster ? 2 : 0;
+    if (buttons & R_JPAD) return sUnlockOnFoot ? 3 : 0;
+#endif
+    if (sUnlockLandmaster && (buttons & B_BUTTON)) return 2;
+    if (sUnlockOnFoot && (buttons & (L_CBUTTONS | D_CBUTTONS | U_CBUTTONS | R_CBUTTONS))) return 3;
+    return (buttons & A_BUTTON) ? 1 : 0;
+}
+
 s32 Versus_SelectStartingForm(void) {
     s32 i;
     s32 ret = 0;
@@ -523,21 +535,11 @@ s32 Versus_SelectStartingForm(void) {
             sPlayerRespawnTimer[i]--;
         }
 
-        if (sUnlockLandmaster && (sPlayerFormOption[i] == 0) && (gControllerPress[i].button & B_BUTTON)) {
-            AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
-            sPlayerFormOption[i] = 2;
-        }
-
-        if (sUnlockOnFoot && (sPlayerFormOption[i] == 0) &&
-            ((gControllerPress[i].button & L_CBUTTONS) || (gControllerPress[i].button & D_CBUTTONS) ||
-             (gControllerPress[i].button & U_CBUTTONS) || (gControllerPress[i].button & R_CBUTTONS))) {
-            AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
-            sPlayerFormOption[i] = 3;
-        }
-
-        if ((sPlayerFormOption[i] == 0) && (gControllerPress[i].button & A_BUTTON)) {
-            AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
-            sPlayerFormOption[i] = 1;
+        if (sPlayerFormOption[i] == 0) {
+            sPlayerFormOption[i] = Versus_ReadFormChoice(gControllerPress[i].button);
+            if (sPlayerFormOption[i] != 0) {
+                AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
+            }
         }
 
         if (sPlayerFormOption[i] != 0) {
@@ -582,9 +584,19 @@ void func_versus_800BE924(s32 index) {
     if (sUnlockLandmaster && sUnlockOnFoot) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_78);
         gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+#ifdef TARGET_PSP
+        gDPSetTextureLUT(gMasterDisp++, G_TT_NONE);
+        PspButtonPrompt_Draw(&gMasterDisp, PSP_BUTTON_PROMPT_DPAD_UP, D_800D4B90[index] + 15.0f,
+                             D_800D4BA0[index] + 22.0f);
+        PspButtonPrompt_Draw(&gMasterDisp, PSP_BUTTON_PROMPT_DPAD_LEFT, D_800D4B90[index] + 15.0f,
+                             D_800D4BA0[index] + 40.0f);
+        PspButtonPrompt_Draw(&gMasterDisp, PSP_BUTTON_PROMPT_DPAD_RIGHT, D_800D4B90[index] + 15.0f,
+                             D_800D4BA0[index] + 58.0f);
+#else
         func_versus_800BD248(D_800D4B90[index] + 15.0f, D_800D4BA0[index] + 22.0f);
         func_versus_800BD2A0(D_800D4B90[index] + 15.0f, D_800D4BA0[index] + 40.0f);
         func_versus_800BD2F8(D_800D4B90[index] + 15.0f, D_800D4BA0[index] + 58.0f);
+#endif
 
         RCP_SetupDL(&gMasterDisp, SETUPDL_76);
         func_versus_800BD164(D_800D4B90[index] + 43.0f, D_800D4BA0[index] + 22.0f);
@@ -777,18 +789,8 @@ s32 Versus_UpdatePlayerStatus(void) {
                 sPlayerRespawnTimer[i]--;
             }
 
-            if (sUnlockLandmaster && (sPlayerFormOption[i] == 0) && (gControllerPress[i].button & B_BUTTON)) {
-                sPlayerFormOption[i] = 2;
-            }
-
-            if (sUnlockOnFoot && (sPlayerFormOption[i] == 0) &&
-                ((gControllerPress[i].button & L_CBUTTONS) || (gControllerPress[i].button & D_CBUTTONS) ||
-                 (gControllerPress[i].button & U_CBUTTONS) || (gControllerPress[i].button & R_CBUTTONS))) {
-                sPlayerFormOption[i] = 3;
-            }
-
-            if ((sPlayerFormOption[i] == 0) && (gControllerPress[i].button & A_BUTTON)) {
-                sPlayerFormOption[i] = 1;
+            if (sPlayerFormOption[i] == 0) {
+                sPlayerFormOption[i] = Versus_ReadFormChoice(gControllerPress[i].button);
             }
 
             if ((!sUnlockLandmaster && !sUnlockOnFoot) || (gVersusStage == VS_STAGE_SECTOR_Z)) {
@@ -1520,6 +1522,10 @@ void Versus_InitMatch(void) {
     for (i = 0; i < 4; i++) { sPlayerRespawnTimer[i] = 150; }
     // clang-format on
 
+#ifdef TARGET_PSP
+    sUnlockLandmaster = true;
+    sUnlockOnFoot = true;
+#else
     if (gSaveFile.save.data.planet[SAVE_SLOT_VENOM_2].normalClear == 1) {
         sUnlockLandmaster = true;
     } else {
@@ -1532,11 +1538,13 @@ void Versus_InitMatch(void) {
         sUnlockOnFoot = false;
     }
 
-    if (gVsMatchType == VS_MATCH_TIME) {
-        gVsPointsToWin = 10000;
-    }
     if (!sUnlockLandmaster) {
         sUnlockOnFoot = false;
+    }
+#endif
+
+    if (gVsMatchType == VS_MATCH_TIME) {
+        gVsPointsToWin = 10000;
     }
 
     gVsCountdown[0] = gVsTimeTrialLimit + 1;

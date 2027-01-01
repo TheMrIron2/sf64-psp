@@ -12,6 +12,7 @@
 #include <psppower.h>
 
 #define PSP_SETTINGS_PATH_SIZE 256
+#define PSP_SETTINGS_FILE_SIZE 544
 
 static char sSettingsPath[PSP_SETTINGS_PATH_SIZE] = "sf64-settings.cfg";
 static int sSettingsPathValid = 1;
@@ -33,12 +34,15 @@ static int sVfpuMatrixLerp;
 static int sVisualSine;
 static int sReuseTextureBlock;
 static int sVersusSplit, sActiveVersusSplit, sVersusSplitPending;
+static PspMenuColour sMenuColour;
+static int sMenuColourPending;
+static const char* const sMenuColourNames[PSP_MENU_COLOUR_COUNT] = { "green", "red", "blue" };
 static char sExtraSettings[384];
 
 static int sDisplayMode = -1;
 static int sPresentationHz;
-#if PSP_FPS_OVERLAY
 static int sPerformanceVisible = 1;
+#if PSP_FPS_OVERLAY
 static int sTogglePerformance;
 #endif
 
@@ -86,7 +90,7 @@ static int psp_settings_suffix(char* output, const char* suffix) {
 }
 
 static int psp_settings_read(const char* path) {
-    char data[512], extras[sizeof(sExtraSettings)];
+    char data[PSP_SETTINGS_FILE_SIZE], extras[sizeof(sExtraSettings)];
     PspGfxBackendKind backend = sGraphicsBackend;
     PspGraphicsQuality quality = PSP_GRAPHICS_ACCURATE;
     PspAudioMode audio = PSP_AUDIO_OFF;
@@ -97,7 +101,8 @@ static int psp_settings_read(const char* path) {
     int vfpuMatrixLerp = 0;
     int visualSine = 1;
     int reuseTextureBlock = 1;
-    int versusSplit = 0;
+    int performanceVisible = 1;
+    PspMenuColour menuColour = PSP_MENU_COLOUR_GREEN;
     unsigned version = 0, seenBackend = 0, seenQuality = 0, seenAudio = 0, extraBytes = 0, i, begin;
     SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
     int bytes;
@@ -133,9 +138,18 @@ static int psp_settings_read(const char* path) {
             }
         } else if (psp_settings_prefix(data + begin, "cpu_clock=")) {
             clockMhz = psp_settings_equal(data + begin + sizeof("cpu_clock=") - 1, "222") ? 222 : 333;
-        } else if (psp_settings_prefix(data + begin, "versus_view=")) {
-            versusSplit = psp_settings_equal(data + begin + sizeof("versus_view=") - 1, "split");
-        } else if (i != begin) {
+        } else if (psp_settings_prefix(data + begin, "performance_overlay=")) {
+            performanceVisible = !psp_settings_equal(data + begin + sizeof("performance_overlay=") - 1, "off");
+        } else if (psp_settings_prefix(data + begin, "menu_colour=")) {
+            const char* value = data + begin + sizeof("menu_colour=") - 1;
+            PspMenuColour colour;
+            for (colour = PSP_MENU_COLOUR_GREEN; colour < PSP_MENU_COLOUR_COUNT; colour++) {
+                if (psp_settings_equal(value, sMenuColourNames[colour])) {
+                    menuColour = colour;
+                    break;
+                }
+            }
+        } else if (i != begin && !psp_settings_prefix(data + begin, "versus_view=")) {
             unsigned length = i - begin;
             if ( !psp_settings_assignment(data + begin) || extraBytes + length + 1 >= sizeof(extras)) return 0;
             if (psp_settings_prefix(data + begin, "ge_lighting=")) {
@@ -171,7 +185,8 @@ static int psp_settings_read(const char* path) {
     sVfpuMatrixLerp = vfpuMatrixLerp;
     sVisualSine = visualSine;
     sReuseTextureBlock = reuseTextureBlock;
-    sVersusSplit = versusSplit;
+    sPerformanceVisible = performanceVisible;
+    sMenuColour = menuColour;
     psp_settings_copy(sExtraSettings, extras, extraBytes + 1);
     return 1;
 }
@@ -180,24 +195,26 @@ static int psp_settings_save_backend(PspGfxBackendKind backend) {
     static const char* const audioNames[] = { "off", "sync", "async" };
     char temporary[PSP_SETTINGS_PATH_SIZE];
     char backup[PSP_SETTINGS_PATH_SIZE];
-    char data[512];
-    unsigned length = 0;
+    char data[PSP_SETTINGS_FILE_SIZE];
+    int length;
     int hadPrevious = 0;
     int writeResult;
     SceUID fd;
 
     if (!psp_settings_suffix(temporary, ".tmp") || !psp_settings_suffix(backup, ".bak")) return 0;
 
-    snprintf(data, sizeof(data), "version=2\ngraphics_backend=%s\ngraphics_quality=%s\naudio_mode=%s\ncpu_clock=%d\nversus_view=%s\n%s",
-             backend == PSP_GFX_KIND_PSPGL ? "pspgl" : "gu",
-             sGraphicsQuality == PSP_GRAPHICS_FAST ? "fast" : "accurate", audioNames[sAudioMode],
-             sClockMhz, sVersusSplit ? "split" : "full", sExtraSettings);
+    length = snprintf(data, sizeof(data),
+                      "version=2\ngraphics_backend=%s\ngraphics_quality=%s\naudio_mode=%s\ncpu_clock=%d\n"
+                      "performance_overlay=%s\nmenu_colour=%s\n%s",
+                      backend == PSP_GFX_KIND_PSPGL ? "pspgl" : "gu",
+                      sGraphicsQuality == PSP_GRAPHICS_FAST ? "fast" : "accurate", audioNames[sAudioMode],
+                      sClockMhz, sPerformanceVisible ? "on" : "off", sMenuColourNames[sMenuColour], sExtraSettings);
+    if (length < 0 || length >= (int) sizeof(data) - 1) return 0;
     sceIoRemove(temporary);
     fd = sceIoOpen(temporary, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
     if (fd < 0) return 0;
-    while (data[length]) length++;
     writeResult = sceIoWrite(fd, data, length);
-    if (sceIoClose(fd) < 0 || writeResult != (int) length) {
+    if (sceIoClose(fd) < 0 || writeResult != length) {
         sceIoRemove(temporary);
         return 0;
     }
@@ -248,6 +265,12 @@ void PspSettings_Init(const char* executablePath, PspGfxBackendKind buildDefault
     sVisualSine = 1;
     sReuseTextureBlock = 1;
     sVersusSplit = sVersusSplitPending = 0;
+    sMenuColour = PSP_MENU_COLOUR_GREEN;
+    sMenuColourPending = 0;
+    sPerformanceVisible = 1;
+#if PSP_FPS_OVERLAY
+    sTogglePerformance = 0;
+#endif
     sQualityPending = 0;
     sAudioPending = 0;
     sExtraSettings[0] = 0;
@@ -311,12 +334,20 @@ void PspSettings_SetClockMhz(int mhz) {
     sClockPending = 1;
 }
 
-int PspSettings_GetVersusSplit(void) { return sVersusSplit; }
 int PspSettings_UseVersusSplit(void) { return sActiveVersusSplit; }
 
 void PspSettings_SetVersusSplit(int split) {
     sVersusSplit = split != 0;
     sVersusSplitPending = 1;
+}
+
+PspMenuColour PspSettings_GetMenuColour(void) { return sMenuColour; }
+
+void PspSettings_SetMenuColour(PspMenuColour colour) {
+    if (colour < PSP_MENU_COLOUR_GREEN || colour >= PSP_MENU_COLOUR_COUNT) return;
+    if (colour == sMenuColour && !sBackendSaveFailed) return;
+    sMenuColour = colour;
+    sMenuColourPending = 1;
 }
 
 PspAudioMode PspSettings_GetAudioMode(void) {
@@ -380,7 +411,7 @@ void PspSettings_SetPresentationHz(int hz) {
 
 int PspSettings_NeedsBoundary(void) {
     return sDisplayMode >= 0 || sPresentationHz != 0 || sQualityPending || sAudioPending || sClockPending ||
-           sVersusSplitPending
+           sVersusSplitPending || sMenuColourPending
 #if PSP_FPS_OVERLAY
            || sTogglePerformance
 #endif
@@ -389,30 +420,30 @@ int PspSettings_NeedsBoundary(void) {
 
 // Called before simulation generation with the previous graphics task complete
 void PspSettings_Apply(void) {
+    int savePending = sQualityPending || sAudioPending || sClockPending || sMenuColourPending;
+
     if (sClockPending) psp_settings_apply_clock();
-    if (sQualityPending || sAudioPending || sClockPending || sVersusSplitPending) {
-        if (sActiveVersusSplit != sVersusSplit) {
-            sActiveVersusSplit = sVersusSplit;
-            PspFrameInterpolation_Reset();
-            PspGfxBackend_ReplayCacheInvalidate();
-        }
-        if (sActiveGraphicsQuality != sGraphicsQuality) {
-            sActiveGraphicsQuality = sGraphicsQuality;
-            PspFrameInterpolation_Reset();
-            PspGfxBackend_ReplayCacheInvalidate();
-        }
-        sBackendSaveFailed = !psp_settings_save_backend(sGraphicsBackend);
-        sQualityPending = 0;
-        sAudioPending = 0;
-        sClockPending = 0;
-        sVersusSplitPending = 0;
+    if (sActiveVersusSplit != sVersusSplit || sActiveGraphicsQuality != sGraphicsQuality) {
+        sActiveVersusSplit = sVersusSplit;
+        sActiveGraphicsQuality = sGraphicsQuality;
+        PspFrameInterpolation_Reset();
+        PspGfxBackend_ReplayCacheInvalidate();
     }
+    sVersusSplitPending = 0;
 #if PSP_FPS_OVERLAY
     if (sTogglePerformance) {
         sPerformanceVisible = !sPerformanceVisible;
         sTogglePerformance = 0;
+        savePending = 1;
     }
 #endif
+    if (savePending) {
+        sBackendSaveFailed = !psp_settings_save_backend(sGraphicsBackend);
+        sQualityPending = 0;
+        sAudioPending = 0;
+        sClockPending = 0;
+        sMenuColourPending = 0;
+    }
     if (sDisplayMode >= 0) {
         if (PspDisplay_SetMode(sDisplayMode)) {
             PspFrameInterpolation_Reset();

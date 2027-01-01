@@ -2184,6 +2184,12 @@ void HUD_RadarMarks_Setup(void) {
     Item* item;
 
     for (i = 0; i < gCamCount; i++) {
+#ifdef TARGET_PSP
+        if (gVersusMode && gPlayerInactive[i]) {
+            gRadarMarks[i].enabled = false;
+            continue;
+        }
+#endif
         if (gPlayer[i].state == PLAYERSTATE_NEXT) {
             continue;
         }
@@ -2193,6 +2199,11 @@ void HUD_RadarMarks_Setup(void) {
         gRadarMarks[i].pos.z = gPlayer[i].trueZpos;
         gRadarMarks[i].pos.x = gPlayer[i].pos.x;
 
+#ifdef TARGET_PSP
+        if (gVersusMode) {
+            continue;
+        }
+#endif
         if (gPlayerNum == i) {
             continue;
         }

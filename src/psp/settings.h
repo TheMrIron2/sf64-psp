@@ -16,6 +16,13 @@ typedef enum {
     PSP_GE_LIGHTING_POWERED,
 } PspGeLightingMode;
 
+typedef enum {
+    PSP_MENU_COLOUR_GREEN,
+    PSP_MENU_COLOUR_RED,
+    PSP_MENU_COLOUR_BLUE,
+    PSP_MENU_COLOUR_COUNT,
+} PspMenuColour;
+
 int PspSettings_UseFastGraphics(void);
 int PspSettings_UseVisualSine(void);
 int PspSettings_ReuseTextureBlock(void);
@@ -38,9 +45,10 @@ void PspSettings_SetActiveGraphicsBackend(PspGfxBackendKind backend);
 PspGfxBackendKind PspSettings_GetActiveGraphicsBackend(void);
 void PspSettings_SetDisplayMode(n64psp_display_mode mode);
 void PspSettings_SetPresentationHz(int hz);
-int PspSettings_GetVersusSplit(void);
 int PspSettings_UseVersusSplit(void);
 void PspSettings_SetVersusSplit(int split);
+PspMenuColour PspSettings_GetMenuColour(void);
+void PspSettings_SetMenuColour(PspMenuColour colour);
 int PspSettings_NeedsBoundary(void);
 void PspSettings_Apply(void);
 int PspSettings_PerformanceVisible(void);

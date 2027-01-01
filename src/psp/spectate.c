@@ -1,4 +1,5 @@
 #include "global.h"
+#include "scenery360_near.h"
 #include "src/psp/adhoc.h"
 #include "src/psp/platform.h"
 #include "src/psp/input.h"
@@ -978,6 +979,9 @@ static void spectate_predict(int fresh) {
         else if (sPredictValid) spectate_predict_error(&sPredicted, player);
         sPredictValid = 0;
     } else {
+        if (base->form == FORM_ON_FOOT) {
+            Scenery360_FindActive();
+        }
         if (!sPredictValid) spectate_zero(&sPredictError, sizeof(sPredictError));
         for (i = 0; i < 4; i++) {
             targets[i] = gPlayer[i].pos;
@@ -1121,6 +1125,9 @@ void PspSpectate_FillRemotePads(OSContPad* pads) {
             pads[slot].button = input.button & (A_BUTTON | B_BUTTON | L_JPAD | R_JPAD);
         } else if (gGameState == GSTATE_PLAY && gVsMatchState < VS_STATE_5) {
             pads[slot].button = input.button & SPECTATE_REMOTE_BUTTONS;
+            if (gVsMatchState == VS_STATE_2 || (gPlayer && gPlayer[slot].state == PLAYERSTATE_VS_STANDBY)) {
+                pads[slot].button |= input.button & (U_JPAD | L_JPAD | R_JPAD);
+            }
         } else {
             continue;
         }

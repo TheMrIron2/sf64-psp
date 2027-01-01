@@ -31,7 +31,8 @@ int Versus_CanLeaveMatch(void);
 
 enum { MENU_MAIN, MENU_SETTINGS, MENU_GRAPHICS, MENU_DIAGNOSTICS,
        MENU_MULTIPLAYER, MENU_MULTIPLAYER_HOST, MENU_MULTIPLAYER_JOIN, MENU_NET_STATS };
-enum { MAIN_RESUME, MAIN_SETTINGS, MAIN_GRAPHICS, MAIN_DIAGNOSTICS, MAIN_ROOM, MAIN_LEAVE_GAME, MAIN_LEAVE_VERSUS, MAIN_COUNT };
+enum { MAIN_RESUME, MAIN_SETTINGS, MAIN_GRAPHICS, MAIN_DIAGNOSTICS, MAIN_CLOSE_ROOM, MAIN_LEAVE_GAME, MAIN_LEAVE_VERSUS,
+       MAIN_COUNT };
 enum { ACTION_NONE, ACTION_START, ACTION_STOP, ACTION_TYPE, ACTION_SCENE_PREV, ACTION_SCENE_NEXT,
        ACTION_TRACE, ACTION_COVERAGE };
 
@@ -51,14 +52,13 @@ typedef struct {
 static int sOpen;
 static int sScreen;
 static int sSelected;
-static int sColour;
 static int sMultiplayerMatchType;
 static int sMultiplayerChannel;
 static int sMultiplayerActive;
 static PspMultiplayerMenuResult sMultiplayerResult;
 static PspAdhocView sMultiplayerNet;
 static int sHostingContinued;
-static int sMultiplayerFromGame;
+static int sCloseRoom;
 static int sLeaveVersus;
 static int sStatsPage, sStatsAction;
 static const u32 sAccents[] = { 0xCD4E5C26, 0xCD3838A0, 0xCDA06030 };
@@ -77,7 +77,6 @@ static const char* menu_backend_name(PspGfxBackendKind backend) {
 
 void PspMenu_OpenMultiplayer(int matchType) {
     PspMenu_EndHosting();
-    sMultiplayerFromGame = 0;
     sMultiplayerMatchType = matchType;
     sMultiplayerActive = 1;
     sMultiplayerResult = PSP_MULTIPLAYER_PENDING;
@@ -95,7 +94,6 @@ PspMultiplayerMenuResult PspMenu_GetMultiplayerResult(void) {
 static void menu_multiplayer_finish(PspMultiplayerMenuResult result) {
     if (result != PSP_MULTIPLAYER_HOST && result != PSP_MULTIPLAYER_WATCH) PspAdhoc_Stop();
     sHostingContinued = result == PSP_MULTIPLAYER_HOST;
-    sMultiplayerFromGame = 0;
     sMultiplayerResult = result;
     sMultiplayerActive = 0;
     sOpen = 0;
@@ -106,7 +104,6 @@ static void menu_multiplayer_finish(PspMultiplayerMenuResult result) {
 static int menu_multiplayer_rows(void) {
     PspAdhocState state = sMultiplayerNet.state;
     if (sScreen == MENU_MULTIPLAYER) return 4;
-    if (sScreen == MENU_MULTIPLAYER_HOST && sMultiplayerFromGame) return 3;
     if (state == PSP_ADHOC_ERROR) return 2;
     if (sScreen == MENU_MULTIPLAYER_HOST) return state == PSP_ADHOC_HOSTING ? 2 : 1;
     if (state == PSP_ADHOC_SEARCHING) return sMultiplayerNet.roomCount + 1;
@@ -115,24 +112,9 @@ static int menu_multiplayer_rows(void) {
 }
 
 static void menu_multiplayer_back(void) {
-    if (sMultiplayerFromGame) {
-        sMultiplayerFromGame = sMultiplayerActive = 0;
-        sScreen = MENU_MAIN;
-        sSelected = 0;
-        return;
-    }
     PspAdhoc_Stop();
     sSelected = sScreen == MENU_MULTIPLAYER_HOST ? 0 : 1;
     sScreen = MENU_MULTIPLAYER;
-}
-
-static void menu_multiplayer_close_room(void) {
-    PspMenu_EndHosting();
-    Versus_LeaveMultiplayer();
-    sMultiplayerFromGame = sMultiplayerActive = 0;
-    sOpen = 0;
-    sScreen = MENU_MAIN;
-    sSelected = 0;
 }
 
 static void menu_multiplayer_update(u32 pressed) {
@@ -159,11 +141,7 @@ static void menu_multiplayer_update(u32 pressed) {
     else if (pressed & PSP_CTRL_DOWN) sSelected = (sSelected + 1) % rows;
     if (!(pressed & PSP_CTRL_CROSS)) return;
 
-    if (detail && sScreen == MENU_MULTIPLAYER_HOST && sMultiplayerFromGame) {
-        if (sSelected == 0) menu_multiplayer_finish(PSP_MULTIPLAYER_HOST);
-        else if (sSelected == 1) menu_multiplayer_close_room();
-        else menu_multiplayer_back();
-    } else if (detail && state == PSP_ADHOC_ERROR) {
+    if (detail && state == PSP_ADHOC_ERROR) {
         if (sSelected == 0) {
             if (sScreen == MENU_MULTIPLAYER_HOST) PspAdhoc_Host(sMultiplayerMatchType);
             else PspAdhoc_Search(sMultiplayerMatchType);
@@ -226,7 +204,7 @@ static int menu_main_items(int* items) {
     items[n++] = MAIN_SETTINGS;
     items[n++] = MAIN_GRAPHICS;
     if (PSP_MENU_DIAGNOSTICS) items[n++] = MAIN_DIAGNOSTICS;
-    if (sHostingContinued) items[n++] = MAIN_ROOM;
+    if (sHostingContinued) items[n++] = MAIN_CLOSE_ROOM;
     if (PspSpectate_IsWatching()) items[n++] = MAIN_LEAVE_GAME;
     if (menu_can_leave_versus()) items[n++] = MAIN_LEAVE_VERSUS;
     return n;
@@ -236,7 +214,7 @@ static int menu_rows(void) {
     int items[MAIN_COUNT];
     if (sScreen == MENU_MAIN) return menu_main_items(items);
     if (sScreen == MENU_GRAPHICS) {
-        return 5 + !!PSP_FPS_OVERLAY + PSP_GFX_BACKEND_SELECTABLE
+        return 4 + !!PSP_FPS_OVERLAY + PSP_GFX_BACKEND_SELECTABLE
 #if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
             + 1
 #endif
@@ -256,7 +234,6 @@ void PspMenu_EndHosting(void) {
     if (!sHostingContinued) return;
     sHostingContinued = 0;
     PspAdhoc_Stop();
-    if (sMultiplayerFromGame) menu_multiplayer_back();
 }
 
 void PspMenu_UpdateHosting(int active, PspAdhocHostPhase phase, int stage, u32 frame) {
@@ -315,9 +292,9 @@ void PspMenu_Update(u32 pressed) {
             case MAIN_SETTINGS: sScreen = MENU_SETTINGS; break;
             case MAIN_GRAPHICS: sScreen = MENU_GRAPHICS; break;
             case MAIN_DIAGNOSTICS: sScreen = MENU_DIAGNOSTICS; break;
-            case MAIN_ROOM:
-                sScreen = MENU_MULTIPLAYER_HOST;
-                sMultiplayerActive = sMultiplayerFromGame = 1;
+            case MAIN_CLOSE_ROOM:
+                sCloseRoom = 1;
+                sOpen = 0;
                 break;
             case MAIN_LEAVE_GAME:
                 PspSpectate_Stop();
@@ -336,7 +313,8 @@ void PspMenu_Update(u32 pressed) {
     } else if (sScreen == MENU_SETTINGS) {
         if (sSelected == 0) PspSettings_SetAudioMode(
             (PspAudioMode) ((PspSettings_GetAudioMode() + direction + PSP_AUDIO_MODE_COUNT) % PSP_AUDIO_MODE_COUNT));
-        else sColour = (sColour + direction + 3) % 3;
+        else PspSettings_SetMenuColour(
+            (PspSettings_GetMenuColour() + direction + PSP_MENU_COLOUR_COUNT) % PSP_MENU_COLOUR_COUNT);
     } else if (sScreen == MENU_GRAPHICS) {
 #if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
         if (sSelected == menu_rows() - 1) {
@@ -362,8 +340,6 @@ void PspMenu_Update(u32 pressed) {
         } else if (sSelected == (4 + PSP_GFX_BACKEND_SELECTABLE)) {
             PspSettings_TogglePerformance();
 #endif
-        } else if (sSelected == (4 + PSP_GFX_BACKEND_SELECTABLE + !!PSP_FPS_OVERLAY)) {
-            PspSettings_SetVersusSplit(!PspSettings_GetVersusSplit());
         }
     } else if (sScreen == MENU_DIAGNOSTICS) {
         row = 1;
@@ -395,7 +371,7 @@ void PspMenu_Update(u32 pressed) {
 }
 
 int PspMenu_NeedsBoundary(void) {
-    if (sLeaveVersus) return 1;
+    if (sLeaveVersus || sCloseRoom) return 1;
     if (sStatsAction) return 1;
 #if PSP_MENU_DIAGNOSTICS
     if (sAction != ACTION_NONE) return 1;
@@ -411,6 +387,13 @@ int PspMenu_NeedsBoundary(void) {
 
 // Diagnostic writes run on the scheduler thread with no graphics task in flight
 void PspMenu_Apply(void) {
+    if (sCloseRoom) {
+        sCloseRoom = 0;
+        if (sHostingContinued) {
+            PspMenu_EndHosting();
+            Versus_LeaveMultiplayer();
+        }
+    }
     if (sLeaveVersus) {
         sLeaveVersus = 0;
         if (menu_can_leave_versus()) Versus_ReturnToMenu();
@@ -565,7 +548,7 @@ void PspMenu_Publish(void) {
     view.selected = sSelected;
     view.cursor = sSelected;
     view.main = sScreen == MENU_MAIN;
-    view.accent = sAccents[sColour];
+    view.accent = sAccents[PspSettings_GetMenuColour()];
 #define ROW(...) snprintf(view.rows[n++], MENU_TEXT, __VA_ARGS__)
     if (sScreen == MENU_NET_STATS) {
         menu_stats_view(&view);
@@ -591,16 +574,12 @@ void PspMenu_Publish(void) {
             if (sMultiplayerNet.state == PSP_ADHOC_HOSTING)
                 snprintf(view.subtitle, MENU_TEXT, "Hosting game %02d - Ch %d", sMultiplayerNet.roomId, sMultiplayerNet.channel);
             else snprintf(view.subtitle, MENU_TEXT, "%s", "Preparing room");
-            if (sMultiplayerFromGame) {
-                ROW("Resume Game"); ROW("Close Room"); ROW("Back");
-            } else {
-                if (sMultiplayerNet.state == PSP_ADHOC_HOSTING) ROW("Start");
-                if (sMultiplayerNet.state == PSP_ADHOC_ERROR) {
-                    snprintf(view.subtitle, MENU_TEXT, "%s", "Could not host a room");
-                    ROW("Retry");
-                }
-                ROW("Back");
+            if (sMultiplayerNet.state == PSP_ADHOC_HOSTING) ROW("Start");
+            if (sMultiplayerNet.state == PSP_ADHOC_ERROR) {
+                snprintf(view.subtitle, MENU_TEXT, "%s", "Could not host a room");
+                ROW("Retry");
             }
+            ROW("Back");
             snprintf(view.status, MENU_TEXT, "%s", sMultiplayerNet.status);
         } else {
             PspAdhocState state = sMultiplayerNet.state;
@@ -646,21 +625,16 @@ void PspMenu_Publish(void) {
     } else if (sScreen == MENU_MAIN) {
         snprintf(view.title, MENU_TEXT, "%s", "Star Fox 64 PSP");
         static const char* const labels[] = { "Resume Game", "Settings", "Graphics & Display",
-            "Performance / Diagnostics", "Ad-Hoc Room", "Leave Game", "Leave Versus" };
+            "Performance / Diagnostics", "Close Room", "Leave Game", "Leave Versus" };
         int items[MAIN_COUNT];
         int i, count = menu_main_items(items);
         for (i = 0; i < count; i++) ROW("%s", labels[items[i]]);
-        if (PspSpectate_IsWatching()) {
-            int player = PspSpectate_PlayerSlot();
-            if (player) snprintf(view.status, MENU_TEXT, "Player %d: %s", player + 1, PspSpectate_Status());
-            else snprintf(view.status, MENU_TEXT, "%s", PspSpectate_Status());
-        }
     } else if (sScreen == MENU_SETTINGS) {
         static const char* const audio[] = { "Off", "Sync", "Async (fast)" };
         static const char* const colours[] = { "Green", "Red", "Blue" };
         snprintf(view.title, MENU_TEXT, "%s", "Settings");
         ROW("Audio: %s", audio[PspSettings_GetAudioMode()]);
-        ROW("Colour: %s", colours[sColour]);
+        ROW("Colour: %s", colours[PspSettings_GetMenuColour()]);
         if (PspAudioMode_GetRequested() != PspAudioMode_GetActive())
             snprintf(view.status, MENU_TEXT, "%s", "Switching audio...");
     } else if (sScreen == MENU_GRAPHICS) {
@@ -678,7 +652,6 @@ void PspMenu_Publish(void) {
 #if PSP_FPS_OVERLAY
         ROW("Performance overlay: %s", PspSettings_PerformanceVisible() ? "On" : "Off");
 #endif
-        ROW("Versus View: %s", PspSettings_GetVersusSplit() ? "Split Screen" : "Full Screen");
 #if defined(PSP_NATIVE_WORLD_EXPERIMENT) && !defined(NATIVE_WORLD_QUIET)
         static const char* const trialModes[] = { "Off (Fast GU)", "On", "On + log", "Retained only" };
         ROW("World packets: %s", trialModes[gCorneriaTrial]);

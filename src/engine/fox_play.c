@@ -1693,6 +1693,15 @@ void Player_UpdateHitbox(Player* player) {
     }
 }
 
+static s32 Player_VersusFootFloorId(ObjectId id) {
+    switch (id) {
+        case OBJ_SCENERY_VS_PYRAMID_1: return COL2_4;
+        case OBJ_SCENERY_VS_PYRAMID_2: return COL2_6;
+        case OBJ_SCENERY_VS_KA_FLBASE: return COL2_17;
+        default: return -1;
+    }
+}
+
 void Player_CollisionCheck(Player* player) {
     s32 i;
     s32 j;
@@ -1771,6 +1780,10 @@ void Player_CollisionCheck(Player* player) {
 
             FOR_SCENERY360_NEAR(i, scenery360, player->pos.x, player->trueZpos, sp8C) {
                 if (scenery360->obj.status == OBJ_ACTIVE) {
+                    if (gVersusMode && player->form == FORM_ON_FOOT &&
+                        Player_VersusFootFloorId(scenery360->obj.id) >= 0) {
+                        continue;
+                    }
                     spC8.x = scenery360->obj.pos.x - player->pos.x;
                     spC8.z = scenery360->obj.pos.z - player->trueZpos;
 
@@ -2284,6 +2297,40 @@ void Player_CollisionCheck(Player* player) {
     }
 }
 
+static bool Player_VersusFootFloor(const Player* player, Vec3f* floor) {
+    Scenery360* scenery;
+    bool found = false;
+    s32 i;
+
+    FOR_SCENERY360_NEAR(i, scenery, player->pos.x, player->trueZpos, 2000.0f) {
+        s32 colId = Player_VersusFootFloorId(scenery->obj.id);
+        Vec3f origin = scenery->obj.pos;
+        Vec3f probe = { player->pos.x, origin.y, player->trueZpos };
+        Vec3f hit;
+
+        if (scenery->obj.status != OBJ_ACTIVE || colId < 0 ||
+            fabsf(probe.x - origin.x) >= 2000.0f || fabsf(probe.z - origin.z) >= 2000.0f) {
+            continue;
+        }
+        if (scenery->obj.rot.y != 0.0f) {
+            Vec3f offset = { probe.x - origin.x, 0.0f, probe.z - origin.z };
+            Matrix_RotateY(gCalcMatrix, -scenery->obj.rot.y * M_DTOR, MTXF_NEW);
+            Matrix_MultVec3fNoTranslate(gCalcMatrix, &offset, &probe);
+            probe.x += origin.x;
+            probe.y = origin.y;
+            probe.z += origin.z;
+        }
+        if (func_col2_800A3690(&probe, &origin, colId, &hit)) {
+            hit.y += origin.y;
+            if (!found || hit.y > floor->y) {
+                *floor = hit;
+                found = true;
+            }
+        }
+    }
+    return found;
+}
+
 void Player_FloorCheck(Player* player) {
     s32 sp144;
     Scenery360* scenery360;
@@ -2316,6 +2363,16 @@ void Player_FloorCheck(Player* player) {
     Vec3f* rot;
     s32 pad3;
     s32 pad4;
+    Vec3f versusFloor;
+    bool hasVersusFloor = gVersusMode && player->form == FORM_ON_FOOT && Player_VersusFootFloor(player, &versusFloor);
+
+    if (hasVersusFloor && player->state == PLAYERSTATE_ACTIVE && player->pos.y <= versusFloor.y) {
+        player->pos.y = versusFloor.y;
+        player->rot_104.x = Math_RadToDeg(versusFloor.x);
+        player->rot_104.z = Math_RadToDeg(versusFloor.z);
+        player->vel.y = 0.0f;
+        player->grounded = true;
+    }
 
     if (player->hideShadow) {
         return;
@@ -2341,35 +2398,10 @@ void Player_FloorCheck(Player* player) {
     spF8 = 0.0f;
 
     if (gCamCount != 1) {
-        if (player->form == FORM_ON_FOOT) {
-            for (sp144 = 0; sp144 < 200; sp144++) {
-                scenery360 = &gScenery360[sp144];
-                if ((scenery360->obj.status == OBJ_ACTIVE) &&
-                    ((scenery360->obj.id == OBJ_SCENERY_VS_KA_FLBASE) ||
-                     (scenery360->obj.id == OBJ_SCENERY_VS_PYRAMID_1) ||
-                     (scenery360->obj.id == OBJ_SCENERY_VS_PYRAMID_2)) &&
-                    (fabsf(scenery360->obj.pos.x - player->pos.x) < 2000.0f) &&
-                    (fabsf(scenery360->obj.pos.z - player->trueZpos) < 2000.0f)) {
-                    spC8.x = scenery360->obj.pos.x;
-                    spC8.y = scenery360->obj.pos.y;
-                    spC8.z = scenery360->obj.pos.z;
-                    spD4.x = player->pos.x;
-                    spD4.y = gGroundHeight;
-                    spD4.z = player->trueZpos;
-                    colId = COL2_4;
-                    if (scenery360->obj.id == OBJ_SCENERY_VS_PYRAMID_2) {
-                        colId = COL2_6;
-                    } else if (scenery360->obj.id == OBJ_SCENERY_VS_KA_FLBASE) {
-                        colId = COL2_17;
-                    }
-                    if (func_col2_800A3690(&spD4, &spC8, colId, &spBC)) {
-                        player->groundPos.y = spBC.y + 1.0f;
-                        player->shadowRotX = spBC.x;
-                        player->shadowRotZ = spBC.z;
-                        break;
-                    }
-                }
-            }
+        if (hasVersusFloor) {
+            player->groundPos.y = versusFloor.y + 1.0f;
+            player->shadowRotX = versusFloor.x;
+            player->shadowRotZ = versusFloor.z;
         }
     } else {
         if ((gLevelMode == LEVELMODE_ALL_RANGE) && (gLevelType == LEVELTYPE_PLANET)) {
@@ -6730,7 +6762,7 @@ void Player_Predict(Player* player, bool playSound) {
         }
         Player_Shoot(player);
         // no building is checked here so stay on the one underfoot
-        if ((player->form != FORM_ARWING) && wasGrounded && !player->grounded && (player->vel.y <= 0.0f)) {
+        if ((player->form == FORM_LANDMASTER) && wasGrounded && !player->grounded && (player->vel.y <= 0.0f)) {
             player->pos.y = height;
             player->vel.y = 0.0f;
             player->grounded = true;

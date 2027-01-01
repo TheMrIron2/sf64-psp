@@ -387,7 +387,7 @@ static SPTask* Graphics_BuildSimulationTask(u32 simulationVi, s32 pool, s32 task
     MQ_WAIT_FOR_MESG(&gControllerMesgQueue, NULL);
     PspInput_FilterGameInput(sNextController);
     Controller_UpdateInput();
-    if (gControllerPress[3].button & U_JPAD) {
+    if (!gVersusMode && (gControllerPress[3].button & U_JPAD)) {
         Main_SetVIMode();
     }
 

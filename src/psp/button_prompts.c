@@ -160,5 +160,10 @@ void PspButtonPrompt_Draw(Gfx** gfx, PspButtonPrompt button, f32 x, f32 y) {
 void PspButtonPrompt_DrawSized(Gfx** gfx, PspButtonPrompt button, f32 x, f32 y, f32 size) {
     f32 scale = size / PSP_BUTTON_PROMPT_SIZE;
 
-    Lib_TextureRect_IA8(gfx, sButtonPrompts[button], PSP_BUTTON_PROMPT_SIZE, PSP_BUTTON_PROMPT_SIZE, x, y, scale, scale);
+    if (button == PSP_BUTTON_PROMPT_DPAD_LEFT) {
+        Lib_TextureRect_IA8_MirX(gfx, sButtonPrompts[PSP_BUTTON_PROMPT_DPAD_RIGHT], PSP_BUTTON_PROMPT_SIZE,
+                                PSP_BUTTON_PROMPT_SIZE, x, y, scale, scale);
+    } else {
+        Lib_TextureRect_IA8(gfx, sButtonPrompts[button], PSP_BUTTON_PROMPT_SIZE, PSP_BUTTON_PROMPT_SIZE, x, y, scale, scale);
+    }
 }
