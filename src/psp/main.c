@@ -40,6 +40,10 @@ int exit_callback(int arg1, int arg2, void* common) {
     return 0;
 }
 
+#if defined(PSP_FULL) && PSP_AUDIO_ME_MIST
+static SceUID sPowerCallbackReady = -1;
+#endif
+
 int callback_thread(SceSize args, void* argp) {
     int callbackId;
 
@@ -48,6 +52,12 @@ int callback_thread(SceSize args, void* argp) {
 
     callbackId = sceKernelCreateCallback("Exit Callback", exit_callback, NULL);
     sceKernelRegisterExitCallback(callbackId);
+#if defined(PSP_FULL) && PSP_AUDIO_ME_MIST
+    PspAudioMe_RegisterPowerCallback();
+    if (sPowerCallbackReady >= 0) {
+        sceKernelSignalSema(sPowerCallbackReady, 1);
+    }
+#endif
     sceKernelSleepThreadCB();
 
     return 0;
@@ -58,7 +68,18 @@ void setup_callbacks(void) {
 
     threadId = sceKernelCreateThread("update_thread", callback_thread, 0x11, 0xFA0, 0, 0);
     if (threadId >= 0) {
+#if defined(PSP_FULL) && PSP_AUDIO_ME_MIST
+        sPowerCallbackReady = sceKernelCreateSema("sf64_power_ready", 0, 0, 1, NULL);
+        if (sceKernelStartThread(threadId, 0, 0) >= 0 && sPowerCallbackReady >= 0) {
+            sceKernelWaitSema(sPowerCallbackReady, 1, NULL);
+        }
+        if (sPowerCallbackReady >= 0) {
+            sceKernelDeleteSema(sPowerCallbackReady);
+            sPowerCallbackReady = -1;
+        }
+#else
         sceKernelStartThread(threadId, 0, 0);
+#endif
     }
 }
 

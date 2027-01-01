@@ -1852,7 +1852,11 @@ void PspPlatform_Init(void) {
     } else {
 #if PSP_AUDIO
         if (PspAudioMe_IsActive()) {
+#if PSP_AUDIO_ME_MIST
+            PspPlatform_LogLine("[psp-audio] MIST scalar backend, 32000 Hz stereo");
+#else
             PspPlatform_LogLine("[psp-audio] Media Engine scalar backend, 32000 Hz stereo");
+#endif
         } else {
             PspPlatform_LogLine("[psp-audio] Allegrex scalar fallback, 32000 Hz stereo");
             PspPlatform_LogValue("audio Media Engine error", (u32) audioMeResult);
@@ -1954,6 +1958,9 @@ void PspPlatform_PollInput(OSContPad* pads) {
 
 // The scheduler has drained the active graphics task before saving captures
 void PspPlatform_ExitGame(void) {
+#if PSP_AUDIO_ME_MIST
+    PspAudioMe_PrepareExit();
+#endif
     PspAdhoc_Shutdown();
     PspProfiler_Shutdown();
     PspHwCounterProfile_Shutdown();

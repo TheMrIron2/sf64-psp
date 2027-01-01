@@ -43,6 +43,13 @@ void PspAudioPcm_Init(void) {
         if (!used || used > budgets[bit] * 1024) continue;
         pool = memalign(64, (used + 63) & ~63u);
         if (!pool) continue;
+#if PSP_AUDIO_ME_MIST
+        // keep pcm in memory accessible to the firmware media engine
+        if ((unsigned) pool + used > 0x0a000000u) {
+            free(pool);
+            continue;
+        }
+#endif
         // Test contiguous headroom with the real allocation still held
         probe = malloc(reserve * 1024);
         if (probe) {

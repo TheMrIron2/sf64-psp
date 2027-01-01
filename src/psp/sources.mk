@@ -96,7 +96,11 @@ PSP_GAME_S_FILES += src/psp/gfx/gfx_psp_scratchpad_dispatch.S
 endif
 
 PSP_AUDIO_C_FILES += src/psp/audio_me.c
+ifeq ($(PSP_AUDIO_ME),legacy)
 PSP_GAME_S_FILES += src/psp/audio_me_kcall.S
+else ifeq ($(PSP_AUDIO_ME),mist)
+PSP_GAME_S_FILES += src/psp/audio_me_mist_entry.S
+endif
 
 PSP_GAME_C_FILES := \
     src/buffers.c \

@@ -424,6 +424,10 @@ typedef struct {
     u64 persistentVmeTicks;
 } PspAudioVmeEnvRunResult;
 
+#if PSP_AUDIO_ME_MIST
+void PspAudioMe_RegisterPowerCallback(void);
+void PspAudioMe_PrepareExit(void);
+#endif
 int PspAudioMe_Boot(void);
 int PspAudioMe_Init(void);
 void PspAudioMe_Submit(const Acmd* commands, s32 commandCount);

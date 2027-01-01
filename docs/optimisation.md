@@ -1806,6 +1806,12 @@ measurements. The 4 KiB word-misaligned penalty remains a tradeoff for the
 independent library change.
 [Raw hardware throughput](../build/experiments/me-consolidation/captures/final-throughput.csv) · [Full hardware smoke](../build/experiments/me-consolidation/captures/memory-final.txt)
 
+## Media Engine suspend tests
+
+Use the [MIST and Allegrex-only test builds](media-engine-mist.md) to compare
+suspend stability while keeping the same scalar mixer. Sync and Off in the
+legacy EBOOT still boot the persistent ME worker.
+
 ## Media Engine trials — 26 November 2026
 
 The idle backoff trial added a bounded 128-iteration delay between idle

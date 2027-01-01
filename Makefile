@@ -65,6 +65,10 @@ ifeq ($(PSP_RENDERER_DIAGNOSTICS),1)
 PSP_LOG := 1
 endif
 PSP_AUDIO_PROFILE ?= 0
+PSP_AUDIO_ME ?= legacy
+ifneq ($(words $(filter legacy mist none,$(PSP_AUDIO_ME))),1)
+$(error PSP_AUDIO_ME must be legacy, mist or none)
+endif
 PSP_VME ?= 0
 PSP_FPS_OVERLAY ?= 1
 PSP_NATIVE_COVERAGE_AB ?= 0
@@ -134,6 +138,9 @@ $(error PSP_VME must be 0 or 1)
 endif
 endif
 ifeq ($(PSP_VME),1)
+ifneq ($(PSP_AUDIO_ME),legacy)
+$(error PSP_VME=1 requires PSP_AUDIO_ME=legacy)
+endif
 override PSP_AUDIO_PROFILE := 1
 endif
 override PSP_AUDIO_VME := $(PSP_VME)
@@ -148,7 +155,7 @@ CC := psp-gcc
 OBJDUMP := psp-objdump
 OBJCOPY := psp-objcopy
 
-BUILD_DIR ?= build/psp/$(PSP_GFX_BACKEND)$(if $(filter 3,$(PSP_GFX_TASK_POOLS)),-3pools)
+BUILD_DIR ?= build/psp/$(PSP_GFX_BACKEND)$(if $(filter 3,$(PSP_GFX_TASK_POOLS)),-3pools)$(if $(filter-out legacy,$(PSP_AUDIO_ME)),-$(PSP_AUDIO_ME))
 PSP_PROFILE_BUILD_ROOT ?= build/psp-profile/$(PSP_GFX_BACKEND)
 PSP_TITLE ?= Star Fox 64
 PSP_EBOOT_DIR ?= src/psp/EBOOT
@@ -175,6 +182,7 @@ LOCAL_PSPGL_LIB := $(PSPGL_DIR)/libGL.a
 
 PSP_LIBS ?= -lm -lpspdebug -lpspdisplay -lpspgu -lpspge -lpspctrl -lpspaudio -lpsppower -lpspwlan -lpsputility -lpspnet -lpspnet_adhoc -lpspnet_adhocctl
 ifeq ($(PSP_FULL),1)
+ifeq ($(PSP_AUDIO_ME),legacy)
 ifeq ($(wildcard $(PSPDEV)/psp/include/me-core-mapper/me-core.h),)
 $(error PSP Media Engine headers not found. Install psp-media-engine-custom-core)
 endif
@@ -182,6 +190,18 @@ ifeq ($(wildcard $(PSPDEV)/psp/lib/libme-core.a),)
 $(error PSP Media Engine library not found. Install psp-media-engine-custom-core)
 endif
 PSP_LIBS := -lme-core -lpspsdk $(PSP_LIBS)
+else ifeq ($(PSP_AUDIO_ME),mist)
+PSP_MIST_INCLUDE_DIR ?= $(PSPDEV)/psp/include/me-mist
+PSP_MIST_LIB ?= $(PSPDEV)/psp/lib/libme-mist.a
+ifeq ($(wildcard $(PSP_MIST_INCLUDE_DIR)/me-mist.h),)
+$(error MIST headers not found. Set PSP_MIST_INCLUDE_DIR)
+endif
+ifeq ($(wildcard $(PSP_MIST_LIB)),)
+$(error MIST archive not found. Set PSP_MIST_LIB to the embedded PRX build)
+endif
+PSP_AUDIO_ME_LINK_DEPS := $(PSP_MIST_LIB)
+PSP_LIBS := $(PSP_MIST_LIB) -lme-core-lib -lme-core-mapper -lpspsdk $(PSP_LIBS)
+endif
 endif
 
 ifeq ($(COLOR),1)
@@ -312,6 +332,8 @@ CFLAGS += -DPROFILE_CENSUS=$(PROFILE_CENSUS) -DPROFILE_CENSUS_DISPATCH=$(PROFILE
 CFLAGS += -DPSP_FPS_OVERLAY=$(PSP_FPS_OVERLAY)
 CFLAGS += -DPSP_NATIVE_COVERAGE_AB=$(PSP_NATIVE_COVERAGE_AB)
 CFLAGS += -DPSP_AUDIO=1
+CFLAGS += -DPSP_AUDIO_ME_ENABLED=$(if $(filter none,$(PSP_AUDIO_ME)),0,1)
+CFLAGS += -DPSP_AUDIO_ME_MIST=$(if $(filter mist,$(PSP_AUDIO_ME)),1,0)
 CFLAGS += -DPSP_AUDIO_PROFILE=$(PSP_AUDIO_PROFILE)
 CFLAGS += -DPSP_AUDIO_VME=$(PSP_AUDIO_VME)
 CFLAGS += -DPSP_VME=$(PSP_VME)
@@ -416,6 +438,9 @@ PSP_MAP_FLAG := -Wl,-Map,$(PSP_MAP)
 LDFLAGS += $(PSP_MAP_FLAG) -Wl,-zmax-page-size=128
 
 ifeq ($(PROFILE_PSP),1)
+ifeq ($(PSP_AUDIO_ME),mist)
+$(error MIST audio requires PROFILE_PSP=0 because gprof hooks cannot run on the ME)
+endif
 CFLAGS += -pg -g -fno-omit-frame-pointer -fno-optimize-sibling-calls
 LDFLAGS += -pg -g
 endif
@@ -427,7 +452,7 @@ PSP_LAYOUT_CONTROL_MAP :=
 PSP_LAYOUT_DEPS :=
 ifneq ($(filter gu unified,$(PSP_GFX_BACKEND)),)
 ifeq ($(PSP_FULL),1)
-ifeq ($(filter 1,$(PROFILE_PSP) $(PROFILE_PHASES) $(PROFILE_HW_COUNTERS) $(PROFILE_POOL_LOOKUP) $(PSP_TRACE) $(PSP_RENDERER_DIAGNOSTICS) $(PROFILE_CENSUS_DISPATCH)),)
+ifeq ($(filter 1,$(PROFILE_PSP) $(PROFILE_PHASES) $(PROFILE_HW_COUNTERS) $(PROFILE_POOL_LOOKUP) $(PSP_LOG) $(PSP_TRACE) $(PSP_RENDERER_DIAGNOSTICS) $(PROFILE_CENSUS_DISPATCH)),)
 PSP_LAYOUT_PLAN := $(if $(filter unified,$(PSP_GFX_BACKEND)),src/psp/gfx/gfx_psp_layout.json,src/psp/gfx/gfx_psp_layout_gu.json)
 PSP_LAYOUT_BASE_PLAN := $(PSP_LAYOUT_PLAN)
 PSP_LAYOUT_PLAN := $(BUILD_DIR)/gfx-layout-aquas.json
@@ -615,6 +640,7 @@ $(PROFILE_METADATA): $(PSP_EBOOT) $(PSP_ELF) $(PSP_MAP) Makefile
 		printf 'USE_LOCAL_PSPGL=%s\n' '$(USE_LOCAL_PSPGL)'; \
 		printf 'PSPGL_SWAP_INTERVAL=%s\n' '$(PSPGL_SWAP_INTERVAL)'; \
 		printf 'audio_runtime_default=off\n'; \
+		printf 'PSP_AUDIO_ME=%s\n' '$(PSP_AUDIO_ME)'; \
 		printf 'PSP_VME=%s\n' '$(PSP_VME)'; \
 		printf 'PSP_FPS_OVERLAY=%s\n' '$(PSP_FPS_OVERLAY)'; \
 		printf 'PSP_LOG=%s\n' '$(PSP_LOG)'; \
@@ -622,7 +648,7 @@ $(PROFILE_METADATA): $(PSP_EBOOT) $(PSP_ELF) $(PSP_MAP) Makefile
 		printf 'PSP_RENDERER_DIAGNOSTICS=%s\n' '$(PSP_RENDERER_DIAGNOSTICS)'; \
 		printf 'cpu_clock_runtime=recorded in profile-NNN.txt on PSP\n'; \
 		printf 'bus_clock_runtime=recorded in profile-NNN.txt on PSP\n'; \
-		printf 'build_command=make %s PSP_GFX_BACKEND=%s BUILD_DIR=%s PROFILE_PSP=%s PROFILE_PHASES=%s PROFILE_CAPTURE_FRAMES=%s PROFILE_FRAME_TRACE=%s PROFILE_FRAME_TRACE_FRAMES=%s PROFILE_COMPONENTS=%s PROFILE_TRIVIAL_REJECTS=%s PROFILE_HW_COUNTERS=$(PROFILE_HW_COUNTERS) PROFILE_HW_COUNTER_SCOPES=$(PROFILE_HW_COUNTER_SCOPES) PROFILE_POOL_LOOKUP=$(PROFILE_POOL_LOOKUP) USE_LOCAL_PSPGL=%s PSPGL_SWAP_INTERVAL=%s PSP_VME=%s PSP_FPS_OVERLAY=%s PSP_LOG=%s PSP_TRACE=%s PSP_RENDERER_DIAGNOSTICS=%s psp\n' '$(MAKECMDGOALS)' '$(PSP_GFX_BACKEND)' '$(BUILD_DIR)' '$(PROFILE_PSP)' '$(PROFILE_PHASES)' '$(PROFILE_CAPTURE_FRAMES)' '$(PROFILE_FRAME_TRACE)' '$(PROFILE_FRAME_TRACE_FRAMES)' '$(PROFILE_COMPONENTS)' '$(PROFILE_TRIVIAL_REJECTS)' '$(PROFILE_HW_COUNTERS)' '$(PROFILE_HW_COUNTER_SCOPES)' '$(PROFILE_POOL_LOOKUP)' '$(USE_LOCAL_PSPGL)' '$(PSPGL_SWAP_INTERVAL)' '$(PSP_VME)' '$(PSP_FPS_OVERLAY)' '$(PSP_LOG)' '$(PSP_TRACE)' '$(PSP_RENDERER_DIAGNOSTICS)'; \
+		printf 'build_command=make %s PSP_GFX_BACKEND=%s BUILD_DIR=%s PROFILE_PSP=%s PROFILE_PHASES=%s PROFILE_CAPTURE_FRAMES=%s PROFILE_FRAME_TRACE=%s PROFILE_FRAME_TRACE_FRAMES=%s PROFILE_COMPONENTS=%s PROFILE_TRIVIAL_REJECTS=%s PROFILE_HW_COUNTERS=$(PROFILE_HW_COUNTERS) PROFILE_HW_COUNTER_SCOPES=$(PROFILE_HW_COUNTER_SCOPES) PROFILE_POOL_LOOKUP=$(PROFILE_POOL_LOOKUP) USE_LOCAL_PSPGL=%s PSPGL_SWAP_INTERVAL=%s PSP_VME=%s PSP_AUDIO_ME=%s PSP_FPS_OVERLAY=%s PSP_LOG=%s PSP_TRACE=%s PSP_RENDERER_DIAGNOSTICS=%s psp\n' '$(MAKECMDGOALS)' '$(PSP_GFX_BACKEND)' '$(BUILD_DIR)' '$(PROFILE_PSP)' '$(PROFILE_PHASES)' '$(PROFILE_CAPTURE_FRAMES)' '$(PROFILE_FRAME_TRACE)' '$(PROFILE_FRAME_TRACE_FRAMES)' '$(PROFILE_COMPONENTS)' '$(PROFILE_TRIVIAL_REJECTS)' '$(PROFILE_HW_COUNTERS)' '$(PROFILE_HW_COUNTER_SCOPES)' '$(PROFILE_POOL_LOOKUP)' '$(USE_LOCAL_PSPGL)' '$(PSPGL_SWAP_INTERVAL)' '$(PSP_VME)' '$(PSP_AUDIO_ME)' '$(PSP_FPS_OVERLAY)' '$(PSP_LOG)' '$(PSP_TRACE)' '$(PSP_RENDERER_DIAGNOSTICS)'; \
 	} > $@
 
 $(PROFILE_BUILD_COMMANDS): $(PROFILE_METADATA)
@@ -656,7 +682,7 @@ $(PSP_BASE_LINK_SCRIPT): $(PSP_LAYOUT_PLAN) $(PSP_LAYOUT_TOOL) src/psp/hot_order
 	$(PYTHON) $(PSP_LAYOUT_TOOL) --plan $(PSP_LAYOUT_PLAN) --template $(PSPSDK)/lib/linkfile.prx --output $@ --build-dir $(BUILD_DIR) --library-dir $(N64PSP_DIR)/$(N64PSP_BUILD_PSP)
 	$(PYTHON) src/psp/hot_order.py $@ src/psp/hot_order.txt
 
-$(PSP_LAYOUT_CONTROL_MAP): $(O_FILES) $(PSPGL_BUILD_DEPS) $(PSP_BASE_LINK_SCRIPT)
+$(PSP_LAYOUT_CONTROL_MAP): $(O_FILES) $(PSPGL_BUILD_DEPS) $(PSP_AUDIO_ME_LINK_DEPS) $(PSP_BASE_LINK_SCRIPT)
 	@mkdir -p $(dir $@)
 	$(call print,Linking layout control:,$<,$(PSP_LAYOUT_CONTROL_ELF))
 	$(V)$(CC) $(O_FILES) $(filter-out $(PSP_MAP_FLAG) $(PSP_LINK_FLAG),$(LDFLAGS)) -Wl,-Map,$@ -Wl,-q,-T$(PSP_BASE_LINK_SCRIPT) $(PSP_LIBS) -o $(PSP_LAYOUT_CONTROL_ELF)
@@ -665,7 +691,7 @@ $(PSP_LINK_SCRIPT): $(PSP_LAYOUT_CONTROL_MAP) $(PSP_LAYOUT_RELOCATIONS) $(PSP_LA
 	$(PYTHON) $(PSP_LAYOUT_RELOCATION_TOOL) --map $(PSP_LAYOUT_CONTROL_MAP) --elf $(PSP_LAYOUT_CONTROL_ELF) --template $(PSP_BASE_LINK_SCRIPT) --relocations $(PSP_LAYOUT_RELOCATIONS) --output $@
 endif
 
-$(PSP_ELF): $(O_FILES) $(PSPGL_BUILD_DEPS) $(PSP_LAYOUT_DEPS) src/psp/gfx/native_asset_compile.py src/psp/gfx/native_assets.json
+$(PSP_ELF): $(O_FILES) $(PSPGL_BUILD_DEPS) $(PSP_AUDIO_ME_LINK_DEPS) $(PSP_LAYOUT_DEPS) src/psp/gfx/native_asset_compile.py src/psp/gfx/native_assets.json
 	@mkdir -p $(dir $@)
 	$(call print,Linking PSP ELF:,$<,$@)
 	$(V)$(CC) $(O_FILES) $(LDFLAGS) $(PSP_LIBS) -o $@
@@ -739,7 +765,7 @@ $(BUILD_DIR)/src/psp/audio_assets.o: $(PSP_AUDIO_BANKS) baserom/audio_seq.us.rev
 $(BUILD_DIR)/src/psp/audio_pcm.o: $(BUILD_DIR)/audio_pcm.inc src/psp/audio_pcm.h
 $(BUILD_DIR)/src/audio/audio_synthesis.o $(BUILD_DIR)/src/psp/main.o: src/psp/audio_pcm.h
 
-$(BUILD_DIR)/src/psp/audio_me.o: CFLAGS += -std=gnu99
+$(BUILD_DIR)/src/psp/audio_me.o: CFLAGS += -std=gnu99 $(if $(filter mist,$(PSP_AUDIO_ME)),-I$(PSP_MIST_INCLUDE_DIR))
 $(BUILD_DIR)/src/psp/audio_mixer.o: CFLAGS += -std=gnu99 -fno-tree-loop-distribute-patterns -UPSP_LOG_ENABLED -DPSP_LOG_ENABLED=0
 
 $(BUILD_DIR)/src/libultra/libc/string.o: lib/n64psp/include/n64psp/detail/memory_psp_impl.h
