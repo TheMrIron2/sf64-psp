@@ -625,7 +625,7 @@ void PspMenu_Publish(void) {
     } else if (sScreen == MENU_MAIN) {
         snprintf(view.title, MENU_TEXT, "%s", "Star Fox 64 PSP");
         static const char* const labels[] = { "Resume Game", "Settings", "Graphics & Display",
-            "Performance / Diagnostics", "Close Room", "Leave Game", "Leave Versus" };
+            "Performance / Diagnostics", "End Game", "Leave Game", "End Game" };
         int items[MAIN_COUNT];
         int i, count = menu_main_items(items);
         for (i = 0; i < count; i++) ROW("%s", labels[items[i]]);

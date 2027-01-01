@@ -650,13 +650,22 @@ void func_versus_800BED78(void) {
 
 s32 func_versus_800BEDDC(void) {
     s32 i;
-    s32 var_s4 = 0;
     s32 fullView = -1;
 #ifdef TARGET_PSP
     fullView = PspSpectate_FullViewSlot();
 #endif
 
     if (!sUnlockLandmaster && !sUnlockOnFoot || (gVersusStage == VS_STAGE_SECTOR_Z)) {
+        func_versus_800BED78();
+        return 0;
+    }
+
+    for (i = 0; i < 4; i++) {
+        if (!gPlayerInactive[i] && sPlayerFormOption[i] == 0) {
+            break;
+        }
+    }
+    if (i == 4 && sVsPlayerCount != 0) {
         func_versus_800BED78();
         return 0;
     }
@@ -670,13 +679,6 @@ s32 func_versus_800BEDDC(void) {
             func_versus_800BE924(i);
         } else {
             func_versus_800BECA8(i);
-        }
-
-        if (sPlayerFormOption[i] != 0) {
-            var_s4++;
-            if (var_s4 == sVsPlayerCount) {
-                func_versus_800BED78();
-            }
         }
     }
 

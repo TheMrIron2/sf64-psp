@@ -726,7 +726,10 @@ static void Option_VersusGuest_Sounds(const PspAdhocView* view, bool restart) {
     bool cancel = false;
     bool cursor = false;
 
-    if (!restart && (view->hostPhase != sLast.hostPhase)) {
+    if ((view->hostPhase == PSP_ADHOC_HOST_HANDICAP || view->hostPhase == PSP_ADHOC_HOST_STAGE) &&
+        (restart || sLast.hostPhase < PSP_ADHOC_HOST_HANDICAP)) {
+        AUDIO_PLAY_SFX(NA_SE_ARWING_DECIDE, gDefaultSfxSource, 4);
+    } else if (!restart && (view->hostPhase != sLast.hostPhase)) {
         decide = (sLast.hostPhase == PSP_ADHOC_HOST_HANDICAP) && (view->hostPhase == PSP_ADHOC_HOST_STAGE);
         cancel = (sLast.hostPhase >= PSP_ADHOC_HOST_HANDICAP) && (view->hostPhase == PSP_ADHOC_HOST_HANDICAP);
     } else if (!restart && (view->hostPhase == PSP_ADHOC_HOST_STAGE)) {
@@ -1405,12 +1408,12 @@ void Option_Versus_Update(void) {
             // clang-format on
 
             if (gControllerPress[gMainController].button & (A_BUTTON | START_BUTTON)) {
-                AUDIO_PLAY_SFX(NA_SE_ARWING_DECIDE, gDefaultSfxSource, 4);
                 sLightningYpos = D_menu_801AEF84[sVsMenuCursor];
 #ifdef TARGET_PSP
                 PspMenu_OpenMultiplayer(sVsMenuCursor);
                 sMainMenuState = 10;
 #else
+                AUDIO_PLAY_SFX(NA_SE_ARWING_DECIDE, gDefaultSfxSource, 4);
                 sDrawCursor = false;
                 sMainMenuState = 11;
 #endif
@@ -1446,6 +1449,9 @@ void Option_Versus_Update(void) {
 #endif
 
         case 11:
+#ifdef TARGET_PSP
+            AUDIO_PLAY_SFX(NA_SE_ARWING_DECIDE, gDefaultSfxSource, 4);
+#endif
             gBlurAlpha = 16;
             D_menu_801B9178 = 5;
             sOptionVSCardList[sVsMenuCursor].frame.xScale -= 0.01f;
