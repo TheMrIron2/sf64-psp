@@ -655,7 +655,7 @@ PSP_PROFILE_ATTR static PspProfileThreadState* psp_profiler_get_thread_state_loc
 }
 #endif
 
-#if PROFILE_GPROF || PROFILE_PHASES
+#if PROFILE_GPROF || PROFILE_PHASES || PROFILE_CENSUS
 static char sProfileDir[64];
 
 /* ms0 is absent on a PSP Go without an M2 card, ef0 is its internal flash
@@ -680,7 +680,7 @@ PSP_PROFILE_ATTR static int psp_profiler_try_dir(const char* dir, const char* pa
     return 1;
 }
 
-PSP_PROFILE_ATTR static const char* psp_profiler_dir(void) {
+PSP_PROFILE_ATTR const char* PspProfiler_GetOutputDir(void) {
     if (sProfileDir[0] != '\0') {
         return sProfileDir;
     }
@@ -697,9 +697,11 @@ PSP_PROFILE_ATTR static const char* psp_profiler_dir(void) {
     }
     return sProfileDir;
 }
+#endif
 
+#if PROFILE_GPROF || PROFILE_PHASES
 PSP_PROFILE_ATTR static void psp_profiler_mkdir(void) {
-    (void) psp_profiler_dir();
+    (void) PspProfiler_GetOutputDir();
 }
 
 PSP_PROFILE_ATTR static int psp_profiler_exists(const char* path) {
@@ -716,7 +718,7 @@ PSP_PROFILE_ATTR static int psp_profiler_open_unique(const char* prefix, const c
 
     psp_profiler_mkdir();
     for (slot = sNextSlot; slot <= PSP_PROFILE_MAX_SLOT; slot++) {
-        snprintf(path, pathSize, "%s/%s-%03lu.%s", psp_profiler_dir(), prefix, (unsigned long) slot, suffix);
+        snprintf(path, pathSize, "%s/%s-%03lu.%s", PspProfiler_GetOutputDir(), prefix, (unsigned long) slot, suffix);
         if (!psp_profiler_exists(path)) {
             *slotOut = slot;
             sNextSlot = slot + 1;
@@ -1383,7 +1385,7 @@ static void psp_profiler_write_frame_summary(u32 slot) {
     SceUID fd;
     u32 i;
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu-frames.csv", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu-frames.csv", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -1532,7 +1534,7 @@ static void psp_profiler_write_frame_phases(u32 slot) {
     u32 frame;
     u32 phase;
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu-phases.csv", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu-phases.csv", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -1559,7 +1561,7 @@ static void psp_profiler_write_frame_categories(u32 slot) {
     u32 frame;
     u32 i;
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu-frame-categories.csv", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu-frame-categories.csv", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -1610,7 +1612,7 @@ static void psp_profiler_write_component_files(u32 slot) {
         adjustedTotal += psp_profiler_adjust_component_us(component);
     }
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu-components.csv", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu-components.csv", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -1656,7 +1658,7 @@ static void psp_profiler_write_component_files(u32 slot) {
     }
     sceIoClose(fd);
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu-component-phases.csv", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu-component-phases.csv", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -1678,7 +1680,7 @@ static void psp_profiler_write_component_files(u32 slot) {
     }
     sceIoClose(fd);
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu-component-categories.csv", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu-component-categories.csv", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -1794,7 +1796,7 @@ static void psp_profiler_write_trivial_reject_file(u32 slot) {
     u32 component;
 #endif
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu-trivial-rejects.csv", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu-trivial-rejects.csv", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -1818,7 +1820,7 @@ static void psp_profiler_write_phase_files(u32 slot) {
     SceUID fd;
     u32 i;
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu.csv", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu.csv", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -1831,7 +1833,7 @@ static void psp_profiler_write_phase_files(u32 slot) {
     }
     sceIoClose(fd);
 
-    snprintf(path, sizeof(path), "%s/profile-%03lu.txt", psp_profiler_dir(), (unsigned long) slot);
+    snprintf(path, sizeof(path), "%s/profile-%03lu.txt", PspProfiler_GetOutputDir(), (unsigned long) slot);
     fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
     if (fd < 0) {
         psp_profiler_set_status(PSP_PROF_STATUS_ERROR, slot);
@@ -2264,7 +2266,7 @@ void PspProfiler_StartCapture(void) {
 #if !PROFILE_GPROF
     psp_profiler_mkdir();
     while (slot <= PSP_PROFILE_MAX_SLOT) {
-        snprintf(sCapturePath, sizeof(sCapturePath), "%s/profile-%03lu.txt", psp_profiler_dir(), (unsigned long) slot);
+        snprintf(sCapturePath, sizeof(sCapturePath), "%s/profile-%03lu.txt", PspProfiler_GetOutputDir(), (unsigned long) slot);
         if (!psp_profiler_exists(sCapturePath)) {
             break;
         }

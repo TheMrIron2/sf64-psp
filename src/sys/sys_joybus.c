@@ -1,4 +1,6 @@
 #include "sys.h"
+#include "context.h"
+#include "controller_stick.h"
 
 OSContPad gControllerHold[4];
 OSContPad gControllerPress[4];
@@ -11,41 +13,21 @@ OSContStatus sControllerStatus[4];
 OSPfs sControllerMotor[4];
 
 void Controller_AddDeadZone(s32 contrNum) {
-    s32 temp_v0 = gControllerHold[contrNum].stick_x;
-    s32 temp_a2 = gControllerHold[contrNum].stick_y;
-    s32 var_a0;
-    s32 var_v0;
-
-    if ((temp_v0 >= -16) && (temp_v0 <= 16)) {
-        var_a0 = 0;
-    } else if (temp_v0 > 16) {
-        var_a0 = temp_v0 - 16;
-    } else {
-        var_a0 = temp_v0 + 16;
+    s32 x = Controller_ApplyStickDeadZone(gControllerHold[contrNum].stick_x);
+    s32 y = Controller_ApplyStickDeadZone(gControllerHold[contrNum].stick_y);
+#ifdef TARGET_PSP
+    // let the d pad navigate menus that read the stick
+    if (contrNum == gMainController &&
+        (gGameState == GSTATE_MENU || (gGameState == GSTATE_PLAY && gPlayState == PLAY_PAUSE && !gVersusMode))) {
+        if (gControllerHold[contrNum].button & U_CBUTTONS) {
+            y = 60;
+        } else if (gControllerHold[contrNum].button & D_CBUTTONS) {
+            y = -60;
+        }
     }
-
-    if ((temp_a2 >= -16) && (temp_a2 <= 16)) {
-        var_v0 = 0;
-    } else if (temp_a2 > 16) {
-        var_v0 = temp_a2 - 16;
-    } else {
-        var_v0 = temp_a2 + 16;
-    }
-
-    if (var_a0 > 60) {
-        var_a0 = 60;
-    }
-    if (var_a0 < -60) {
-        var_a0 = -60;
-    }
-    if (var_v0 > 60) {
-        var_v0 = 60;
-    }
-    if (var_v0 < -60) {
-        var_v0 = -60;
-    }
-    gControllerPress[contrNum].stick_x = var_a0;
-    gControllerPress[contrNum].stick_y = var_v0;
+#endif
+    gControllerPress[contrNum].stick_x = x;
+    gControllerPress[contrNum].stick_y = y;
 }
 
 void Controller_Init(void) {

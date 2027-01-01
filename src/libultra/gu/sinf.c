@@ -59,7 +59,38 @@ static const fu zero = { 0x00000000 };
  * ====================================================================
  */
 
+#ifdef TARGET_PSP
+#define PSP_SINGLE_TRIG_LIMIT 1048576.0f
+
+static float psp_fsin_wide(float x);
+
+// doubles run in software so keep the usual range in single precision
 float fsin(float x) {
+    float turns, square, polynomial;
+    int halfTurns;
+
+    if (!(x >= -PSP_SINGLE_TRIG_LIMIT && x <= PSP_SINGLE_TRIG_LIMIT)) {
+        return psp_fsin_wide(x);
+    }
+    if (x >= -0x1p-12f && x <= 0x1p-12f) {
+        return x;
+    }
+
+    turns = x * 0.31830988618379067f;
+    halfTurns = (int) (turns + (turns < 0.0f ? -0.5f : 0.5f));
+    turns = (float) halfTurns;
+    // exact to 8192 radians and within the input spacing beyond that
+    x = (x - turns * 3.1416015625f) + turns * 8.90891020676154e-6f;
+    square = x * x;
+    polynomial = (((2.6057806e-6f * square - 1.9809603e-4f) * square + 8.3330662e-3f) * square) - 1.6666660e-1f;
+    x += (x * square) * polynomial;
+    return (halfTurns & 1) ? -x : x;
+}
+
+static float __attribute__((noinline)) psp_fsin_wide(float x) {
+#else
+float fsin(float x) {
+#endif
 #ifdef TARGET_PSP
     double dx;
     double xsq;
@@ -79,8 +110,8 @@ float fsin(float x) {
 
         if (xpt >= 0xe6) {
             xsq = dx * dx;
-            poly = (((2.5907305186363371282e-6 * xsq - 1.9515295891e-4) * xsq + 8.3321608736e-3) * xsq) -
-                   1.6666654611e-1;
+            poly = (((2.605780637968037e-6 * xsq - 1.980960290193795e-4) * xsq + 8.333066246082155e-3) * xsq) -
+                   1.6666659550427756e-1;
             result = dx + (dx * xsq) * poly;
             return (float) result;
         }
@@ -96,8 +127,8 @@ float fsin(float x) {
         dx = dx - dn * 3.14159262180328369141;
         dx = dx - dn * 3.17865095470563966824e-8;
         xsq = dx * dx;
-        poly = (((2.5907305186363371282e-6 * xsq - 1.9515295891e-4) * xsq + 8.3321608736e-3) * xsq) -
-               1.6666654611e-1;
+        poly = (((2.605780637968037e-6 * xsq - 1.980960290193795e-4) * xsq + 8.333066246082155e-3) * xsq) -
+               1.6666659550427756e-1;
         result = dx + (dx * xsq) * poly;
 
         if ((n & 1) == 0) {
@@ -194,28 +225,3 @@ float fsin(float x) {
     return (zero.f);
 #endif
 }
-
-#ifdef TARGET_PSP
-float PspMath_AccurateVisualSine(float radians) {
-    float turns, square, polynomial;
-    int halfTurns;
-
-    if (!(radians >= -8192.0f && radians <= 8192.0f)) {
-        return __sinf(radians);
-    }
-    if (radians >= -0x1p-12f && radians <= 0x1p-12f) {
-        return radians;
-    }
-
-    turns = radians * 0.31830988618379067f;
-    halfTurns = (int) (turns + (turns < 0.0f ? -0.5f : 0.5f));
-    turns = (float) halfTurns;
-    // The rounded high part of pi has an exact product across this range
-    radians = (radians - turns * 3.1416015625f) + turns * 8.90891020676154e-6f;
-    square = radians * radians;
-    polynomial = (((2.5907305e-6f * square - 1.9515296e-4f) * square + 8.3321609e-3f) * square) -
-                 1.6666655e-1f;
-    radians += (radians * square) * polynomial;
-    return (halfTurns & 1) ? -radians : radians;
-}
-#endif

@@ -1,5 +1,6 @@
 #include "src/psp/gu_census.h"
 #include "src/psp/menu.h"
+#include "src/psp/profiler.h"
 #include "src/psp/audio_mode.h"
 #include "src/psp/display.h"
 #include "src/psp/gfx/gfx_psp_backend.h"
@@ -130,15 +131,16 @@ void PspCensus_GfxWait(int end, u32 reasons) {
 
 void PspCensus_Save(void) {
     char path[64], line[256];
+    const char* directory;
     u32 slot, i;
     int fd, length, failed = 0;
     sActive = 0;
 #if PROFILE_CENSUS_DISPATCH
     sCounting = 0;
 #endif
-    sceIoMkdir("ms0:/SF64PROFILE", 0777);
+    directory = PspProfiler_GetOutputDir();
     for (slot = 0; slot < 1000; slot++) {
-        snprintf(path, sizeof(path), "ms0:/SF64PROFILE/census-%03lu.csv", (unsigned long) slot);
+        snprintf(path, sizeof(path), "%s/census-%03lu.csv", directory, (unsigned long) slot);
         fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_EXCL, 0666);
         if (fd >= 0) break;
     }

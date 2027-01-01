@@ -6,6 +6,14 @@
 
 #include "global.h"
 #include "assets/ast_bolse.h"
+#ifdef TARGET_PSP
+#include "src/psp/frame_interpolation.h"
+#endif
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+#include "src/psp/gfx/gfx_psp_dynafloor.h"
+void PspGfxBackendGu_SealMeshData(const void* data, u32 bytes);
+void* memalign(size_t align, size_t size);
+#endif
 
 #include "prevent_bss_reordering.h"
 #include "prevent_bo_reordering.h"
@@ -957,6 +965,54 @@ void Bolse_BoBase_Update(BoBase* this) {
     Matrix_RotateY(&sSceneryRotMatrix, gBosses[0].obj.rot.y * M_DTOR, MTXF_NEW);
 }
 
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+static PspBolseArcPool* sPspBolseArcPools;
+
+static const PspBolseArcPool* Bolse_PublishElectricArcPool(void) {
+    const Vtx* srcVtx = SEGMENTED_TO_VIRTUAL(aBoBaseElectricArcVTX2);
+    PspBolseArcPool* pool;
+    float lo[3], hi[3];
+    unsigned i, axis;
+
+    if (sPspBolseArcPools == NULL) {
+        sPspBolseArcPools = (PspBolseArcPool*) memalign(64, sizeof(PspBolseArcPool) * GFX_TASK_POOL_COUNT);
+        if (sPspBolseArcPools == NULL) {
+            return NULL;
+        }
+    }
+    pool = &sPspBolseArcPools[gGfxPool - gGfxPools];
+    for (i = 0; i < PSP_BOLSE_ARC_VERTICES; i++) {
+        float x = (float) srcVtx[i].v.ob[0];
+        float y = (float) srcVtx[i].v.ob[1];
+        float z = (float) srcVtx[i].v.ob[2];
+
+        pool->vertices[i] = (PspBolseArcVertex) {
+            (float) srcVtx[i].v.tc[0], (float) srcVtx[i].v.tc[1], x, y, z,
+        };
+        if (i == 0) {
+            lo[0] = hi[0] = x;
+            lo[1] = hi[1] = y;
+            lo[2] = hi[2] = z;
+        } else {
+            if (x < lo[0]) lo[0] = x;
+            if (x > hi[0]) hi[0] = x;
+            if (y < lo[1]) lo[1] = y;
+            if (y > hi[1]) hi[1] = y;
+            if (z < lo[2]) lo[2] = z;
+            if (z > hi[2]) hi[2] = z;
+        }
+    }
+    pool->bounds.zeroNormal = 0;
+    for (axis = 0; axis < 3; axis++) {
+        pool->bounds.center[axis] = (lo[axis] + hi[axis]) * 0.5f;
+        pool->bounds.extent[axis] = (hi[axis] - lo[axis]) * 0.5f;
+    }
+    pool->sourceDl = aBoBaseElectricArcDL;
+    PspGfxBackendGu_SealMeshData(pool->vertices, sizeof(pool->vertices));
+    return pool;
+}
+#endif
+
 void Bolse_BoBase_Draw(BoBase* this) {
     s32 i;
     s32 alpha;
@@ -972,6 +1028,10 @@ void Bolse_BoBase_Draw(BoBase* this) {
     } else {
         alpha = 30;
     }
+
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+    const PspBolseArcPool* arcPool = PspBolseNative_Enabled() ? Bolse_PublishElectricArcPool() : NULL;
+#endif
 
     // Energy tower electric arcs
     for (i = 0; i < ARRAY_COUNT(sElectricArc); i++) {
@@ -990,6 +1050,13 @@ void Bolse_BoBase_Draw(BoBase* this) {
         Matrix_Translate(gGfxMatrix, 1.0f, 1.0f, sElectricArc[i].zScale * 200.0f, MTXF_APPLY);
         Matrix_Scale(gGfxMatrix, 1.0f, 1.0f, sElectricArc[i].zScale, MTXF_APPLY);
         Matrix_SetGfxMtx(&gMasterDisp);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+        if (arcPool != NULL) {
+            gMasterDisp->words.w0 = PSP_BOLSE_ARC_BIND;
+            gMasterDisp->words.w1 = (uintptr_t) arcPool;
+            gMasterDisp++;
+        }
+#endif
         gSPDisplayList(gMasterDisp++, aBoBaseElectricArcDL);
         Matrix_Pop(&gGfxMatrix);
     }
@@ -2155,7 +2222,65 @@ void Bolse_LoadLevelObjects(void) {
     Object_SetInfo(&boss->info, boss->obj.id);
 }
 
+enum { BOLSE_GROUND_RADIUS = 3200, BOLSE_GROUND_STEP = 800 };
+
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+static PspBolseGroundPool* sPspBolseGroundPool;
+
+static const PspBolseGroundPool* Bolse_GetGroundPool(void) {
+    static const float sTileVerts[4][4] = {
+        { 3058.0f, -2034.0f,  400.0f, -400.0f },
+        {    0.0f, -2034.0f, -400.0f, -400.0f },
+        {    0.0f,  1023.0f, -400.0f,  400.0f },
+        { 3058.0f,  1023.0f,  400.0f,  400.0f },
+    };
+    u32 idx = 0;
+    f32 x, z;
+
+    if (sPspBolseGroundPool != NULL) {
+        return sPspBolseGroundPool;
+    }
+    sPspBolseGroundPool = (PspBolseGroundPool*) memalign(64, sizeof(PspBolseGroundPool));
+    if (sPspBolseGroundPool == NULL) {
+        return NULL;
+    }
+    Rand_SetSeed(1, 29100, 9786);
+    for (z = -BOLSE_GROUND_RADIUS; z <= BOLSE_GROUND_RADIUS; z += BOLSE_GROUND_STEP) {
+        for (x = -BOLSE_GROUND_RADIUS; x <= BOLSE_GROUND_RADIUS; x += BOLSE_GROUND_STEP) {
+            f32 rnd = Rand_ZeroOneSeeded();
+            u32 v;
+
+            for (v = 0; v < 4; v++) {
+                sPspBolseGroundPool->vertices[idx * 4 + v] = (PspBolseArcVertex) {
+                    sTileVerts[v][0], sTileVerts[v][1],
+                    sTileVerts[v][2] + x, 0.0f, sTileVerts[v][3] + z,
+                };
+            }
+            sPspBolseGroundPool->tileBounds[idx].center[0] = x;
+            sPspBolseGroundPool->tileBounds[idx].center[1] = 0.0f;
+            sPspBolseGroundPool->tileBounds[idx].center[2] = z;
+            sPspBolseGroundPool->tileBounds[idx].extent[0] = 400.0f;
+            sPspBolseGroundPool->tileBounds[idx].extent[1] = 0.0f;
+            sPspBolseGroundPool->tileBounds[idx].extent[2] = 400.0f;
+            sPspBolseGroundPool->tileBounds[idx].zeroNormal = 0;
+            sPspBolseGroundPool->tileX[idx] = x;
+            sPspBolseGroundPool->tileZ[idx] = z;
+            sPspBolseGroundPool->tileTex[idx] = (rnd < 0.3f) ? 1 : 0;
+            idx++;
+        }
+    }
+    sPspBolseGroundPool->sourceDl = aBoGroundTileDL;
+    PspGfxBackendGu_SealMeshData(sPspBolseGroundPool->vertices, sizeof(sPspBolseGroundPool->vertices));
+    return sPspBolseGroundPool;
+}
+#endif
+
 void Bolse_DrawDynamicGround(void) {
+#ifdef TARGET_PSP
+    enum { tilesPerAxis = 2 * BOLSE_GROUND_RADIUS / BOLSE_GROUND_STEP + 1 };
+    static u8 sTileIdentities[tilesPerAxis * tilesPerAxis];
+    s32 tile = 0;
+#endif
     Vec3f src = { 0.0f, 0.0f, 0.0f };
     Vec3f dest;
     f32 rnd;
@@ -2177,13 +2302,26 @@ void Bolse_DrawDynamicGround(void) {
     }
 
     Matrix_Push(&gGfxMatrix);
-    Rand_SetSeed(1, 29100, 9786);
     Matrix_Translate(gGfxMatrix, 0.0f, gCameraShakeY, 0.0f, MTXF_APPLY);
     Matrix_RotateY(gGfxMatrix, gBosses[0].obj.rot.y * M_DTOR, MTXF_APPLY);
     Matrix_Scale(gGfxMatrix, 5.0f, 1.0f, 5.0f, MTXF_APPLY);
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU && !defined(WORLD_GE_LEGACY)
+    if (PspBolseNative_Enabled()) {
+        const PspBolseGroundPool* pool = Bolse_GetGroundPool();
+        if (pool != NULL) {
+            Matrix_SetGfxMtx(&gMasterDisp);
+            gMasterDisp->words.w0 = PSP_BOLSE_GROUND_DRAW;
+            gMasterDisp->words.w1 = (uintptr_t) pool;
+            gMasterDisp++;
+            Matrix_Pop(&gGfxMatrix);
+            return;
+        }
+    }
+#endif
+    Rand_SetSeed(1, 29100, 9786);
 
-    for (z = -3200.0f; z <= 3200.0f; z += 800.0f) {
-        for (x = -3200.0f; x <= 3200.0f; x += 800.0f) {
+    for (z = -BOLSE_GROUND_RADIUS; z <= BOLSE_GROUND_RADIUS; z += BOLSE_GROUND_STEP) {
+        for (x = -BOLSE_GROUND_RADIUS; x <= BOLSE_GROUND_RADIUS; x += BOLSE_GROUND_STEP) {
             rnd = Rand_ZeroOneSeeded();
             Matrix_Push(&gGfxMatrix);
             Matrix_Translate(gGfxMatrix, x, 0.0f, z, MTXF_APPLY);
@@ -2195,11 +2333,20 @@ void Bolse_DrawDynamicGround(void) {
                 } else {
                     gDPLoadTileTexture(gMasterDisp++, aBoGroundTex1, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32);
                 }
+#ifdef TARGET_PSP
+                PspFrameInterpolation_SetMatrixIdentity(&sTileIdentities[tile]);
+#endif
                 Matrix_SetGfxMtx(&gMasterDisp);
                 gSPDisplayList(gMasterDisp++, aBoGroundTileDL)
             }
+#ifdef TARGET_PSP
+            tile++;
+#endif
             Matrix_Pop(&gGfxMatrix);
         }
     }
+#ifdef TARGET_PSP
+    PspFrameInterpolation_SetMatrixIdentity(NULL);
+#endif
     Matrix_Pop(&gGfxMatrix);
 }

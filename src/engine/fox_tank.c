@@ -1,4 +1,7 @@
 #include "global.h"
+#ifdef TARGET_PSP
+#include "src/psp/renderer.h"
+#endif
 #include "assets/ast_landmaster.h"
 #include "assets/ast_titania.h"
 
@@ -73,6 +76,9 @@ void func_tank_80043280(u16* text0, u16* text1, f32 zRot) {
         }
     }
     Matrix_Pop(&gCalcMatrix);
+#ifdef TARGET_PSP
+    PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, text0);
+#endif
 }
 
 void Player_UpdateTankCamOnRails(Player* player) {

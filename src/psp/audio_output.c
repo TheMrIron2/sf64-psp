@@ -370,14 +370,16 @@ int PspAudioOutput_Commit(void* samples, unsigned int size) {
     return 0;
 #else
     PspAudioBlock* block;
-    const short* inputSamples = samples;
     unsigned int frames = size / PSP_AUDIO_BYTES_PER_FRAME;
+#if PSP_LOG_ENABLED
+    const short* inputSamples = samples;
     unsigned int sampleCount = frames * PSP_AUDIO_CHANNELS;
     unsigned int nonzeroSamples = 0;
     unsigned int peakSampleMagnitude = 0;
     unsigned int firstSignalBlock = 0;
     unsigned int submittedBlocks;
     unsigned int i;
+#endif
 
     sceKernelWaitSema(sMutex, 1, NULL);
     block = sReservedBlock;
@@ -387,6 +389,7 @@ int PspAudioOutput_Commit(void* samples, unsigned int size) {
         return -1;
     }
 
+#if PSP_LOG_ENABLED
     for (i = 0; i < sampleCount; i++) {
         int sample = inputSamples[i];
         unsigned int magnitude = sample < 0 ? (unsigned int) -sample : (unsigned int) sample;
@@ -398,6 +401,7 @@ int PspAudioOutput_Commit(void* samples, unsigned int size) {
             peakSampleMagnitude = magnitude;
         }
     }
+#endif
 
     block->frames = frames;
     sReservedBlock = NULL;
@@ -416,6 +420,7 @@ int PspAudioOutput_Commit(void* samples, unsigned int size) {
     if (sQueuedBlocks > sPeakQueuedBlocks) {
         sPeakQueuedBlocks = sQueuedBlocks;
     }
+#if PSP_LOG_ENABLED
     if (nonzeroSamples == 0) {
         sSilentBlocks++;
     } else if (sNonzeroSamples == 0) {
@@ -426,6 +431,7 @@ int PspAudioOutput_Commit(void* samples, unsigned int size) {
         sPeakSampleMagnitude = peakSampleMagnitude;
     }
     submittedBlocks = sSubmittedBlocks;
+#endif
     sceKernelSignalSema(sMutex, 1);
     sceKernelSignalSema(sReady, 1);
 
@@ -440,9 +446,6 @@ int PspAudioOutput_Commit(void* samples, unsigned int size) {
     if ((submittedBlocks % PSP_AUDIO_SUMMARY_INTERVAL) == 0) {
         psp_audio_log_summary();
     }
-#else
-    (void) firstSignalBlock;
-    (void) submittedBlocks;
 #endif
     return 0;
 #endif
@@ -474,6 +477,7 @@ int PspAudioOutput_Submit(const void* samples, unsigned int size) {
     unsigned int frames;
     unsigned int rejectedCount;
     unsigned int oversizeCount;
+#if PSP_LOG_ENABLED
     unsigned int submittedBlocks;
     unsigned int nonzeroSamples = 0;
     unsigned int peakSampleMagnitude = 0;
@@ -481,11 +485,10 @@ int PspAudioOutput_Submit(const void* samples, unsigned int size) {
     const short* inputSamples;
     unsigned int sampleCount;
     unsigned int i;
+#endif
 
     (void) rejectedCount;
     (void) oversizeCount;
-    (void) submittedBlocks;
-    (void) firstSignalBlock;
 
     if ((samples == NULL) || (size == 0) || ((size % PSP_AUDIO_BYTES_PER_FRAME) != 0)) {
         rejectedCount = psp_audio_record_rejection(0, NULL);
@@ -518,6 +521,7 @@ int PspAudioOutput_Submit(const void* samples, unsigned int size) {
         return -1;
     }
 
+#if PSP_LOG_ENABLED
     inputSamples = samples;
     sampleCount = frames * PSP_AUDIO_CHANNELS;
     for (i = 0; i < sampleCount; i++) {
@@ -531,6 +535,7 @@ int PspAudioOutput_Submit(const void* samples, unsigned int size) {
             peakSampleMagnitude = magnitude;
         }
     }
+#endif
 
     sceKernelWaitSema(sSpace, 1, NULL);
     sceKernelWaitSema(sMutex, 1, NULL);
@@ -570,6 +575,7 @@ int PspAudioOutput_Submit(const void* samples, unsigned int size) {
     if (sQueuedBlocks > sPeakQueuedBlocks) {
         sPeakQueuedBlocks = sQueuedBlocks;
     }
+#if PSP_LOG_ENABLED
     if (nonzeroSamples == 0) {
         sSilentBlocks++;
     } else if (sNonzeroSamples == 0) {
@@ -580,6 +586,7 @@ int PspAudioOutput_Submit(const void* samples, unsigned int size) {
         sPeakSampleMagnitude = peakSampleMagnitude;
     }
     submittedBlocks = sSubmittedBlocks;
+#endif
 
     sceKernelSignalSema(sMutex, 1);
     sceKernelSignalSema(sReady, 1);

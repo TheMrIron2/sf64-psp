@@ -1,15 +1,79 @@
 Rules for optimising PSP code for Star Fox 64.
 
-## Optional scratchpad execution
+See [code layout](code-layout.md) for why the order of functions matters and how
+to update it.
 
-Scratchpad execution is disabled by default while instability and build
-complications remain unresolved. Use `make SCRATCHPAD=1 psp` to enable the
-preserved implementation, or `make SCRATCHPAD=0 psp` to disable it explicitly.
-It remains limited to full GU/unified builds with the production pinned layout;
-profiling and diagnostic configurations that disable that layout still use RAM.
-Disabled builds omit scratchpad sources, assembly rewriting, linker wrappers,
-image generation and verification. The compile flags stamp rebuilds affected
-objects when switching settings in the same build directory.
+See [tidying the display list](display-list-tidy.md) for how repeated state is
+removed before rendering.
+
+See [GE utilisation](ge-utilisation.md) for which hardware features the renderer
+uses, which are left and the order to take them in.
+
+## Measuring 222 MHz presentation
+
+Start with the [presentation campaign](presentation.md) and the earlier
+[memory investigation](memory-architecture.md). Native GU queues a completed
+image for the next refresh and draws into a third color surface. Count
+generations observed at VBlank alongside swap returns. Earlier actor builds
+coupled the clock and a one-VI interpolation shift. The fixture now uses
+bit 24 for 222/111, bit 25 for that shift, bit 29 for the immediate control
+and bit 30 to skip framebuffer copies during timing runs.
+
+[Parallel rendering experiments](parallel-rendering.md) found a small
+repeatable benefit from preparing whole dynamic water packets during
+simulation. Matrix batches often reached first use before completion.
+Measure simulation through Fresh ready, Replay cost and actual VBlank
+selection together. Account for the active audio block size at admission.
+
+On Macbeth, [the aspect ratio controls](parallel-rendering.md#macbeth-and-aspect-ratio)
+show more CPU clipping in 4:3 even though widescreen issues four more
+ground lists. Check the effective GU viewport and active scissor before
+rejecting retained geometry. For GE sampling, match the stall pointer
+alias to the GE address. An uncached pointer hid every sampled stall.
+
+Investigate exceptional frames inside their command source. Macbeth's
+tick 596 effects spike included a 26.8 ms conversion of a 128 KiB atlas.
+The GU startup path now prepares that immutable atlas directly in resident
+swizzled form. Recheck first use and cache churn separately. See the
+[Macbeth measurements](presentation.md#macbeth-fire-and-smoke).
+
+For sustained load see the [222 MHz workload measurements](/codex/workload-222.md).
+Check which retained spans miss after a dynamic texture changes. A hit can
+skip material commands, so the next miss should restore only the pending
+range. Count compatibility draws and measure the work per draw before
+increasing the coverage of a native path.
+
+Since `75a4c28c`, full GU and unified builds use scratchpad execution
+automatically with the pinned layout. The old `SCRATCHPAD` flag is gone.
+Configurations that disable pinning use RAM. Check the packed image and
+the live targets when switching instrumentation.
+
+Count parts before geometry when an actor is slow. Aquas Sculpins drew 4.5
+triangles for each matrix, bounds test and draw. [Skinned actors](skinned-actors.md)
+gives the GE all limbs as bone weights and raised Aquas from 39 to 49
+presentations a second. The same page covers how editing a source file can
+silently drop reviewed meshes.
+
+## Graphics quality policy
+
+Fast is the primary development and experimentation target for renderer optimisation.
+
+Accurate is intended to preserve original rendering semantics, not the original N64 command-processing implementation.
+
+Optimisations that preserve rendering semantics should ultimately be shared between Accurate and Fast. Examples include redundant state elimination, batching, caching, equivalent geometry preparation and native submission.
+
+Optimisations that intentionally relax numerical or visual precision must remain conditional on Fast mode.
+
+During development, classify new optimisations as:
+- Semantically equivalent.
+- Intentional approximation.
+- Equivalence not yet established.
+
+Do not duplicate renderer implementations unnecessarily. Prefer shared infrastructure with quality-dependent behaviour only where rendering semantics differ.
+
+Continue prioritising Fast development for now. A subsequent dedicated qualification pass will promote proven equivalent optimisations into the shared GU path.
+
+Retain compatibility fallbacks and validate promoted capabilities on physical hardware.
 
 ## OOT gap audit — October 2026
 
@@ -546,7 +610,24 @@ A ready-task notification removes that avoidable scheduling gap in the GU
 candidate without another framebuffer. Host models escape the 30 FPS step for
 17–20 ms rendering; PSP validation is pending. Triple buffering would cost
 272 KiB of the texture arena and cannot remove the task pickup delay by itself.
-See `docs/codex/frame_interpolation.md` for the ownership limits and tests.
+See `docs/codex/legacy/frame_interpolation.md` for the ownership limits and tests.
+
+On PSP, a fixed-seed Meteo GU Fast capture measured about 21 ms at the
+software swap p99 while every sampled VBlank advanced by one framebuffer
+generation. Fresh tasks run simulation and build their lists before dispatch,
+so their immediate swaps occur later within the refresh than replay swaps.
+Compare hardware Vcount and framebuffer generation with software timings
+before using the latter to justify a scheduler change. In immediate mode a
+VBlank pointer sample still leaves scanline tearing and panel latency
+unobserved. [Frame pacing measurements](psp-frame-pacing.md)
+
+The historical two-buffer queued GU swap changes SDK buffer roles before the hardware latch.
+Flipping at VSync with two color buffers therefore requires proving the former
+front buffer is free before starting the next GE list. On Bolse this improved
+the VBlank generation intervals at 60 Hz while moving first observed selection
+about one refresh later relative to its logical sample. At 30 Hz the buffer
+was already released at all 300 ownership checks. Measure both caps before
+judging the pacing and latency cost of queued swaps. [Queued VSync experiment](psp-frame-pacing.md#bounded-follow-up-on-bolse-and-queued-vsync)
 
 When multiple PSP processors are involved, reducing the total amount of computation is not necessarily the objective.
 
@@ -614,6 +695,13 @@ row is recycled. A host test reproduces eleven baseline wrap jumps and passes
 over 33,000 corrected terrain midpoint checks. The flat plane uses ordinary
 texture-period wrapping instead. Retired PSP row matrices and excess list
 capacity are removed. See `build/experiments/gu-titania-ground/README.md`.
+
+The shared All-Range ground grid also moves its origin in 12,000-unit steps
+on X and Z. Blending raw transforms across a step shifts the ground texture
+by half a tile on the midpoint frame. Record the grid origin with each
+ground matrix and move the previous sample into the current cell before
+blending. The rotating Bolse ground uses a single matrix on GU and stable
+tile identities when emitted through the culled display-list path.
 
 A timed 10,463-frame follow-up measured the ground-marked display-list region at 12.77 ms/task on average, or 47.4% of attributed traversal time. In the lightest 1% of frames, its median was 13.07 ms and it occupied about 97% of traversal. The marked region includes the six water calls and adjacent setup, and the timer includes diagnostic overhead, so 12.77 ms is a priority signal rather than an isolated saving. Inspect per-tile visibility and cost before removing or reusing water work. The heavy tail has a different cause: in the slowest 1% of tasks, the effects region had a 29.29 ms median while ground remained near 13 ms. Profile effects by type after addressing the fixed water floor.
 
@@ -1054,6 +1142,10 @@ to GU. The startup dispatcher binds one backend before graphics initialization,
 and device initialization touches only that backend. Audio mode remains a
 separate live setting.
 
+Graphics & Display also switches the CPU and bus between 222/111 and
+333/166 MHz. The change applies straight away and is saved as
+`cpu_clock=222` or `cpu_clock=333`. The default is 333.
+
 `make psp` builds the unified EBOOT. `PSP_GFX_BACKEND=gu` and
 `PSP_GFX_BACKEND=pspgl` remain useful for standalone builds. In the unified
 build, Fast3D calls use the selected operations table; draw submission remains
@@ -1209,6 +1301,226 @@ CPU time must not be described as GE execution time. Run `PROFILE_PHASES`
 captures separately: in Bolse, phase instrumentation raised mean task time
 from about 14.4 ms to 26.6 ms while still providing useful simulation and
 render-only counts.
+
+Two solo split-screen Versus captures on 27 December averaged 32.06 and
+31.77 ms per graphics task in the phase build. The regular GU Fast build at
+333 MHz was reported at 10–15 ms after restarting. The phase build uses the
+default link layout and disables GU scratchpad routing. Both captures also
+recorded zero component markers, leaving all render cost unattributed to
+individual scene components. Use `PROFILE_CENSUS=1` for the solo and hosted
+timing comparison. With dispatch counting and phase profiling disabled, the
+coarse census retains the production layout and records simulation, frontend,
+submission and presentation intervals.
+
+The 27 December solo census recorded 1,095 presentations over an 18.3-second
+closed-menu window at 480 × 272 and 333 MHz with GU and Async audio requested.
+It delivered 59.7 FPS, with graphics work averaging 14.40 ms and reaching
+15.98 ms at the 95th percentile. The capture has one gameplay window and
+does not identify the room lifecycle state, so the slowdown after hosting
+still needs a paired capture. The census and phase profiler now share the
+`ms0:/PSP/GAME/SF64PROFILE` output directory, with `ef0:` and `host0:`
+fallbacks.
+
+Settled split-screen quadrants can use retained mesh chains and the wider
+retained clipping range when the active scissor stays inside the projected
+quadrant. The GE receives the RSP viewport transform before the mesh draws.
+At eight times the camera clip extent, each supported PSP display mode still
+places the geometry inside the GE coordinate range. The split-screen opening
+transition keeps its previous clipping. The post-world Versus HUD uses the
+same per-task replay cache as campaign HUD drawing after the view settles.
+
+For a hardware comparison, capture the same Corneria Point Match route on
+the same PSP at 333 MHz, 480 × 272, GU Fast and 60 FPS presentation. Use the
+previous coarse census build and the split-screen candidate. Compare
+closed-menu frontend timings and missed presentation deadlines. Candidate
+census rows with `kind=10` give newly emitted quadrant chain draws, standalone
+retained draws and HUD sublist replays in columns `a`, `b` and `c`. Geometry
+replayed through a recorded run is already in the GE list and does not add
+to the emitted draw counters. Check the match opening, quadrant borders,
+ground at the edges of a turn, HUD, pause and results in 16:9 and 4:3.
+
+The 27 December Corneria Point Match captures in
+`SF64PROFILE/ADHOC-27DEC2026/fastpaths` confirmed that both mesh paths ran
+on every presented gameplay frame. In the 333 MHz run, the frontend
+averaged 7.71 ms over 949 presentations, down from 14.31 ms in the earlier
+1,095-presentation baseline. The runs used different gameplay windows. A
+13-second comparison from each capture's first gameplay presentation measured
+13.98 and 7.73 ms respectively. The 222 MHz run averaged 12.90 ms over 826
+presentations, delivered 59.80 FPS and missed two presentation deadlines.
+Its 95th percentile graphics time was 16.11 ms and its 95th percentile
+presentation completion interval was 20.22 ms. Both candidate runs maintained
+the 30 Hz simulation cadence without a missed simulation deadline.
+
+The original HUD counter checked the active scissor at replay time, after
+Versus had restored the full-screen scissor. Its zero counts do not measure
+HUD cache use. The counter now remembers whether the task visited a clipped
+quadrant. The mesh counts and timings from the original captures remain
+usable.
+
+The follow-up `fastpaths/hud-census-222mhz.csv` confirmed HUD sublist replay on
+339 of 340 render-only presentations during the closed-menu window. The
+346 presentations paired with a simulation update averaged 15.46 ms of
+frontend work and reached 18.13 ms at the 95th percentile. Render-only
+presentations averaged 11.49 ms. The full window delivered 58.66 FPS and
+missed 16 presentation deadlines, with no simulation deadline misses.
+It also recorded about 93 newly emitted chain draws per presentation against
+79 in the earlier 222 MHz capture. The two captures sampled different
+workloads, so the timings do not isolate the cost of the HUD replay.
+
+The two-PSP test on 27 December confirmed that the spectator's single camera
+worked visually. The owner observed about 3 ms in that view and 8 ms in split
+screen. Both `SF64PROFILE/ADHOC-27DEC2026/twopsp` captures were at 222 MHz and
+marked the overlay open throughout. They delivered 58.84 and 55.61 completed
+presentations per second, with 12 and 70 missed presentation deadlines and
+no missed simulation deadlines. They do not label roles or camera selections.
+Solo Versus now has a Leave Versus action in the PSP overlay. It applies the
+match exit at the graphics boundary so a new solo run can start in the same
+launch.
+
+The 29 December 222 MHz host capture with one spectator is in
+`build/experiments/versus-leave/census-000.csv`. Over a 13.19-second
+closed-menu window, it delivered 56.43 presentations per second with 46
+missed presentation deadlines and no missed simulation deadlines. Over an
+equally long solo window from `fastpaths/census-001.csv`, the corresponding
+values were 59.79, two and zero. Mean frontend time was 12.88 ms in both
+windows, while measured game update time rose from 4.16 to 6.66 ms. The two
+windows sampled different play, and game update timing includes more than
+snapshot capture. A hosted run with zero watchers and the same route can
+help locate the extra work.
+
+Split screen costs more than a campaign view for four reasons:
+
+- The world is visited four times in draw generation and four times in each
+  frontend pass. This is inherent to the view and is the largest share.
+- The viewport remap built a new projection with a new serial for every
+  quadrant draw. The GU backend compares the serial, so it uploaded the matrix
+  again and left its consecutive mesh path every time.
+- Each quadrant drew its HUD inside the world region, so the replay frame built
+  all four again. HUD matrices also ended the replay runs in each quadrant.
+- Skinned on-foot models, the dynamic floor and the Titania path still skip
+  subviewports.
+
+The remap now keeps one projected and one screen space matrix, keyed on the
+source matrix contents, viewport and HUD fit. An unchanged key keeps its
+serial. The result is identical, so Accurate and Fast both use it. The timing
+gain has not been measured on hardware.
+
+Versus now draws one full screen view by default. Graphics > Versus View
+restores split screen and is saved as `versus_view`. The HUD of a full view is
+drawn after the world inside the cached HUD sublist, which also places the
+marker that ends the replay runs.
+
+A settled split screen now does the same with its four HUDs. Each is drawn with
+its own viewport and scissor, followed by the border lines and the glare fills,
+so the layering is unchanged. View 1 is last because the world also ends on it:
+a sublist must leave the viewport and scissor as it found them. The opening
+transition still draws its HUDs with the world. The gain is unmeasured. The
+split baseline is about 14.5 ms Fresh and 11.5 ms Replay at 222 MHz; judge
+Replay first, and do not use a full view capture to judge split-screen work.
+
+Drawing a view has gameplay effects. It updates that player's camera angles and
+drops the locks on targets that left the view. `Display_UpdateHiddenView` does
+this for an active player whose view is not drawn. Skipping a view without it
+leaves stale aim and locks that never expire.
+
+The `kind=10` counters sat in the context span that a replay run restores, so
+a replay could overwrite them. They now sit outside it. Do not use the draw
+counts of older captures to judge how much a replay reused. Rows with `kind=11`
+describe each Versus simulation: role (solo, host or guest), full view slot or
+minus one, remote seat mask, own slot, snapshot capture time in microseconds,
+wire bytes, guest input lead in ticks and guest prediction time in
+microseconds.
+
+Snapshot packing walked every record twice with a `memcpy` call per word,
+because the build uses `-fno-builtin`. It now packs in one pass of word loads,
+and the world checksum hashes words. How much of the 2.5 ms host difference
+this removes is unmeasured. Compare `kind=11` capture times before changing it
+further.
+
+A guest can now hold a seat in the match. The host simulates every ship. The
+guest sends its pad once per tick with the previous three samples, so a lost
+packet drops no press, and draws the host's snapshots. Seats are fixed when a
+match starts.
+
+A hosted full view at 222 MHz with one guest seated averaged 59.93 FPS over
+10.7 seconds with no gap above 25 ms. Fresh was 6.29 ms, Replay 6.21 ms and
+simulation 2.89 ms, of which snapshot capture was 0.72 ms.
+
+The guest predicts its own ship. The host consumes one input sample per tick
+from a small queue and returns the last sequence it used with each snapshot.
+The guest starts from that snapshot and runs its unanswered samples through
+`Player_Predict`, which calls the game's own movement and camera functions.
+Using the same code matters more than the number of samples: a fixture flies
+4,000 ticks and matches the host four ticks ahead to 0.00003 units. That
+fixture covers the Arwing and Landmaster, not on foot.
+
+- The host decides collisions, damage and hits. A difference it causes fades
+  by a fifth each tick, and one above 600 units is treated as a cut.
+- Prediction stops after 12 unanswered ticks so a stalled link holds the ship.
+- Hover motion reads `gGameFrameCount`, so each predicted step sets it.
+- The host queue drops a standing backlog and merges its presses. Reading the
+  newest sample instead would skip ticks that the guest had already flown.
+
+A guest now draws an interpolated frame between ticks like any other game, so
+it can present 60 frames instead of 30. Object slots are reused between
+snapshots, so a slot whose object changed or jumped forgets its interpolation
+identity. The original fullscreen prediction capture measured about 59.9
+completed presentations per second on each PSP. Median graphics time was
+6.50 ms on the 222 MHz host and 4.35 ms on the 333 MHz guest.
+
+Short graphics times can still accompany uneven motion if the guest advances
+its pose on packet arrival. The guest now keeps three snapshots and advances
+the playback tick at simulation cadence while buffered snapshots are available.
+Census event 12 records the newest host tick, playback tick and selected
+snapshot tick in fields A through C. Compare those with the match and ship
+states in fields D and E and the presentation gaps in the same capture. The
+playback change still needs a two-PSP check through a down and the results.
+
+A guest capture on 31 December held 59.95 FPS with no gap above 25 ms over
+16.2 seconds with the menu closed. Prediction took 0.22 ms per tick. Input lead
+averaged 2.8 ticks and playback one more, so a shot drawn only from snapshots
+came out about 126 ms after the button.
+
+The guest now fires its own lasers, cannon and gun in `Player_Predict` and
+`PlayerShot_Predict` moves them. Each snapshot restarts them from the shots of
+the host, so a wrong guess lasts until the next answer. The late copies of the
+same shots are hidden. A shot is hidden early when it meets an opponent moved
+ahead to the same tick, but the hit mark and damage wait for the host. Buildings
+are not tested because they already cover a shot that has gone inside. The
+fixture fires 439 shots over 8,000 ticks and every one matches the host four
+ticks ahead, bombs and charged shots included.
+
+Charged shots share their steering with the host and follow targets moved ahead
+to the same tick. Pressing the bomb button again is the guest's own input, so it
+draws the blast at once. Without that the bomb would fly on until the answer and
+then jump back about 700 units. A homing shot or bomb that touches a player
+stops there on that tick and waits for the host to confirm. Testing for contact
+one tick later let it slip past a moving target. The guest also ends the flight
+sound of a bomb that the host refused.
+
+A guest never runs the simulation that starts sounds, so the host sends them.
+Each snapshot repeats the sounds started and stopped in the last ten ticks, at
+most 32 of 20 bytes each before packing. A lost snapshot therefore drops none,
+and the guest plays each one on the tick it shows. Sounds made while drawing are
+left out because the guest draws them itself. A sound the guest already made by
+prediction cancels the host's copy for 20 ticks. If a longer gap loses a stop,
+the guest stops all effects so that none can loop for good.
+
+The guest compares the host's current sequence with its own every tick, so its
+music recovers without events. It does not match the position within a track.
+`Audio_FadeOutAll` must not run on a guest. Only an audio spec change raises
+those volumes again, and on PSP every `*_ROM_START` shares one address, so
+`Load_SceneFiles` reports no scene change and Versus never makes that change.
+
+The host's match setup screen travels in one byte of the progress packet. A guest
+with a seat sends its input samples there too, although the host ignores them,
+because each one brings back the current setup without waiting for the slow
+status interval.
+
+Shots had no interpolation identity and matched by draw order, so a shot that
+ended could pair the next one with the wrong previous pose. Each slot now has an
+identity that is dropped when the slot is reused. This applies to every mode.
+The cost and feel of predicted shots are unmeasured on hardware.
 
 The Bolse reference measured about 1.24 ms/task of retained vertex preparation
 with about 15 admissions per task. Even eliminating all measured preparation
@@ -1735,6 +2047,49 @@ The trial was removed. In Meteo, affected matched frames across three
 parts of the existing capture saved 0.36, 0.48 and 0.06 ms of mean GFX
 time, respectively. The full-window mean improved by 0.26 ms at the
 refresh cap, so ring reuse stays enabled.
+
+### Removing software doubles
+
+This supersedes the scoped trials below. The diagnostics that follow kept the
+legacy arithmetic in simulation, which left a cost in every `SIN_DEG` and
+`COS_DEG`.
+
+- `__sinf` and `__cosf` use single precision through ±1,048,576 radians. The
+  error is about 1.2e-7 through ±8,192 and stays within one step of the input
+  beyond that. `gGameFrameCount * 20` degrees passes 8,192 radians after 13
+  minutes at 30 ticks per second, so a shorter range would slow down long
+  sessions. Double arithmetic remains for larger angles only.
+- The PSP copy of libultra's polynomial had mistyped coefficients and was wrong
+  by up to 6e-5, so `cos(0)` returned 1.00006. The comparisons below agree to
+  1.2e-7 because both sides shared them. `src/psp/tests/test_trig.py` checks
+  against the host's sine and cosine.
+- `src/engine`, `src/overlays`, `src/sys` and `src/audio` build with
+  `-fsingle-precision-constant`. The affected thresholds are random chances and
+  velocity limits that do not rely on the extra digits. libultra is excluded
+  because the flag would round the constants of the large angle reduction.
+
+The warning flags cannot see doubles declared inside a function. The linked
+binary shows them:
+
+```
+psp-objdump -d build/psp/unified/starfox64.psp.elf | awk '/^[0-9a-f]+ <.*>:$/{f=$2} /<__(adddf3|subdf3|muldf3|divdf3|extendsfdf2|truncdfsf2)>/{n[f]++} END{for(i in n)print n[i],i}'
+```
+
+Only the large angle fallback, the fault screen, libc and unused PSPGL entry
+points should appear.
+
+GU Fast at 222 MHz with skinned actors, single runs of one binary:
+
+| Workload | Simulation ms | Simulation to Fresh ready ms | Repeats | Distinct frames/s |
+| --- | ---: | ---: | ---: | ---: |
+| Aquas, legacy trig | 12.87 | 29.45 | 90 of 451 | 47.98 |
+| Aquas, single precision trig | 7.35 | 23.85 | 37 of 449 | 55.00 |
+| Aquas, with [hidden objects skipped](skinned-actors.md) | 6.62 | 21.60 | 8 of 451 | 58.88 |
+| Macbeth, legacy trig | 4.49 | 17.44 | 11 of 1118 | 59.35 |
+| Macbeth, both changes | 4.13 | 17.10 | 8 of 1118 | 59.51 |
+
+The literal flag was on in every row. The Macbeth change in repeats is within
+the variation between runs.
 
 ### PSP floating-point diagnostics
 
@@ -2772,3 +3127,1578 @@ the standard radio presentation. PSP-1000 and forced allocation
 failure or cache exhaustion remain outside the hardware sample.
 
 [Acceptance captures and fixture](../build/experiments/radio-atlas-acceptance/radio-acceptance.tar.gz).
+
+### Native Bolse world pass on PSP Go
+
+Replacing the world between backdrop and HUD with task-owned instances and
+persistent GE meshes brought Bolse centre ticks 105–243 from 38.59 to
+59.94 FPS at 333 MHz with interpolation and Async audio. Whole-frame frontend
+time fell from 20.29 to 8.55 ms while submissions rose from 106 to 171
+draws. Moving per-presentation geometry and material translation off the CPU
+was worth more here than reducing draw count. The edge held 59.8 FPS with
+either renderer. Centre p99 was still 24.73 ms. The prototype warrants a
+second scene before promotion. [Measurements, visual comparisons and reproduction](native-bolse-results.md)
+
+### Corneria display-list admission
+
+Corneria orders mirrored player, scenery, shot and effect draws around the
+scrolling ground surface. The manual GU experiment admits immutable display
+lists at their original call sites using the retained-mesh compiler and the
+interpreter's current matrices and material state. The continuation check
+still restores vertex slots when a later command may consume them. The existing
+GU guard band extends side coverage when the viewport permits it, while
+near-plane and far-plane crossings keep compatibility clipping.
+
+Geometry can remain persistent when texture pixels or tile offsets are live.
+The retained path binds the current texture through the existing cache. The
+large on-rails ground tiles and translucent water still need separate
+admission work if they prove costly on hardware. The Corneria build has no
+hardware measurements yet.
+
+### Corneria hardware log and next comparison
+
+The first manual run recorded 229 distinct fallback signatures. Those
+signatures establish which paths were reached. Draw frequency, time spent
+and the fraction of the scene using persistent meshes require separate
+measurements.
+
+The retained path still traverses top-level Fast3D commands at presentation
+rate, resolves interpolated matrices and lights, looks up each child,
+checks bounds, and walks caller continuations for vertex-slot liveness.
+It drains pending batches and resolves fog, texture handles, tile UVs and
+GU draw state per leaf or span. Live final slots still go through the
+compatibility vertex loader. These are the same classes of cost left by the
+November GE scenery trial, where Corneria city mean task time went from
+15.232 to 15.225 ms. Bolse's packet bypass saved 11.74 ms of frontend time
+in its heavy centre window under a different workload.
+
+The old clip label covered 48 distinct meshes. The renderer tests all eight
+corners of an inflated object-space box against positive W and the near,
+far and side limits. The wider side guard requires an eligible viewport
+and scissor or full framebuffer. A source-object audit found identical
+drawn and outgoing-slot bounds for all 48 meshes. An 8,000 by 12,000 unit
+on-rails ground mesh and a 1,808 unit highway piece can span those limits
+while visible. Close Arwing parts can also leave the conservative volume.
+The old log had no transformed bounds or rejected plane. The new labels
+indicate whether the guard band was available, with the tests preserved.
+
+Setups 27 and 34 use shade times primitive tint and primitive tint alone
+respectively. Their ordinary Arwing geometry trips the retained combiner
+allowlist. Bolse's setup 34 uses the live primitive colour. Its setup 27
+uses white in the direct path and does not reproduce the damage tint.
+The two setups stay on Corneria's compatibility path in this comparison.
+
+All 26 streamed entries under the logged setups 29 and 57 have nonzero
+normals and source vertex alpha zero. Those combiners supply alpha through
+the texture and the compatibility renderer supplies vertex alpha 255.
+The experimental alternate stream bakes that same vertex alpha under a
+64 KiB limit inside the existing retained cache. Raw-alpha streams remain
+available. The two setup 60 entries and the two setup 40 hit marks use
+the transient decal stream by design.
+
+### Corneria opaque scenery packets
+
+The packet experiment covers the positive-culling on-rails scenery loop
+between setup 29 and the boss pass. The game still emits the original
+commands and records the same matrices. Once per simulation task, it
+qualifies simple draws and records their handles in the originating
+graphics pool. Original draws remain available for each compatibility
+island. Water, reflections, specialised scenery callbacks, secondary
+light changes and later passes keep their original rendering.
+
+The consumer checks the current opaque setup 29, full world viewport,
+projection and supported inherited lights at the run boundary. For
+consecutive admitted objects it uses the live fog and exact presentation
+matrices, persistent baked material spans and direct GE calls. The
+interpolated bounds check remains per object so a clipping failure can
+return to the original commands without interrupting the rest of the
+scenery pass. Near-plane subdivision remains a follow-up if long
+highways dominate clip fallbacks. Subdivision alone would still need
+per-section clipping or a safe fallback.
+
+At exit, the packet restores the final modelview and texture image,
+render tile and size. It reproduces only the last writer of each vertex
+slot with the original loader. Untouched slots and logical projection,
+lighting, fog, depth and culling remain live across the boundary. The
+GU cache is invalidated so the next Fast3D draw rebinds device state.
+
+Compare **Off (Fast GU)** and **On** under **Graphics & Display →
+Corneria packets**. Both use the stock retained dispatch for compatibility
+draws. **On + log** adds fallback signatures and **Retained only** selects
+the earlier experiment. The log files are truncated on startup.
+
+The per-presentation overlay reports packet runs and native objects
+against packet candidates, plus clipping fallbacks. The 60-presentation
+row reports frontend, packing, mean interval and p95 in microseconds.
+Packing is averaged over distinct simulation ticks observed in the
+window. Native objects and candidates on that row are totals. Wait for
+a fresh window after changing mode. The earlier P, S, C and V counters
+still report retained and compatibility visits and restored slots.
+
+One PSPLink A/B reused the existing seeded Corneria start and collected
+the city window at 333 MHz with 60 Hz interpolation and active Async ME
+audio. Both modes ran the same diagnostic PRX. The table uses the common
+simulation ticks 2722–2856. The manually playable EBOOT uses the same
+renderer and normal game startup.
+
+| Mode | Presents | Frontend mean | Packing per simulation task | Present mean / p95 | Delivered FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock Fast GU | 233 | 14.829 ms | — | 19.336 / 26.180 ms | 51.72 |
+| Opaque packets | 240 | 13.883 ms | 0.018 ms | 18.692 / 25.015 ms | 53.50 |
+
+The packet path used 434 runs to draw 1,182 of 1,727 candidates.
+All 545 other candidates used compatibility clipping. The measured
+packing work was about 0.010 ms per presentation at the observed task
+rate. One paired run establishes a 0.946 ms frontend reduction in this
+window. Further hardware visual acceptance is pending.
+[Matching captures and report](../build/experiments/native-bolse/corneria-psplink/)
+
+### Ordered native world runs in Corneria
+
+The old ship packet hook covered the forward player callback and the two
+forward actor callbacks. The on-screen numerator and denominator came
+from the scenery and ground counters. Ship extraction, rejection and
+successful draws could all leave that line at zero. The player actually
+emits articulated limb lists from the skeleton traversal. Event actors
+emit their models through the event table or custom draw callbacks, and
+distant teammates use the planet Arwing asset. The scenery loop also
+calls custom building draw functions. The reflected player and object
+passes use separate calls and mirrored matrices or cull direction.
+
+The producer now scans the ordered world commands between the sun and
+HUD. It records runs of independent baked meshes and the state commands
+between them in the task pool. The original commands and matrix handles
+serve as the compatibility continuation and interpolation input. Draw
+callbacks still decide visibility, pose, effects, RNG and order. Ground
+remains at its original position in this stream.
+
+Native runs reuse Bolse's object-space mesh and swizzled texture compiler,
+texture binding, projection setup and indexed GU submission. The run
+renderer handles opaque lit, tinted, decal and alpha-edge materials. It
+uses the live fog, light, cull, filter and primitive colour state. Setup
+27 applies primitive tint to both ambient and diffuse material colour.
+GU state and texture bindings are reused across each contiguous run.
+The final texture description is restored at the compatibility boundary.
+The producer tracks which outgoing vertex slots can be overwritten
+before another draw reads them. The renderer transforms only the slots
+that may still be read.
+
+The GE receives geometry inside the side guard band with positive W and
+inside the depth planes. A mesh entirely outside an original clip plane
+can be skipped. Intersections outside the safe GE volume keep the
+original display list. Grass and rock retain the 16-strip clipping
+correction including the six-vertex fallback. Water, the cockpit glass,
+specialised materials and many dynamic effect and actor lists still use
+compatibility paths. The capture counts unbaked calls separately from
+recognised candidates that fall back or are culled.
+
+Bolse retains its whole-world producer and support for animated arcs,
+shield phases and specialised effects. Both producers use the shared
+baked mesh and material tables and the same basic draw submission. The
+ordered runs are the path to a common mixed world stream. The next port
+of Bolse should express its specialised operations in that stream while
+retaining its measured whole-world bypass. In Corneria, the remaining
+priority is timing the compatibility draws in the city and converting
+the expensive actor and effect callbacks selectively. Smaller clip
+bounds for long scenery meshes could extend GE coverage near the camera.
+
+#### PSP Go comparison
+
+One diagnostic PRX ran both arms at 333 MHz with GU Fast, a 30 Hz
+simulation, a 60 Hz interpolated presentation target and active Async
+ME audio. The seeded route used ordinary gameplay and the report
+matches simulation ticks. The frontend timer stops at device submission.
+Intervals are measured between successful presentations. Packing is
+averaged once per simulation task.
+
+| Window | Stock → native FPS | Stock → native frontend | Stock → native mean / p95 interval | Native packing per task |
+| --- | ---: | ---: | ---: | ---: |
+| Water and reflections, 2280–2379 | 52.92 → 59.86 | 15.772 → 10.155 ms | 18.897 / 22.840 → 16.707 / 21.573 ms | 0.210 ms |
+| Earlier city comparison window, 2722–2856 | 51.90 → 58.46 | 15.375 → 10.875 ms | 19.269 / 26.505 → 17.107 / 22.270 ms | 0.133 ms |
+| Heavy city, 2840–2999 | 37.01 → 49.10 | 21.946 → 16.099 ms | 27.018 / 32.975 → 20.365 / 26.107 ms | 0.201 ms |
+| Heaviest city, 2920–2959 | 32.46 → 42.57 | 24.135 → 18.097 ms | 30.807 / 33.952 → 23.488 / 28.377 ms | 0.210 ms |
+
+The heavy city averaged 34.20 GE mesh instances and two ground tiles per
+presentation. Of 39.45 baked mesh candidates, 3.27 were culled and 1.98
+needed compatibility clipping. No candidates in this window fell back
+for material state, lighting or list space. Interpreted and compiled
+compatibility leaves averaged 86.82 → 55.24. That counter covers
+compatibility work and includes other world operations. The capture
+separately counts unbaked calls at the producer. Some unbaked calls are
+engine glows, shadows and other specialised draws.
+
+The nine forward player limbs used the GE throughout the measured
+windows. The water window averaged 4.82 forward actor and 5.42 reflected
+mesh draws per presentation. The latter includes mirrored player,
+scenery and actor geometry. In the heavy city, the two grass or rock
+tiles averaged 3.63 software-clipped strips in total per presentation.
+The native path still averaged 49.10 FPS in this workload. The remaining
+compatibility work and GE load leave room for a wider conversion.
+
+The paired frames cover water, city entry, close scenery and the heavy
+city. The largest sampled RGB difference was 12.81/255 at tick 2925,
+where the foreground building and ground sampling visibly differ.
+Frames match on simulation tick and can use different interpolation
+fractions. Further play should check close structures, damage flashes
+and reflections at more camera positions.
+
+[Timing, coverage and raw captures](../build/experiments/native-bolse/captures/corneria-final/) ·
+[Heavy city comparison](../build/experiments/native-bolse/captures/corneria-final/paired-2925.png)
+
+Run these commands from the repository root with the shared PSPLink Type B
+device attached, the existing HostFS root served and extracted US assets available.
+
+```sh
+make -j12 psp
+NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh
+bash experiments/native-bolse/run-corneria.sh corneria-final 0 1
+python3 experiments/native-bolse/report.py --corneria build/experiments/native-bolse/captures/corneria-final
+bash experiments/native-bolse/build-manual.sh
+```
+
+The final command restores normal startup and writes the playable
+[EBOOT.PBP](../build/experiments/native-bolse/manual/EBOOT.PBP).
+The in-game Graphics & Display menu can switch Corneria packets between
+On and Off (Fast GU). For manual comparison, check close city structures
+and the highway during banking, mirrored ships over water, grass and
+rock at the horizon, and red damage flashes.
+
+The playable PRX booted to the normal startup sequence over PSPLink.
+The EBOOT payload was checked byte for byte against that PRX. Launch
+from the Memory Stick remains a manual check.
+
+### Heavy city Tripods and smoke
+
+The accepted ordered renderer was profiled on PSP Go at the same Fast GU
+settings. A separate build sampled the first presentation of every fourth
+simulation tick in 2840–2999. It collected 40 samples, including 10 in
+2920–2959. The profiler timed compatibility display-list dispatches,
+subtracted nested call time, and grouped the costs by asset and incoming
+material state. A dispatch can include a pending compatibility batch flush.
+Profiles exclude most top-level state and inline geometry work, so the
+totals describe the sampled dispatches. The performance build compiles
+out the diagnostic hooks.
+
+| Compatibility workload | Ticks 2840–2999, ms/sample | Ticks 2920–2959, ms/sample |
+| --- | ---: | ---: |
+| Tripod skeleton limbs 4F0, 58E0 and 8A90 | 2.178 | 2.525 |
+| Smoke2 and planet fire smoke frame 10 | 1.868 | 2.171 |
+| Three city door meshes | 0.400 | 0.742 |
+| Spy Eye event actor | 0.279 | 0.438 |
+| Setup lists 29 and 64 | 0.408 | 0.569 |
+| Bump 4 compatibility clipping | 0.380 | 0.600 |
+| Gold ring with CI8 palette and texture generation | 0.306 | 0.308 |
+| All timed compatibility dispatches | 8.338 | 10.087 |
+
+The Tripod limbs come from `EVID_TRIPOD` in `ActorEvent_Draw` and the
+three lists in `aTripodSkel`. The existing skeleton traversal still
+produces each interpolatable matrix. The mesh baker now resolves immutable
+textures shared across asset groups. It uses that support for the Tripod,
+Spy Eye and city door limbs. The same path also covers the pole and ruins.
+
+Smoke2 and the planet fire smoke animation now run as ordered coverage
+draws under the existing primitive-modulate cloud setups 64 and 66.
+The generator bakes the compatibility premultiplied RGBA and softened
+IA16 alpha representations. The renderer supplies the original live
+primitive colour, fog, depth test and view-space depth bias, with depth
+writes disabled. The world stream preserves effect order and restores
+the original texture state at compatibility boundaries. The existing
+GE clip tests and ground path still apply. The Bolse producer excludes
+the added Corneria packets and retains its accepted texture payload.
+
+[Sampled compatibility profile](../build/experiments/native-bolse/captures/city-compat-profile/report.txt)
+
+#### Same-executable PSP Go results
+
+Both arms used Fast GU at 333 MHz with 60 Hz interpolation and active
+Async ME audio. The baseline ran the accepted ordered packet set.
+Frontend time ends at device submission and packing is averaged once
+per sampled simulation task.
+
+| Window | Baseline → expanded FPS | Baseline → expanded frontend | Baseline → expanded p95 interval | Compatibility leaves/presentation |
+| --- | ---: | ---: | ---: | ---: |
+| Heavy city, 2840–2999 | 47.93 → 59.54 | 16.509 → 11.232 ms | 27.009 → 22.636 ms | 55.22 → 13.50 |
+| Heaviest stretch, 2920–2959 | 41.35 → 58.31 | 18.569 → 12.577 ms | 28.777 → 22.427 ms | 61.44 → 17.41 |
+
+The heaviest stretch averaged 20.13 new conventional mesh draws and
+22.14 coverage draws per presentation. It averaged 0.213 ms of packing
+per native simulation task. The two ground tiles used the existing
+strip implementation. The paired water and city screenshots have a
+mean absolute RGB difference of at most 0.02/255 below the overlay.
+These comparisons cover sampled camera positions and effect phases.
+
+[Comparison report and captures](../build/experiments/native-bolse/captures/city-expanded-verified/report.txt) ·
+[Heavy-city visual pair](../build/experiments/native-bolse/captures/city-expanded-verified/paired-2925.png)
+
+#### Remaining compatibility work
+
+The separate follow-up profile sampled the same 40 and 10 presentations
+by tick. In the heaviest window, timed compatibility dispatches totalled
+3.536 ms per sample. The largest individual leaf was the gold ring at
+0.432 ms, followed by clipping for Building 1 and Bump 4 at 0.384 and
+0.373 ms. Setup 64 averaged 0.341 ms across the remaining particle and
+effect draws, including any batch flush charged to it. The bomb item,
+red laser shot and star effect used about 0.22–0.23 ms each. These
+costs are spread across several materials. Water, cockpit glass,
+specialised glows and clip-crossing geometry retain compatibility.
+
+[Follow-up compatibility profile](../build/experiments/native-bolse/captures/city-compat-after/report.txt)
+
+#### Reproduction
+
+With the shared PSPLink Type B device attached and the existing HostFS
+root served, build the capture executable and compare the two ordered
+modes. Mode `b` retains the accepted packet set. Mode `1` enables
+the added packets. Both modes use the same PRX.
+
+```sh
+NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh
+bash experiments/native-bolse/run-corneria.sh city-expanded-verified b 1
+python3 experiments/native-bolse/report.py --corneria build/experiments/native-bolse/captures/city-expanded-verified
+```
+
+The separate compatibility-profiling build uses the following commands.
+Choose a fresh output label for each new run and preserve the symbols
+from its ELF before rebuilding.
+
+```sh
+NATIVE_CORNERIA_CAPTURE=1 NATIVE_CORNERIA_PROFILE=1 bash experiments/native-bolse/build-manual.sh
+psp-nm -n build/experiments/native-bolse/manual/starfox64.psp.elf > /tmp/sf64-city-residual.nm
+bash experiments/native-bolse/run-corneria.sh city-compat-after 1
+python3 experiments/native-bolse/report.py --compat build/experiments/native-bolse/captures/city-compat-after/1/corneria-compat.csv /tmp/sf64-city-residual.nm
+```
+
+Build the standard-startup Fast GU executable and the GU-only Bolse check.
+
+```sh
+bash experiments/native-bolse/build-manual.sh
+python3 experiments/native-bolse/assets.py
+python3 experiments/native-bolse/prepare.py
+make -f Makefile -f experiments/native-bolse/native.mk -j12 PSP_GFX_BACKEND=gu BUILD_DIR=build/experiments/native-bolse/bench psp
+bash experiments/native-bolse/run.sh city-bolse-check n
+```
+
+The playable build is [EBOOT.PBP](../build/experiments/native-bolse/manual/EBOOT.PBP).
+For a manual pass, check the Tripod limbs in motion, the smokestacks and
+fires as their opacity changes, and smoke occlusion behind city geometry.
+
+The GU-only Bolse check averaged 59.94 FPS in the centre and 59.81 FPS
+at the edge. Both windows used one native pass per presentation with
+matching gameplay signatures against the accepted Bolse capture.
+[Bolse regression data](../build/experiments/native-bolse/captures/city-bolse-check/frames.csv)
+
+### Native asset inventory and mission census
+
+Build the playable GU Fast diagnostic with the extracted US assets and
+PSP toolchain already set up.
+
+```sh
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh
+```
+
+The build writes `EBOOT.PBP`, `native-census-inventory.json` and
+`native-census-symbols.nm` to `build/experiments/native-bolse/manual/`.
+Keep the inventory and symbol map from the same build as the executable.
+The diagnostic currently records Corneria. The US inventory also covers
+shared and level assets that Corneria never visits.
+
+1. Start the EBOOT through the PSP menu. Play Corneria in Fast GU at
+   333 MHz with interpolation, Async ME audio and Corneria `Native` mode.
+   Include the city, the route to Granga and the all-range battle. An
+   enabled performance overlay shows `REC` and the saved window count.
+2. Early in the mission, press SELECT. The footer on every settings page
+   shows the capture filename and saved window count or a recorder error.
+   Confirm at least one window has saved, then close settings to resume.
+   After the last scene, open settings again and wait for `Census paused`
+   and a saved count. Copy the new `native-census-NNN.bin` beside the EBOOT.
+   The file number advances on each launch. Send the capture with its
+   matching inventory and map if the build has changed.
+3. Generate a ranked backlog and a detailed CSV. To focus on Granga, add
+   `--phase boss`. Add `--advancing-only` to exclude windows containing
+   a single simulation tick, such as idle or paused views.
+
+```sh
+build=build/experiments/native-bolse/manual
+python3 experiments/native-bolse/census_report.py native-census-000.bin \
+    --symbols "$build/native-census-symbols.nm" \
+    --inventory "$build/native-census-inventory.json" \
+    --details census-details.csv --selection native-selection.json \
+    --threshold-ms 0.2 > native-backlog.md
+```
+
+The census counts visits every rendered frame and samples exclusive
+compatibility dispatch costs every seventh frame. Nested dispatches
+are charged separately, and a draw that flushes an existing batch may
+include that flush. Windows contain up to 120 renders and split at phase
+or boss transitions. The report shows rendered and presented frame counts,
+frontend peaks and ticks, ordered candidates, native draws, culls and
+compatibility visits. The CSV retains draw source, incoming RDP and geometry
+state, outcome and timing. The game uses three fixed buffers for the rolling
+windows and a background writer that closes the file after each saved
+window. The first frame is saved as its own window. Overflow and dropped
+frames appear in the report when recorded. Use a separate uninstrumented
+build for FPS comparisons.
+
+The backlog ranks by the larger of sampled mean cost and worst adequately
+sampled local window. Each row is assigned to automatic conversion,
+reusable renderer or material work, specialised or dynamic handling, or
+compatibility retention. The default local minimum is three samples. The
+JSON selection contains qualified above-threshold assets with an incoming
+material the ordered renderer already accepts. Compilation rechecks its
+entries against the current sources.
+
+```sh
+# Inventory the extracted US assets without changing the baked package
+python3 experiments/native-bolse/assets.py --inventory-only --inventory us-inventory.json
+
+# Add qualified variants from the backlog to the existing Corneria selections
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh \
+    --selection native-selection.json --budget-kib 192
+```
+
+The compiler records unsupported commands, missing local vertex or texture
+state, mutable storage, unverified aliases and unsupported material semantics.
+Automatic entries share textures across asset groups and reuse the ordered
+renderer’s opaque and coverage paths. The diagnostic build starts with the
+checked-in cumulative selection. Further `--selection` arguments append
+variants in priority order. The inventory lists each resident variant and
+any variant excluded by the package budget.
+The default 192 KiB allowance covers additional baked data and estimated
+registry overhead. Existing reviewed entries keep their slots. Separate
+build profiles can choose different groups and selections. Runtime loading
+and eviction of per-level packages are future work for PSP-1000 residency.
+
+Current coverage excludes dynamic texture rewrites, inherited vertices,
+nested lists and texture or material combinations the existing baker and GE
+path cannot reproduce. Review alias rejections with source evidence before
+qualifying new variants. The compiler and runtime both keep their checks.
+The census leaves the accepted strip ground, reflections, smoke, Tripod and
+Bolse rendering paths in place.
+
+#### PSP validation
+
+The inventory found 1,450 extracted display lists and qualified 666 in at
+least one variant. The diagnostic package added 30 meshes and 107,958
+bytes including estimated metadata. The on-rails census produced a JSON
+selection that rebuilt three shared assets from `ast_enmy_planet`,
+`ast_arwing` and `ast_bg_planet`. A zero-budget build produced the original
+Corneria geometry payload byte for byte.
+
+The neutral run covered the intro, city and a clear sequence. For the
+arena check, the seeded build set `PLAYERSTATE_START_360` once after the
+on-rails intro so the game ran its existing all-range transition. That
+hook was local to the generated validation source. Granga was recorded as
+boss ID 292. Four new Granga meshes executed natively during the 480
+renders in advancing boss windows. In those windows the highest sampled
+local costs included all-range ground (1.009 ms), the mutable texture in
+`ast_corneria_seg6_gfx_7610` (0.864 ms) and clipping for `aCoBump1AllRangeDL`
+(0.612 ms). HUD and backdrop rectangles reached 1.972 ms in an earlier
+transition window. Follow up with a full manual capture to establish which
+of these persist during the fight. [Arena census report](../build/experiments/native-bolse/census-arena-validation/boss-advancing.md)
+
+The normal-startup diagnostic PRX booted through PSPLink and created its
+census header. A subsequent manual run returned only that 16-byte header.
+The revised recorder reports status on all settings pages and appends each
+window using PSP filesystem calls. For the write check, the seeded diagnostic
+was copied to `ms0:/native-census-fix-check/` and launched from that path.
+The census copied back through PSPLink contained 47 windows and 5,415
+presentations. Opening settings saved the final partial 57-render window,
+and the footer showed the same saved count as the report.
+[Memory Stick report](../build/experiments/native-bolse/census-fix-validation/backlog.md)
+
+The GU-only Bolse regression captured one native pass on
+every tested presentation with matching gameplay signatures. It averaged
+59.94 FPS in ticks 105–243 and 59.80 FPS in ticks 405–480.
+[Bolse capture](../build/experiments/native-bolse/captures/census-bolse-check/frames.csv)
+
+```sh
+NATIVE_WORLD_CENSUS=1 NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh
+python3 experiments/native-bolse/assets.py
+python3 experiments/native-bolse/prepare.py
+make -f Makefile -f experiments/native-bolse/native.mk -j12 PSP_GFX_BACKEND=gu BUILD_DIR=build/experiments/native-bolse/bench psp
+bash experiments/native-bolse/run.sh census-bolse-check n
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh
+pspsh -e './native-census-playable/starfox64.psp.prx'
+```
+
+The first command builds the neutral validation executable. For the arena
+capture, the generated `manual-gen/fox_game.c` was temporarily given the
+phase transition described above, then rebuilt with the same makefile and
+`MANUAL=1 CAPTURE=1 CENSUS=1 PSP_GFX_BACKEND=gu`. The playable build command
+regenerates that source without the hook.
+
+
+#### First complete manual census follow-up
+
+The first manual census covered 15,312 presentations in 134 windows. The
+diagnostic build includes all ten above-threshold entries from that
+capture. Three shadow assets gained coverage variants alongside their
+existing opaque variants. The package contains 40 automatic variants
+across 37 assets. All previous automatic entries retained their variants.
+The geometry payload grew by 61,674 bytes and the budgeted total including
+estimated metadata grew by 65,794 bytes to 173,752 bytes. The 192 KiB
+limit excluded no assets.
+
+The ordered renderer reuses Bolse's baked meshes for metal debris, gold
+and silver rings, stars, orbs, electric arcs, red lasers, and Arwing and
+Star Wolf shadows. CI4 and CI8 textures with audited local palettes use
+static decoded textures. Rings reuse Bolse's normal-based texture
+coordinate generation with the original draw-time texture scales.
+IA8 cloud and shadow coverage uses softened alpha. Star and orb colours
+blend in the GE with the current primitive and environment colours.
+The alternate glow mode uses the legacy IA8 alpha ramp. The glow colour
+interpolation moves from per-texel software preparation to the GE.
+The orb audit checked the Great Fox's local read-only pointer and the
+specific Aquas atlas and display-list reads. Other unresolved aliases
+still require evidence, and known writes still reject conversion.
+
+The console build and matching metadata are in
+`build/experiments/native-bolse/manual/`. Build and regenerate the grouped
+backlog using the symbol map and inventory saved with the original capture.
+
+```sh
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh
+python3 experiments/native-bolse/assets.py
+out=build/experiments/native-bolse/census-manual-corneria
+python3 experiments/native-bolse/census_report.py native-census-000.bin \
+    --symbols "$out/native-census-symbols.nm" --inventory "$out/native-census-inventory.json" \
+    --window-costs "$out/window-costs.csv" > "$out/grouped-backlog.md"
+```
+
+The report groups the same samples by rejection reason, material family
+and required rendering capability, and retains the per-asset backlog.
+The texture rectangle peak remains actionable at 3.071 ms in rails
+window 30. The grouped columns offer different views of the same timing
+totals. Compare each cost in its own window.
+
+Validation checked the previous Corneria geometry payload byte for byte
+against the prefix of the new package and regenerated the standalone
+Bolse payload byte for byte. A host probe passed the dominant logged
+material state for each of the eight new shared assets observed in the
+manual census through the actual admission function. The next hardware
+sweep should check ring surfaces, laser and glow tint and alpha, debris,
+shadows, and the SELECT save footer. It will establish actual coverage
+and timing. The largest remaining work includes the mutable Granga
+texture, all-range ground, clip-crossing terrain and texture rectangles.
+
+#### Persistent geometry with scrolling and cached textures
+
+The compiler reports immutable geometry separately from its texture
+dependencies. It keeps the existing vertex and display-list checks.
+The five scrolling textures below qualified because all writes are
+direct calls to the cyclic scroll routine with the same dimensions.
+A write or unresolved alias outside those calls blocks this path.
+
+| Draw | Texture source |
+| --- | --- |
+| `aEffectBossExplosionDL` | `aEffectBossExplosionTex` rotates one row upward per update |
+| `ast_corneria_seg6_gfx_7610` | `aCoGoodLuckTex` rotates one column left in the all-range update |
+| `aCoWaterfallDL` | `aCoWaterfallTex2` rotates one row downward |
+| `aAwCockpitGlassCsDL` | `aAwCockpitGlassClouldReflextionTex` rotates on both axes during the intro camera motion |
+| `ast_corneria_seg6_gfx_31ED0` | `aCoGarudaTracksTex` rotates downward during the actor update |
+| `ast_corneria_seg6_gfx_23420` | The 32×32 load spans the 16×16 `aCoGenericTex15` and the start of `aCoGenericTex16` in the US ROM |
+
+The GE samples a single immutable image at each captured scroll offset.
+The simulation stores offsets in the corresponding graphics task pool.
+Interpolated presentations use that task's snapshot. Compatibility
+draws keep the original CPU scroll and invalidation commands. Native
+draws never send the mutable source arrays to the GE.
+
+The Skibot texture extent is checked against the adjacent ROM offsets and
+extracted lengths. The actual PSP executable lays the two source arrays
+out in reverse order, so the 32×32 request uses a reconstructed, immutable
+2 KiB source for both native and compatibility draws. The ordinary 16×16
+request still uses the original texture. Ordered meshes can mix baked
+spans with cache-backed spans. Each cache-backed binding is resolved
+before submission and retained by the existing GU cache for the frame.
+A cache failure sends the whole draw through compatibility.
+
+For a display list that only supplies geometry, the compiler can qualify
+a variant that inherits an already resident RGBA16 texture. The renderer
+uses the current tile origin and cache binding, and falls back when that
+binding or material state is unavailable. The previous Corneria capture
+contained no draws from the lists that qualify for this variant. Other
+mutation mechanisms and inherited states remain compatibility paths.
+
+The package includes the `ast_corneria_seg6_gfx_33DB0` coverage variant
+and retains the earlier automatic variants. Lit translucent cockpit
+glass uses its original primitive alpha. The opaque texture of
+`aCoShadow1DL` can now draw with the straight-alpha fog shadow blend
+observed as `otherModeL=0xc81049d8`.
+
+The static package is 800,720 baked bytes, down 7,792 bytes from the previous
+build. Including estimated added metadata and the reconstructed source,
+the package uses 170,300 bytes against the same 192 KiB allowance above
+the original reviewed base, down 3,452 bytes. Identical baked byte ranges
+share storage, including geometry used by multiple material variants.
+None of the requested assets were excluded. The three cache-backed
+textures can occupy up to 12 KiB in the existing GU cache. The five
+scrolling textures each have one resident image and no phase copies.
+
+Build with `NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh`.
+The bounded validation also built the existing seeded Corneria entry with
+`NATIVE_WORLD_CENSUS=1 NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh`
+and regenerated the Bolse payload with
+`python3 experiments/native-bolse/assets.py`. The Bolse payload matched
+byte for byte. A host probe matched all four scroll directions to the
+original pixel rotations and replayed the dominant sampled material states
+through native admission. The PSP intro smoke test recorded 2,521 native
+cockpit glass draws and 840 culls over 841 presentations. HostFS was stopped
+and the USB device detached at the end of the test.
+[Intro census](../build/experiments/native-bolse/census-live-smoke/backlog.md)
+
+For the manual sweep, check moving cockpit
+reflections, the waterfall, Garuda tracks, the Granga surfaces and boss
+explosion, then seal the census with SELECT.
+
+#### Ordered clipping and Corneria all-range ground
+
+The ordered renderer shares one object-to-clip transform per mesh. The
+coarse bounds test separates the positive-W, near, far and side guard
+checks. Ordinary side crossings still go to the GE under the existing
+viewport and scissor conditions. A near-only triangle can also go to the
+GE once its vertices satisfy the other guard checks. The GE has a near
+clipper. Its side cull and finite screen-coordinate range still require
+the guard checks, and its depth clamp is insufficient for a far crossing.
+[PSP GE vertex pipeline measurements](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-vertex-pipeline/)
+
+Selected high-cost immutable spans are baked into consecutive groups of
+up to 12 triangles, each with compact bounds. The compiler keeps the
+original triangle and material order, and does not add subdivisions to
+the persistent mesh. Only draws that fail the coarse test visit the
+groups. Interior groups retain the original indices. For boundary
+groups, the planner projects each referenced vertex once and clips
+only triangles that still need it. It emits object-space positions, UVs
+and interpolated packed normals for the GE. Lighting, texture binding
+and drawing stay in the ordered renderer. Adjacent ranges batch
+together. The existing live vertex-slot restoration remains in use.
+Requests beyond 40 ranges, 288 generated vertices, or the GU list
+reservation fall back as an entire draw.
+
+`aCoGroundAllRangeDL` retains the game's shifting tile positions and
+matrix interpolation. It uses the original 32-triangle tile whenever
+the bounds pass. At a crossing, the planner clips up to four planar
+regions from that tile. The baker verifies the constant normals and
+affine UVs against the original geometry. The resulting coarser tile
+can vary slightly in fog interpolation at crossings. The material
+preserves the engine's fog and distinguishes setup 20, with depth tests
+and writes off, from setup 29, with both on. The original Corneria
+on-rails ground path still uses its accepted strip implementation.
+
+Both remaining `aCoGoodLuckTex` meshes, `ast_corneria_seg6_gfx_168D0`
+and `ast_corneria_seg6_gfx_BBD0`, use the existing live-scroll path.
+The pilot-head and Garuga debris initializer audits checked the
+specific tables and their display-list readers. The ending's Falco
+and Peppy entries use the branch that treats the first field as a
+display list and leaves the animation field null. The compiler still
+checks the mesh, textures and other aliases after this narrow audit.
+
+The package uses 196,400 bytes of the original 192 KiB allowance. This
+includes a 3 KiB reserve for clip metadata. The baked blob is 822,060
+bytes. The clipping planner needs about 7 KiB of scratch RAM and can
+stage up to 6.75 KiB of generated vertices per draw in the existing GU
+list. Fox, Slippy and Falco heads fit. Peppy and all ten Garuga debris
+lists qualified but exceeded the package budget. The existing automatic
+variants remain resident.
+
+For the bounded arena comparison, the existing neutral input fixture
+uses the game's all-range transition after the intro. Both arms use
+the same GU Fast PRX at 333 MHz with 60 Hz interpolation and Async ME
+audio. Mode `k` keeps the live-texture baseline. Mode `g` enables the
+new paths. Stop HostFS and detach the PSP when the comparison finishes.
+
+```sh
+NATIVE_WORLD_CENSUS=1 NATIVE_CORNERIA_CAPTURE=1 bash experiments/native-bolse/build-manual.sh
+bash experiments/native-bolse/run-corneria.sh arena-ground-ab k g
+NATIVE_WORLD_CENSUS=1 bash experiments/native-bolse/build-manual.sh
+python3 experiments/native-bolse/assets.py
+```
+
+Both physical PSP arms completed with 440 presentations, matching tick
+counts and four framebuffer captures each. Across ticks 1700–1915
+(431 presentations per arm), mean frontend time fell from 5.198 to
+4.228 ms. The last 31 presentations (ticks 1900–1915) fell from 8.104
+to 6.840 ms. Clip and terrain planning averaged 0.234 ms overall and
+0.413 ms in the last window. The timed compatibility fallback bucket
+for clipping and all-range ground went from 0.982 and 1.278 ms,
+respectively, to zero. The new arm submitted 937 native ground tiles
+over the 431 presentations. Mean GU draw submissions rose from 31.75
+to 42.55 and native indices rose from 685 to 1,416 per presentation.
+Mean presentation intervals remained near 16.7 ms across the window.
+These submission counts describe GE workload. The fixture did not
+isolate GE execution time or cover the entire Granga fight.
+
+The standalone Bolse payload still compares byte for byte. The manual
+EBOOT uses normal mission progression. In the next sweep, check the
+arena floor as the camera turns and near the edge, clipping around
+terrain and highways, and the large translucent boss explosion. The
+census detail CSV now includes the clip planes responsible for a
+compatibility rejection.
+
+#### Native world asset residency
+
+The manual GU Fast build now streams shared and mission-specific native
+packages from EBOOT DATA.PSAR. See
+[native world asset residency](native-world-residency.md) for package
+ownership, GE lifetime, measured PSP memory and mission validation.
+
+#### Native Fast GU 2D submission
+
+The display-list frontend can batch adjacent rectangles as GU sprites
+and combine runs of single-row IA8 uploads. See
+[native 2D submission](native-world-2d.md) for the title-card workload,
+shared radio atlas and the PSPLink comparison.
+
+## Aquas producer work
+
+The [draw-preparation capture](native-world-draw-preparation.md) reuses the
+controlled Aquas fixture and the engine matrix census. Sample dynamic lighting,
+limb callbacks and matrix pool recording separately from display-list stores.
+Measure clean producer savings on fresh-task intervals. The per-call scopes
+are expensive enough to change scheduling and stay out of clean builds.
+
+The current n64psp VFPU multiply is faster on aligned operands, but it changes
+the scalar engine result for most captured pairs. Staging or realigning the
+matrix stacks addresses the load contract and leaves the arithmetic difference.
+
+Precomputing the exact coefficients of the arctangent recurrence cut
+0.155 ms from dense Sculpin draw generation in the paired run. It left
+delivery at 53.687 FPS and expanded the routine from 196 to 836 bytes.
+The playable build keeps the scalar loop.
+
+## Direct secondary light direction
+
+The [Aquas second-light comparison](native-world-second-light.md)
+removed two angle conversions by rotating the already normalised light
+direction into view space. Caching the camera rotation by effective
+roll, pitch and yaw avoids repeated setup across lights in a view.
+The paired PSP run saved 1.532 ms in producer draw generation and
+delivered 56.042 FPS from 54.599. Four captured framebuffers matched.
+One-unit packed-direction differences in the host probe limit the
+change to GU Fast.
+
+## Dynamic surface preparation
+
+The Titania dynamic surface experiment recovered in the
+[GE research log](../experiments/ge-optimisation/README.md)
+pairs immutable indexed topology with the live row geometry. Resolve each
+row's tagged matrix at presentation time, then classify bounds before
+preparing its vertices. Stage admitted vertices in GU-list storage so the
+GE can consume them after the renderer releases its task input lock.
+Carry forward the original texture phase, software lighting and fog, and
+keep the original clipping path for boundary rows. On Titania, row-wide
+bounds rejected almost every row for native drawing. Splitting at triangle
+boundaries admitted 8,674 of 9,360 rows but increased total frontend time
+by 0.379 ms in the paired run. Admission alone gives little information
+about packing and submission costs. Measure fresh and replay frontend
+time before promoting a new path.
+
+In the Zoness follow-up,
+GE projection bypassed compatibility vertex transforms for admitted
+groups. GE lighting removed the camera-dependent colour key and enabled
+46.9% reuse from earlier presentations. The remaining compatibility work
+and added preparation and submission still raised total frontend time
+by 0.230 ms. Measure how much of a surface's workload leaves the CPU
+before treating reuse or GE admission as a performance win.
+
+## Media Engine audio and graphics scheduling
+
+See [ME measurements and ownership](ME.md) and [VME datapath and previous
+experiments](VME.md). The native GU campaign delivers 528 stereo frames at
+32 kHz per block in the measured windows. The worker starts mixing almost
+immediately before the producer asks for completion. Awaiting that result
+can overlap rendering. Time the service on the worker, then price the
+whole producer cycle with the output-space wait separated.
+
+Baseline Aquas and Bolse used 36.2% and 49.7% of the ME for audio. Bolse
+had 8.30 ms free on average per block but as little as 1.66 ms of estimated
+margin after the producer and handoff costs. This argues for short
+interruptible graphics chunks and priority audio service. Pin the memory
+ownership of diagnostic state as carefully as production state. A trial
+that passed mixer comparisons lost all PCM output when ME counters shared
+a cache line with the CPU reservation fields. Verify consumption as well as
+arithmetic before interpreting throughput.
+
+Keep the low 32 bits of the ADPCM predictor in the integer accumulator
+through the multiply-add chain. Preserve saturation and decoder history.
+In rotating trials the predictor reduced average service by 12.8% in
+Aquas and 13.8% in Bolse. The original stereo envelope loop remains.
+The CPU now inspects each stereo sample for diagnostics only with logging
+enabled. This removed about 50–54 µs per block in the measured scan.
+These changes apply to both graphics qualities. See the [reproduction
+guide](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-capacity/README.md) for what each build
+measures and how to verify the quiet native campaign archive.
+
+Repeated state pointers also cost Allegrex time during command publication.
+A per-task exact address check saved 29 µs in Aquas and 42 µs in Bolse,
+including table clearing and publication. Keep the range overflow fallback.
+Synthesis still dominates CPU preparation. The larger ME saving is useful
+for bounded concurrent work even where presentation throughput is unchanged.
+
+A standalone PSPLink probe verified a guarded 32 KiB ME stack allocation on
+the PSP Go with VME startup. At 222/111, overlapping shared DDR bursts added
+153–156 µs to a fixed Allegrex uncached read versus ME-local bursts. Delaying
+the bursts until after the read brought the paired difference close to zero.
+This isolates a placement effect for the synthetic workload. The
+[memory follow-up](memory-architecture.md#bounded-local-memory-follow-up)
+records the tested address range and a copy-backed mixer trial for measuring
+the effect with cached audio and real GE submission.
+
+### Combined audio acceptance
+
+The [combined assessment](ME.md#combined-capacity-and-acceptance) records
+11.6% lower Aquas and 14.3% lower Bolse mean ME service. The Allegrex
+phase sum fell by 100 and 112 µs. The intermediate Aquas slowdown did
+not recur at its original magnitude. Final swaps/s were 59.042 versus
+59.363, with seven versus five presentation misses. Keep measuring
+presentation separately from audio service.
+
+1. The [compact envelope implementation](VME.md#production-implementation-and-limits)
+   resolves the gain sequence through cyclic reads and transposed samples.
+2. The [full-mix FIR comparison](VME.md#corrected-fir-decision) closes
+   fixed schedules. Preserve decoder and filter history.
+3. For n64psp, extract the scalar predictor with its feedback vectors once
+   a second consumer can validate it. Generalise cache coverage tests
+   independently of SF64 command and worker ownership.
+4. For the PSP Survival Guide, propose a worked example on keeping low-word
+   sums in LO, protecting entire shared cache lines, validating audio at
+   consumption and budgeting from the worst producer cycle. Include the
+   negative control where matching mixer results hid a silent output queue.
+   Keep the measured timings specific to this workload.
+
+## Compact VME envelope investigation
+
+The [corrected physical controls](ME.md#corrected-forced-entry-and-compact-envelope-validation)
+show an inclusive reduction of about 1.26 ms per job on both levels.
+Treat the earlier scalar fixtures as timing history. Forced scene entry
+can leave a sequence player muted even with full channel volumes.
+Validate music, effects and speech separately and check actual playback.
+
+The [address proof](VME.md#compact-address-proof) shows a useful PSP
+Survival Guide example. Permute PCM once per voice, cycle a short table
+and keep accumulators in that order through compatible work. Gather once
+per channel at the dependency boundary. This may also fit tiled texture
+or component transforms. Concurrent ME arithmetic can overlap VME work.
+Apparently idle rings were unsafe to modify. Keep bounded issue, guarded
+local transfers and the descriptor comparison harness as candidates for
+n64psp once another consumer confirms the contracts. Keep the SF64
+classifier and scene-specific checks local. See the [toolkit audit](VME.md#vme2-tooling-audit)
+before choosing a generated execution wrapper.
+
+**Accepted for the tested physical profile.** The
+[alternating integrated check](ME.md#integrated-acceptance) gives the
+production decision. Aquas mean service fell 17.9% and Bolse 16.9%
+with similar mean command counts. Both tails improved. The initial
+qualification covered the T2 ME at 333/166 with firmware 06060110.
+The [222 MHz follow-up](memory-architecture.md) supersedes this profile
+restriction. The original compact worker prebuilt three register
+images and defers publication until all four outputs are validated.
+No graphics concurrency or resampling change. Prioritise longer
+campaign transitions and suspend checks on each supported core.
+The diagnostic-free compact reference is staged in
+`build/psp/audio-compact`. Keep `build/psp/audio-optimisation` as the
+scalar reference.
+
+## From audio service to GE-first rendering
+
+The [revised worker](ME.md#worker-retirement-and-ownership) uses one
+boot and a worker-owned exit report. The [streaming result](VME.md#accepted-envelope-changes)
+replaces wet scratch writes with direct PE routing and changes only
+35 register words between acknowledged programs. The full-mix
+[service comparison](ME.md#final-service-and-capacity) saved another
+266/402 µs per Aquas/Bolse job including cache work. The separate
+quiet pair is in build/psp/audio-lifecycle. Retain the scalar resampler,
+MADD predictor and the current profile gate. The evidence supports
+moving primary research to geometry. Uninterrupted audio service still
+reached 7.337 ms and no renderer budget has been qualified.
+
+For n64psp, separate image-difference tests, ring address descriptors
+and guarded transfer helpers from SF64 voice admission. For PSPDEV,
+propose explicit capability definitions independent of the shared
+header version, bounded waits with distinct transfer and execution
+status, and a descriptor conformance test with mcidclan's samples.
+The Survival Guide could demonstrate staggered operand arrival,
+the need to disable stale writers, the signed high-half counterexample
+and timing work while busy. Include hardware profile and complete costs.
+These are contribution proposals only.
+
+### First investigation on the native campaign
+
+Use the existing GU campaign, with corrected audio. The regions,
+schedule and clip code is under experiments/native-bolse. Keep the
+shared Fast3D semantics in src/psp/gfx/gfx_psp_dl.c and the public
+boundary in renderer_bridge.c. Keep PSPGL and the compatibility path.
+
+| Domain | Work today | Stage to remove or retain |
+| --- | --- | --- |
+| Ordered static meshes and instances | World_Build and the schedule preserve draw order. World_DrawMesh binds indexed spans, projection, modelview, tint, supported lights and fog. Bolse instances and ground have specialised paths. | Preserve persistent GE vertices. Amortise state for whole compatible runs. Avoid a second compatibility load where slot liveness proves it unnecessary. |
+| Boundary geometry | World_ClassifyBounds can cull, admit, build a CPU clip plan or fall back. World_ClipSpan projects and emits new vertices. Corneria ground classifies rows. | Test conservative run bounds against the GE's validated projection and clip range. Keep near, w, fog and edge exceptions until measured coverage agrees. |
+| Dynamic surfaces, particles and generated UVs | Task-local positions, lighting or texgen and ordered queues can still require packing and copying. | Give the producer the GE layout once per changed simulation sample. Index immutable topology and vary matrices, lights and texture phase per presentation. Preserve transparency ordering. |
+| Compatibility leaves and live slots | psp_gfx_dl_load_vertices still calls n64psp packed transform/project/light or transform/project, resolves texgen, fog and clip codes. Per-triangle clipping, attribute interpolation and backend packing follow where needed. | Admit only when an entire load-to-last-consumer chain can go. Track ModifyVtx, mixed projection, screen-space, unsupported lighting, combiner, palette and texture inheritance. Restore live slots and logical state at exits. |
+| UI, radio and ordered overlays | Screen-space order and coverage are observable. | Leave these out of the first 3D test. |
+
+Start with Titania terrain as one producer-owned surface and use Zoness
+water as the second test. Historical paired reports under
+build/experiments/native-bolse/dynamic-surface-validation and
+zoness-ge-validation show the following.
+
+* Titania admitted 8674 of 9360 visits with 475 clip and 211 cull.
+  Frontend went 17.904 → 18.283 ms. Fresh and replay both regressed.
+  Avoid reinstating per-triangle classification plus software shading.
+  Build contiguous row strips or indexed tiles with positions and
+  normals once, preserve seams and winding, bind the interpolated row
+  matrix and let the GE project and light whole interior tiles.
+* Zoness removed camera dependence from the vertex colour key and
+  reused 46.9%. Frontend went 14.185 → 14.415 ms. Even matching
+  simulation signatures did not guarantee visual parity. Check water
+  phase, specular response, fog and alpha at matched views. Reuse
+  topology and simulation-owned streams throughout replay. Avoid
+  repacking the visible subset every presentation.
+
+**Proposed gate.** First measure exclusive per-domain cost and surviving
+compatibility work. Extend World_ProfileBegin/End by sampled run, with
+child time removed, fresh/replay split, counts for transform, projection,
+light, clip, packed bytes, late slot reloads, state changes and GE
+submissions. Record producer cost too. Rank by eliminable time. Compare
+compatibility and the whole-surface producer in one build. Reject an
+unsupported run before emission. Preflight list capacity, inherited
+textures, projection, material and every later read. Use a generation
+per surface and retain both vertices and indices to a GE fence.
+No silent draw duplication. Record hardware images at ticks 540, 925
+and 1070 plus camera crossings, resets and wrap. Validate silhouettes,
+depth, fog, light direction and motion. Check fresh/replay frontend,
+GE wait, frame tails, audio margin and traffic. Promote visually sound
+wins to Accurate and Fast. Reduce clocks only after the 333/166 control
+and a separate audio qualification at each clock. No live clock switch.
+
+### Producer-owned Titania terrain trial
+
+The [GE research log](../experiments/ge-optimisation/README.md) records
+the current PSP Go controls and same-binary terrain runs. The 4:3
+control spent 6.249 ms in the terrain frontend on fresh presentations
+and 6.126 ms on replays at ticks 800–1079. The producer took 0.132 ms
+per simulation across the same window. Terrain was the best measured
+target for eliminating compatibility work. Zoness had about 5.2 ms
+of historical water frontend time, while current neutral Corneria
+and Bolse references had 4.1 and 5.8 ms in their full frontends.
+
+Publishing only dirty terrain rows into the scheduler's task pools
+cost 16–19 µs per simulation in the first two arms. Replays reused the
+published vertices, and task acknowledgement fenced their storage.
+Each draw kept the existing interpolated matrix, current GU fog and
+material. The last row restored the outgoing Fast3D slots. Indexed
+triangles and contiguous strips skipped about 248 of 832 compatibility
+vertex loads. Strips sent 222 GE primitive inputs per presentation
+against 555 for indices at the same admission. Both increased total
+renderer time under that admission rule. The savings from fewer
+vertex loads did not cover bounds checks, mixed submission and the
+software geometry that survived around the boundaries.
+
+Widening the side admission to four times the viewport with a GE
+scissor made the strip path useful. Splitting the two very wide outer
+cells from the 13-cell body removed more compatibility work without
+classifying individual triangles. In the matched neutral run, the
+terrain scope fell from 6.226 to 1.490 ms fresh and from 6.113 to
+1.389 ms on replays. The candidate loaded 53 of the previous 832
+compatibility vertices and drew 308 of 390 cells on the GE. Paired
+renderer wall time fell by 4.84 ms fresh and 4.81 ms on replays.
+Software swaps increased from 55.19 to 59.76 per second. Apply side
+guard bands only where the viewport and scissor contain the resulting
+primitives. Keep a compatibility path for near and far intersections,
+unsupported materials, and the final row's outgoing vertex slots.
+
+The steered same-binary unified run reproduced the result at
+333/166 with Async ME audio. Paired renderer time fell by 4.78 ms
+fresh and 4.54 ms replayed, and p99 swap interval decreased from
+24.57 to 21.56 ms. The quiet native campaign preview exposes the
+qualified GU Fast 4:3 path for manual acceptance. Complete mission
+progression and Accurate qualification remain open.
+
+### Titania in 16:9
+
+Use 480 × 272 as the primary performance configuration. The accepted
+4:3 preview withheld its native geometry in widescreen. The
+[16:9 qualification](../experiments/ge-optimisation/widescreen.md)
+uses the original widescreen core and both outer cells. It publishes
+dirty strips to task-owned storage and uses the original interpolated
+matrices. Each guard limit comes from the actual GU viewport center
+and half extent, with a margin inside the GE's 0–4096 screen range.
+The original pipeline handles near and far crossings, out-of-range
+groups, and the final row's outgoing vertex slots.
+
+On the PSP Go at 333/166 with Async audio, the neutral GU Fast
+control reached a worst 30-swap window of 40.03 swaps/s. The native
+path improved that to 56.39 and cut the selected window's missed
+presentation deadlines from 101 to 5. Paired renderer time fell by
+6.70 ms fresh and 6.55 ms on replay. The remaining tail is mostly
+scenery and actors, averaging 7.83 ms of frontend time in the
+slowest native window. Measure that workload before changing terrain
+submission again.
+
+The steering run reproduced the Fast improvement. Its worst 30-swap
+window went from 40.25 to 56.03 swaps/s. The qualified Accurate
+terrain path uses the GE lighting approximation only for this surface.
+It saved 5.51 ms fresh and 5.65 ms on paired replays in the steered
+run. Accurate p99 swap interval fell from 32.24 to 25.35 ms. The
+standard unified build includes both paths, with the original
+compatibility renderer for PSPGL and unsupported terrain draws.
+
+A read-only snapshot of the silent preview found a retired ME worker
+with a timed-out pending job. Old PCM contained nonzero samples and
+the queue had drained. In the neutral comparison both arms played
+1,133 blocks with no output errors or queue starvation. An Async
+mode label alone cannot establish that the worker is still making
+progress.
+
+### Titania actors during Peppy's barrel-roll prompt
+
+The [actor and scenery study](../experiments/actor-geometry/README.md)
+profiles the standard unified renderer without the experimental ordered
+campaign package. The fixture uses normal Titania audio initialization.
+Check signal variation in successful PCM blocks as well as output and ME
+status, since the earlier forced entry could produce a small DC offset.
+The Go reproduced 41.38 swaps/s across radio message 20290 at ticks
+2328–2451 with audible Async audio. Actors took 10.14 ms per presentation
+over the prompt, rising to about 12 ms in the slowest windows. The final
+GE wait remained small compared with the frontend.
+
+Granga fighter 2 led the longer audit. The bomb body led the exact prompt
+window and needs additional palette and combiner support. A same-binary
+fighter pilot shares immutable geometry across instances, uses the interpolated modelview,
+keeps five material spans in order and lets the GE project and light the
+mesh. The proven continuation and exact fallback reduced compatibility
+loads from 280 to 29 per presentation during the prompt. Paired frontend
+time fell 0.70 ms fresh and 0.65 ms on replay. Swaps increased to 42.75/s.
+The next recoverable classes include rigid bomber limbs and landmines.
+The bomb body needs support for live palette and primitive-alpha state.
+The prototype remains isolated pending broader visual and mission checks.
+
+The [persistent actor follow-up](../experiments/actor-geometry/persistence.md)
+uses the standard retained manifest and ordered span program for the fighter,
+both bomber limbs and the landmine. The four leaves share immutable GE
+geometry across instances and improved the prompt from 42.25 to 44.18
+swaps/s in one same-binary PSP Go comparison. The bridge established a
+local CI8 palette contract but cost more with retained dispatch. The
+follow-up records the remaining material preparation and slot work and
+the palette reference that still blocks the bomb body.
+
+### Eventual concurrent renderer proposal
+
+The pinned [OOT renderer design](https://github.com/z2442/oot-PSP/blob/afc762c4d1a30a4f71411720be486c035af3de35/docs/psp-me-render.md)
+and [implementation](https://github.com/z2442/oot-PSP/commit/afc762c4d1a30a4f71411720be486c035af3de35)
+overlap frame N interpretation with N+1 game work. The driver owns GU
+start, GE stall publication and completion. A one-line mailbox handles
+service requests. The linker isolates writable renderer and GU sections
+at both ends. The scheduler binds captured segments and interpolation
+indices from three histories. Audio bypasses the graphics queue and
+is serviced at interpreter yields and during driver waits. The
+[code review](ME.md#rendering-literature-and-requirements) covers the
+poll interval, FCSR and cache transitions. Those are design precedents.
+SF64 has no measured equivalent speedup.
+
+1. Prove the GE path first. Then try a disposable visibility or material
+   classification buffer outside the audio job. Feed immutable bounds
+   and transforms with a sequence, epoch and deadline. Return only
+   masks or ordered packet indices. Compare to the CPU before use.
+   Late results are discarded. Keep VFPU-heavy work on Allegrex.
+2. Start with one outstanding frame. Capture task pools, segment bases,
+   native package generation, textures, animation sources, current and
+   previous identity maps, starfield, wrap and presentation fraction.
+   SF64 has two ordinary pools and global sPresentation and
+   sPreviousMatrix. A third history or private copy must be pinned
+   before allowing another simulation write. Reset invalidates future
+   binding. It must not recycle a referenced generation.
+3. Put driver and worker command, result and audio ownership on isolated
+   64-byte lines. Verify linked addresses. Publish immutable ranges
+   before RUN, acquire results by sequence. Save FCSR around service.
+   Use bounded chunks with time checks inside long runs and cache
+   misses. Service audio first, including during any main-core request.
+   Measure worst request-to-service time against a no-graphics control.
+   The observed six-plane tests establish only small local work.
+4. Allegrex alone owns GU list allocation, textures, rollover, kernel
+   calls, GE stall/fence updates and present. Resolve renderer services
+   in order without waiting on oneself. Separate frontend input release
+   from GE completion. GU currently unlocks task inputs before submit.
+   Never let GE consume private ME stack data. Drain on scene teardown,
+   mutable asset replacement, mode changes and suspend.
+5. Reject the design if worker publication, lost VFPU throughput,
+   cache traffic or bus contention consumes the overlap. Track actual
+   audio queue health and graphics completion deadlines together.
+   A timeout quarantines worker storage until acknowledged. Fall back
+   on independent inputs only, before ordered effects are submitted.
+   No production renderer migration in this experiment.
+
+## Eliminate recurring audio work before scheduling more of it
+
+[Prepared samples](audio-assets.md) share the same resampler, effects,
+envelope and output paths in both graphics quality modes. The source bank
+is already resident. Decode selected samples once into aligned immutable
+storage before the worker boots. A runtime memory probe should hold the
+real candidate allocation while checking headroom. A maximum allocation
+after level load does not establish a safe peak through transitions.
+
+Rank avoided work per byte over several scenes and validate one common
+selection at every budget. The Aquas and Bolse density estimate at 512 KiB
+was 88.985%. The eleven-scene shared estimate was 75.753% with just 25.993%
+in Aquas. At 2 MiB the shared estimate reached 99.354%. Count actual
+requests separately from the ticks they would have cost. Keep a plain
+ADPCM control, isolate aligned loads and compare uninterrupted populations.
+See [commands and measurement definitions](https://github.com/TheMrIron2/sf64-psp/blob/53f43bc1f492b10a8c3f8095d357cefb9efb5e0f/experiments/audio-assets/README.md).
+
+The hardened Go runs reduced matched ME service by 22.8% in Aquas
+and 32.6% in Bolse. In Aquas the frontend got faster while the VBlank
+proxy interval grew from 21.402 to 22.787 ms. The earlier series moved
+the other way. Keep software swaps, presentation and audio measurements
+separate. Manual Aquas acceptance covers gameplay and sound only.
+
+### Charge the whole FIR operation
+
+[Exact resampling](audio-resampling.md) uses the same scheduled scalar
+loop on the ME and Allegrex. Four independently rounded products limit
+accumulation options. Keep the next source read after the current store
+for overlap. Filling multiply latency and simplifying history and address
+updates cut per-call cost by about 11% and matched complete ME service by
+about 5% in both active missions. Paired C reduced sampled FIR time but
+lost complete service. Compare clean jobs and keep sampled costs separate.
+
+The [single-execution VME2 graph](VME.md#single-execution-fir-with-vme2)
+kept both pair sums in staging. Generic operand preparation and upload
+alone cost over three scalar FIR operations. Reusing the envelope owner
+cannot supply missing indirect addressing or turn linear BASE output into
+the required transposed TOP input. Verify the memory path before
+optimising issue count.
+
+## Titania CPU actor bottleneck and Accurate retained rendering
+
+Titania's Peppy prompt window (ticks 2328–2451, 16:9 480×272, Async audio,
+333/166 MHz on PSP Go) started at **40.92 swaps/s** in GU Accurate
+(21.297 ms Fresh / 21.257 ms Replay frontend, **10.313 ms** in `actor`,
+**12.551 ms** in Worst-30 `actor`, 78 missed deadlines).
+
+Hardware audits identified five compounding bottlenecks in the shared Fast3D
+frontend and GU retained pipeline—all fixable without visual compromises so
+Accurate, Fast and PSPGL all benefit:
+
+1. **Spurious deferred slot materialisation**: A single-entry deferred record
+   forced full `psp_gfx_dl_load_vertices` whenever a smaller retained mesh
+   followed a larger one (e.g. `aTi1Bomb1DL` → `aTi1Bomb2DL`). Replacing it
+   with a 16-entry `sDeferredPool` and per-slot owner array (`u8 sDeferredSlotOwner[64]`)
+   eliminated all spurious materialisations (`vtx = 0.000 ms` across retained actors).
+2. **Whole-mesh VFPU model-space CPU lighting (`n64psp`)**: For orthogonal
+   uniform-scale modelview matrices, transforming the 1–2 light directions into
+   model space once per mesh allows lighting pre-normalised 32-byte vertices in
+   a pipelined, 2×-unrolled VFPU loop (`n64psp_modelspace_light_stream_opaque_vfpu`
+   in `lib/n64psp`) that writes uncached GE vertices in strict ascending order
+   and eliminates redundant per-span matrix setup.
+3. **Batched GU mesh submission and per-span material caching**: Splitting
+   `BeginMeshDraw` / `DrawMeshSpan`, caching viewport/fog/front-face/UV state,
+   adding `PspGfxRetainedSpanCache` (plus an 8-slot env-blend cache for
+   `ENV_TEX_PRIM_ALPHA_BLEND` glow meshes like `aOrbDL` with exact view-space
+   `depthBias`), and O(1) `gRcpSetupDLs` fast-apply removed repeated per-span
+   state and texture-hash overhead.
+4. **Expanded Titania retained coverage**: Supporting CI4 local palettes and
+   unresolved segmented palettes (`0x0700AAF8`, preserving `ctx->texturePalette`
+   verbatim like `G_LOADTLUT`) admitted `aTi1BridgeDL`, `aTi1Bomb1DL`,
+   `aTi1Bomb2DL`, `aTiCactusDL`, `aTi1Pillar1DL` and the three Tripod limbs
+   (`ast_enmy_planet_seg4_gfx_{58E0,4F0,8A90}`), lifting the Fast-only gate on
+   persistent actors.
+5. **2-way 16 KiB I-cache discipline**: Splitting cold branches out of
+   `psp_gfx_dl_retained_dispatch` and `psp_gfx_dl_retained_draw` and pinning the
+   hot retained inner pipeline into unused slots (`960..7424`, `10560`, and
+   `185408`) without expanding `pinned_end` into colliding 8 KiB sets recovered
+   ~0.9 ms on Replay and kept `ground` / `effects+shots` / `backdrop+HUD` clean.
+
+Physical PSP Go measurements over the Titania prompt window (ticks 2328–2451,
+zero 3D/HUD pixel diff verified on matched `ge-view-{2268,2390,2510}.rgb565`
+captures):
+
+| Configuration | Swaps/s | Fresh / Replay (ms) | `actor` (ms) | Worst-30 `actor` (ms) | Missed |
+| --- | --- | --- | --- | --- | --- |
+| GU Accurate 16:9 baseline | 40.92 | 21.297 / 21.257 | 10.313 | 12.551 | 78 |
+| GU Accurate 16:9 optimised | 56.64 | 15.503 / 14.488 | 5.154 | 6.132 | 14 |
+| GU Fast 16:9 optimised | 59.02 | 13.629 / 14.438 | 4.530 | 5.206 | 4 |
+| GU Accurate 4:3 regression | 55.72 | 15.687 / 14.486 | 5.593 | 7.603 | 18 |
+
+The remaining ~1.0 ms gap between Accurate (`56.64 swaps/s`) and Fast
+(`59.02–59.25 swaps/s`) is the intentional boundary between exact CPU
+transfer-LUT lighting in Accurate (~1,800 streamed vertices/frame) and
+approximated GE hardware lighting with persistent static vertices in Fast.
+
+## Titania checkpoint Tier 1
+
+The retained compiler now qualifies static leaves from `ast_7_ti_1`,
+`ast_titania` and `ast_common` on each build. It checks the compiled
+commands and local vertex, texture and palette sources. The source audit
+rejects writes and unreviewed address aliases. The two Desert Rover
+limbs have explicit overrides for their skeleton initializers. This adds
+19 qualified leaves, including the checkpoint arrows and center, silver
+ring, bomb, skull, ribs and second pillar. Runtime material and clipping
+checks determine which visits can use retained rendering.
+
+The GU dust path writes one compact record per puff. It batches
+consecutive eligible puffs in their original blend order, using a padded
+IA8 atlas and the existing colour transfer and texture conversion. The
+Fast3D fallback handles clipped puffs and restores the last puff's vertex
+slots and render state.
+
+Titania terrain emits one packet with the existing interpolated row
+matrices. GU state is shared across consecutive native rows, with
+indexed strips joining the visible core and sides where the draw order
+allows. Boundary cells retain software clipping and the final row
+restores the outgoing Fast3D slots. Each row has its own model matrix.
+
+On PSP Go at 333/166 MHz in GU Accurate, 16:9 at 480 × 272 with Async ME
+audio and the seeded infinite-shield fixture, the checkpoint window
+at ticks 3758–3779 measured as follows.
+
+| Metric | Control | Tier 1 |
+| --- | ---: | ---: |
+| Swaps/s | 42.05 | 52.42 |
+| Fresh / replay frontend, ms | 20.65 / 19.30 | 16.50 / 14.79 |
+| Actor + scenery, ms | 9.41 | 5.71 |
+| Ground, ms | 2.37 | 1.73 |
+| Native terrain draws per presentation | 53.1 | 23.4 |
+| Effects + shots, ms | 3.90 | 3.64 |
+| Missed presentation deadlines | 13 | 6 |
+
+Across ticks 3250–3799, throughput rose from 56.81 to 59.14 swaps/s.
+All 549 paired fresh gameplay signatures matched. The slowest 30-swap
+window in that range still reached 50.49 swaps/s. The three matched RGB565
+captures show the same terrain silhouettes and geometry placement, with
+most pixel differences around the Landmaster and nearby dust. The
+instrumented run finished with Async ME audio and zero starvation or
+output errors. The 4:3 GU Accurate regression completed the same interval
+at 57.69 swaps/s with working audio and no visible overflow into the
+pillarbox bars in the checkpoint capture.
+
+The production unified PRX reached the opening sequence through PSPLink
+with both GU and PSPGL selected. The checkpoint measurements used the
+instrumented PRX.
+
+```sh
+make -j12 psp
+python3 tests/psp/test_retained_generator.py
+python3 tests/psp/test_native_audit.py
+PACE_BUILD=build/experiments/titania-tier1/diagnostic bash experiments/actor-geometry/build.sh
+PSPLINK_HOSTFS=build/experiments/titania-tier1/hostfs PACE_BUILD=build/experiments/actor-geometry/ge-accurate-s12 \
+  PACE_FIRST=3250 PACE_LAST=3800 bash experiments/frame-pacing/run.sh titania-tier1-control-repeat D41488
+PSPLINK_HOSTFS=build/experiments/titania-tier1/hostfs PACE_BUILD=build/experiments/titania-tier1/diagnostic \
+  PACE_FIRST=3250 PACE_LAST=3800 bash experiments/frame-pacing/run.sh titania-tier1-candidate D41488 D41492
+python3 experiments/actor-geometry/report.py \
+  build/experiments/frame-pacing/captures/titania-tier1-control-repeat/D41488 \
+  build/experiments/frame-pacing/captures/titania-tier1-candidate/D41488 \
+  --ticks 3758 3780 --leaves 8 --compare
+python3 experiments/actor-geometry/report.py \
+  build/experiments/frame-pacing/captures/titania-tier1-candidate/D41492 \
+  --ticks 3250 3800 --leaves 0
+```
+
+### Titania Tier 2 and retained lit-vertex replay
+
+Building on Tier 1, four further GU Accurate improvements were implemented and
+measured on the PSP Go at 333/166 MHz, 16:9 at 480 × 272 and Async ME audio:
+
+1. **Single-matrix batched Titania terrain**: `Ground_PublishNativeTerrain`
+   maintains a scroll-continuous world-relative Z offset per ring row and bakes
+   it into `PspTitaniaPool::vertices` on row pack, allowing `Ground_DrawTerrainRows`
+   to emit a single shared modelview matrix and `psp_titania_render` to submit
+   all visible rows in one `sceGuDrawArray` call after a `fullRow` AABB check.
+   This cuts `ground` from 1.60 ms (22.3 draws/frame) to 0.91 ms (1 draw/frame)
+   while keeping producer copies at 0.13 rows/tick.
+2. **`SETUPDL_64` static meshes and Titania dust fast path**:
+   `psp_gfx_dl_retained_dispatch` now admits `unlitPrim && possiblePremul`
+   leaves onto `posUvStatic` by packing premultiplied `meshColor` per span,
+   unlocking persistent static draws for `aCheckpointCenterDL`,
+   `aLandmasterTankTracksDL`, `aLandmasterShadowDL`, `aLandmasterThrusterDL`,
+   `aPlCloudsDL` and `aPlFireSmokeFrame*DL`. `psp_titania_dust` caches its
+   atlas handle, batches runs of 1 or more puffs and restores `SETUPDL_64`
+   directly instead of replaying a software vertex load.
+3. **Generic `Limb` auto-qualification and group expansion**:
+   `native_asset_compile.py` automatically recognises `Limb` struct initialisers
+   without per-leaf manual entries, denies 100%-rejected `G_TEXTURE_GEN` leaves
+   (`aCheckpointArrowDL`, `aItemSilverRingDL`), and expands `automatic_groups`
+   across Titania, Landmaster, Macbeth, Corneria, Aquas and Zoness (630 total
+   qualified leaves, 641 KiB packet budget). On Macbeth (`ticks 540–1099`),
+   this alone raised GU Accurate throughput from 45.67 to 54.74 swaps/s
+   (−3.31 ms Fresh, −3.36 ms Replay).
+4. **Model-space lit-vertex replay cache** (`gfx_psp_retained_replay.inc.c`):
+   An earlier diagnostic trial (`experiments/retained-replay/`) regressed Fresh
+   by +0.67 ms due to per-span metadata copies, dead GE vertex allocations, and
+   a bit-exact `memcmp` on the modelview matrix that missed 99.5% of
+   interpolated Replay frames. Replacing that with a minimal lit-vertex-only
+   cache keyed by `(epoch, generation)` from
+   `PspFrameInterpolation_GetPresentationStamp` and comparing unit model-space
+   light directions (`dot >= 0.995`, where camera motion cancels out
+   mathematically) achieves 100% vertex reuse on Titania (`1,021`–`1,452`
+   vertices/Replay) and Macbeth (`1,137` vertices/Replay) with only +0.07–0.13 ms
+   Fresh cost for −0.28 to −0.51 ms matched Replay savings (up to −0.83 ms in
+   Titania's worst window). Across all matched Replay and forced-midpoint
+   RGB565 captures on both Titania and Macbeth, zero pixels differed by more
+   than one RGB565 LSB, qualifying the optimisation for production GU Accurate.
+
+| Scene and configuration (PSP Go, 16:9, Async ME) | Overall swaps/s | Worst window swaps/s | Fresh / Replay frontend, ms | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: |
+| Titania `3250–3800` Tier 1 (`c24da51e`, GU Accurate) | 59.12 | 52.18 (`3758–3778`) / 50.35 (worst 30) | 12.12 / 11.39 | 13 |
+| Titania `3250–3800` Tier 2 without replay (GU Accurate) | 59.40 | 54.28 (`3758–3778`) / 52.70 (worst 30) | 11.33 / 10.71 | 8 |
+| Titania `3250–3800` Tier 2 + lit-vertex replay (GU Accurate) | 59.46 | 55.11 (`3758–3778`) / 53.19 (worst 30) | 11.41 / 10.36 | 7 |
+| Titania `3250–3800` Tier 2 (GU Fast) | 59.75 | 56.29 (worst 30) | 10.47 / 10.13 | 2 |
+| Titania `3250–3800` Tier 2 (4:3 GU Accurate) | 57.47 | 44.17 (worst 30) | 13.51 / 12.68 | 44 |
+| Macbeth `540–1099` before expansion (GU Accurate) | 45.67 | 37.35 (worst 30) | 19.01 / 18.18 | — |
+| Macbeth `540–1099` Tier 2 without replay (GU Accurate) | 54.74 | 43.83 (worst 30) | 15.70 / 14.82 | 97 |
+| Macbeth `540–1099` Tier 2 + lit-vertex replay (GU Accurate) | 54.92 | 43.61 (worst 30) | 15.85 / 14.47 | 94 |
+
+### Phase 2A and 2B: Native batched effects, guard-band clipping, and retained expansion
+
+Follow-up work addressed the remaining `effects+shots` wall on Titania and `objects` wall on Macbeth (measured on the same PSP Go at 333/166 MHz, 16:9 at 480 × 272 and Async ME audio):
+
+1. **Native batched planet effects with affine GE guard-band clipping** (`gfx_psp_titania_dust.inc.c`, `fox_edisplay.c`, `fox_effect.c`, `fox_ti.c`):
+   - `Effect_DrawAll` buckets active effects into five passes in one scan (Pass 0: `OBJ_EFFECT_TANK_TRACKS`, Pass 1: `OBJ_EFFECT_TI_DUST`, Pass 2: planet `OBJ_EFFECT_FIRE_SMOKE_1..3` + `OBJ_EFFECT_360/361/362/365` + `OBJ_EFFECT_SMOKE_1` + `OBJ_EFFECT_SMOKE_2`, Pass 3: `OBJ_EFFECT_CLOUDS`, Pass 4: all other effects in slot order) and skips redundant intermediate `Matrix_SetGfxMtx` calls so each batched effect records a single final matrix.
+   - All 18 planet fire/smoke frames (`aPlFireSmokeFrame1..13Tex` RGBA32 + `14..18` IA16 expanded to RGBA32) are packed once into a 256×128 padded `PSP_GFX_TEXTURE_RGBA32` atlas with `request.premultiply = 1`, enabling `Effect_FireSmoke`, `Effect_Effect360_361_362`, `Effect_Effect365`, `Effect_Smoke1`, and `Effect_Smoke2` (`alpha != 0`) to submit in a single GU draw call alongside cached single-draw paths for tank tracks and clouds.
+   - Replacing the strict `[-1, +1]` 8-corner `n64psp_aabb_inside_clip` test with `n64psp_aabb_inside_clip_affine_sides` bounded by `PspGfxBackendGu_TerrainGuardLimits` (when `PspGfxBackendGu_MeshSideClipSupported` confirms full-frame scissor protection) proved decisive: edge-touching tank tracks and explosions near the Landmaster no longer break batches into software Fast3D clipping. On Titania `3250–3800`, `effects+shots` fell from `2.35 ms` to `0.60 ms` (−74%; `3.55 → 0.84 ms` in the worst 30 intervals), while 4:3 pillarbox captures verified zero non-black pixels outside the viewport.
+2. **Read-only table qualification and Macbeth/Titania retained expansion** (`native_asset_compile.py`, `native_assets.json`, `fox_bg.c`):
+   - `automatic_retained` now collects `Limb` definitions across all `src/assets/*/*.c` sources (unlocking cross-segment Goras limbs), verifies zero writers on read-only lookup tables (`gObjectInfo`, `sEventActorInfo`, `gTi*DebrisDLs`), recognises `gDPLoadTextureBlock`/`gDPSetTextureImage` reads (removing the local `groundTex` alias in `fox_bg.c`), and falls back to `active_source` on `#if`-split files. Removing `"trial_only": true` from `aMaBoulderCarFullDL` promoted the remaining boulder-car mesh.
+   - Total qualified retained leaves grew from 630 to 728 (722 KiB packet budget), unlocking all remaining immutable Macbeth buildings, walls, floors, carts, and boulders plus Titania Desert Crawler, Rasco, and Goras limbs. On Macbeth `540–1100`, `objects` fell from `10.32 ms` to `7.95 ms` (−2.37 ms).
+3. **Sticky GU mesh state and Titania horizon row** (`gfx_psp_backend_gu.c`, `gfx_psp_titania.inc.c`, `aquas_layout.py`):
+   - Outlining the cold path of `PspGfxBackendGu_BeginMeshDraw` shrank the hot entry from 740 to 504 bytes and fast-paths consecutive retained draws sharing viewport, projection, depth, fog, lighting mode, and cull state directly to `sceGuSetMatrix(GU_MODEL, modelview)`. Preserving reserved relocation gaps in `aquas_layout.py` and `probe_layout.py` kept `math_scalar.o` undisturbed at `0x1d0c`.
+   - Folding the final horizon row (`i = 25`) into Titania's single native `DrawTerrainStrip` eliminated the unconditional 17-cell software Fast3D fallback pass, cutting Titania `ground` from `0.91 ms` to `0.67 ms` (−26%).
+
+| Scene and configuration (PSP Go, 16:9 unless noted, Async ME) | Overall swaps/s | Worst 30 intervals swaps/s | Fresh / Replay frontend, ms | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: |
+| Titania `3250–3800` Tier 2 baseline (GU Accurate) | 59.46 | 53.19 | 11.41 / 10.36 | 7 |
+| Titania `3250–3800` Phase 2A+2B (GU Accurate) | **59.90** | **58.10** | **9.17 / 8.25** | **0** |
+| Titania `3250–3800` Phase 2A+2B (GU Fast) | **59.90** | **57.91** | **8.29 / 8.00** | **0** |
+| Titania `3250–3800` Phase 2A+2B (4:3 GU Accurate) | **58.15** | **46.68** | **13.51 / 12.46** | **31** |
+| Macbeth `540–1100` Tier 2 baseline (GU Accurate) | 54.92 | 43.61 | 15.85 / 14.47 | 94 |
+| Macbeth `540–1100` Phase 2A+2B (GU Accurate) | **59.18** | **50.96** | **13.81 / 11.68** | **14** |
+
+### Phase 2C Pillar 1: Game-wide retained expansion and zero-tax static GE dispatch
+
+To push every stage below 10 ms in GU Fast at 333 MHz (the foundation for 60 FPS at 222 MHz) while keeping non-compromising gains in GU Accurate, Pillar 1 replaced stage-by-stage manual qualification with game-wide automatic retained coverage and removed redundant per-draw bookkeeping:
+
+1. **All 37 gameplay asset groups qualified automatically** (`native_asset_compile.py`, `native_assets.json`):
+   - `automatic_readonly_table_sites` now scans all `src/engine/*.c` and `src/overlays/*/*.c` sources for read-only `Gfx* <name>[] = { ... }` lookup tables in addition to `gObjectInfo`, `sEventActorInfo`, and cross-file `Limb` initialisers, verifying zero writers or address-takers across engine, overlay, and PSP code.
+   - Expanding `automatic_groups` from 13 to all 37 gameplay/3D asset groups (`ast_allies`, `ast_andross`, `ast_area_6`, `ast_arwing`, `ast_blue_marine`, `ast_bolse`, `ast_enmy_space`, `ast_fortuna`, `ast_great_fox`, `ast_katina`, `ast_meteo`, `ast_sector_x`, `ast_sector_y`, `ast_sector_z`, `ast_solar`, `ast_star_wolf`, `ast_training`, `ast_ve1_boss`, `ast_venom_1`, `ast_venom_2`, `ast_versus`, `ast_warp_zone`, and planetary backdrops) increased qualified retained leaves from 728 to **1,187**.
+2. **Lazy static GE/color vertex pools and 256-entry lookup cache** (`gfx_psp_retained_sources.h`, `gfx_psp_retained_sources.c`, `gfx_psp_retained_mesh.inc.c`):
+   - Removed the eager startup preparation loop and its hardcoded 512 KiB `geVertices` ceiling (which previously starved 166 of 728 leaves). `PspGfxRetainedSource_GetGeVertices(slot, opaqueAlpha)` and `PspGfxRetainedSource_GetColorVertices(slot)` now build static GE lit, opaque-alpha, and unlit vertex-colour streams on first draw per active stage, keeping PSP-1000 memory bounded to active-stage geometry.
+   - Expanded `sRetainedFindCache` from 64 to 256 entries to prevent cache thrashing on 60-object scenes.
+3. **Skip dead deferred vertex-slot capture on standalone draws** (`gfx_psp_retained_mesh.inc.c`):
+   - Auditing all 49 `src/assets/*/*.c` files confirmed zero display lists emit triangles before their first `gsSPVertex`, and inline callers in `src/engine/` and `src/overlays/` always load vertices before emitting triangles.
+   - `psp_gfx_dl_retained_skip_deferred(depth)` inspects the caller's continuation opcode and skips `psp_gfx_dl_deferred_record(ctx, slot)` unless the caller immediately follows with `G_TRI1`, `G_TRI2`, or `0xB5` (`G_LINE3D`/quad), removing 60+ per-frame matrix/light/mask copies and eliminating `sDeferredPool[16]` overflow software materialisations.
+
+Measured on the PSP Go at 333/166 MHz, 16:9 at 480 × 272 and Async ME audio (all five GU Fast captures plus Titania GU Accurate regression check):
+
+| Scene and mode (PSP Go, 16:9, Async ME) | Swaps/s (Before → After) | Worst 30 swaps/s (Before → After) | Fresh / Replay frontend, ms | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: |
+| Titania `3250–3800` (GU Fast) | 59.90 → **59.90** | 57.91 → **58.02** | 8.29/8.00 → **7.86 / 7.61** | 0 → **0** |
+| Titania `3250–3800` (GU Accurate) | 59.90 → **59.90** | 58.10 → **57.94** | 9.17/8.25 → **8.86 / 8.39** | 0 → **0** |
+| Bolse `600–900` (GU Fast) | 58.38 → **59.31** | 44.21 → **53.42** | 8.32/7.53 → **7.91 / 7.45** | 14 → **5** |
+| Macbeth `540–1100` (GU Fast) | 59.60 → **59.76** | 53.69 → **54.91** | 12.12/11.51 → **11.08 / 10.69** | 6 → **3** |
+| Zoness `520–1080` (GU Fast) | 50.37 → **59.87** | 39.96 → **57.13** | 16.73/15.74 → **12.21 / 11.67** | 178 → **1** |
+| Aquas `3740–3891` (GU Fast) | 38.12 → **54.17** | 29.98 → **44.80** | 21.83/19.40 → **13.99 / 12.65** | 165 → **44** |
+
+Across the five-stage sweep, GE wait stayed at 0.05–0.09 ms while the remaining CPU hotspots above the 10 ms GU Fast ceiling isolated cleanly for the next pillars:
+- **Pillar 2 (GE-first work removal)**: Native GE animated water/lava strip for Zoness (`ground` is 4.77 ms via three-tile software Fast3D rebatching in `Background_DrawWideZonessWater`) and Solar; HUD Replay Cache + single-draw `GU_SPRITES` radar (`backdrop+HUD` is 1.54–3.07 ms across all stages); and Macbeth/Aquas remaining actor sub-part and boss lighting audit (`objects` 6.51 ms / 7.63 ms).
+- **Pillar 3 (Media Engine dual-core parallelism)**: ME audio occupies only ~5.5 ms per 33.3 ms tick (~83% idle). Two architectures fit the PSP without sacrificing Allegrex fallback: (a) overlapping `Sim(N+1)` on Allegrex with `Render(N)` on ME (OOT-PSP pattern, removing 3.1–8.7 ms simulation from the Fresh critical path once static GE vertices minimise VFPU usage) or (b) split-frame `sceGuCallList` where ME builds the retained-object GE sublist concurrently with Allegrex main-list work (accelerating both Fresh and Replay frames), optionally adopting MIST's DMACPLUS-injected ME lifecycle for sleep/XMB resilience.
+- **Pillar 4 (VME streaming arithmetic pipelines)**: Per `docs/VME.md` timing (~10 µs program/restore + ~24–80 µs DMA vs ~1.4 µs compute), per-object lighting belongs on the GE (Fast) or scalar/VFPU, whereas contiguous 1,024–4,096 word streaming workloads (bulk texture conversion/swizzling or single-kick frame-wide wave/lighting streams prototyped with `vme2-next-level`) are viable VME targets.
+
+### Phase 2C Pillar 2: Native GE dynamic floor and `GU_CALL` HUD sublist replay
+
+Pillar 2 eliminated the remaining software Fast3D dynamic-floor bottleneck (Zoness ocean and Solar lava) and cut repeated post-world HUD traversal across every stage in both GU Fast and GU Accurate:
+
+1. **Native GE dynamic floor for Zoness water and Solar lava** (`gfx_psp_dynafloor.h`, `gfx_psp_dynafloor.inc.c`, `gfx_psp_backend_gu.c`, `fox_bg.c`, `fox_play.c`):
+   - All four animated floor meshes (`aZoWater1DL`, `aZoWater2DL`, `aSoLava1DL`, `aSoLava2DL`) share an exact 16×16 quad topology (`289` vertices, `512` triangles, `1,536` `u16` indices in `memalign(64)` storage) matching `D_ZO_602AC50` / `aSoDynaFloorIndexes`.
+   - `Background_PublishDynaFloor` lazily allocates a 64-byte-aligned per-pool `PspDynaFloorPool` only when entering Zoness or Solar (zero static `.bss` growth), packs current wave heights/normals/UVs with hierarchical bounds (`fullTile → rows[16] → groups[16][4]`), and emits `PSP_DYNAFLOOR_BIND`. `psp_dynafloor_render` replays the 8-command texture load prefix (preserving `Lib_Texture_Scroll` dirty tracking), rejects/classifies groups against `PspGfxBackendGu_TerrainGuardLimits`, draws all native cells in one `PspGfxBackendGu_DrawTerrainTriangles` call (respecting `G_CULL_BACK` so Zoness 16:9 mirrored side tiles render cleanly), and software-clips only near-plane cells.
+   - `PspDynaFloor_Enabled()` gates independently of Titania's `gGeTerrainMode` debug flag, running in both GU Fast and GU Accurate (`PspSettings_GetConfiguredGeLighting() == PSP_GE_LIGHTING_POWERED`).
+   - `Play_UpdateDynaFloor` replaces 289× per-tick `Matrix_RotateZ` + `Matrix_MultVec3fNoTranslate` calls with direct `n64psp_sincosf`.
+   - Updating `fox_bg.c` refreshed its 41 `source_sha256` entries in `native_assets.json`, preserving all 1,187 qualified retained leaves.
+2. **Native GE `GU_CALL` HUD sublist replay cache** (`gfx_psp_gu_device.c`, `gfx_psp_gu_texture.c`, `gfx_psp_backend_gu.c`, `gfx_psp_dl.c`, `fox_game.c`):
+   - `Game_Update` brackets the single-player post-world non-interpolated HUD tail (`gCamCount == 1`) with `PSP_HUD_SUBLIST_BEGIN` / `PSP_HUD_SUBLIST_END`. On Fresh ticks, `PspGfxGuDevice_BeginHudSublist` redirects `gu_list` into a lazily `memalign(64)`'d 96 KiB uncached `GU_CALL` buffer (`sHudSublist`), invalidates cached GU state so the sublist is self-contained, terminates with `0x0B000000` (`RET`), and invokes `sceGuCallList(sHudSublist)`. On Replay frames of the same `(epoch, generation, evictEpoch, widescreen, quality, startPc)`, the entire HUD display-list walk is skipped in favour of a single `sceGuCallList(sHudSublist)` call.
+   - Three hardware lessons proved essential:
+     - **Eviction vs scrolling invalidation**: `Sim(N+1)` can run `Lib_Texture_Scroll` (`PspGfxGuTexture_InvalidateRgba16`) before `Replay(N)` presents. Because `InvalidateRgba16` retires entries without freeing `entry->data`, keying on `PspGfxGuTexture_GetEvictEpoch()` (incremented only on actual entry release/init/shutdown) preserves Tick N's HUD textures on Replay(N) without false invalidation.
+     - **I-cache and leaf-function discipline**: Inlining HUD sublist helpers into `psp_gfx_dl_run_internal` (+636 B) or `PspGfxGuDevice_Submit` (+108 B) caused a 6.3 swaps/s Aquas I-cache regression; marking them `__attribute__((noinline))` restored pinned hot-region starts. Similarly, guarding `sceGuGetMemory` turned a 92 B leaf function into a 144 B stack-frame function; moving overflow detection to the cold OOM path in `psp_gfx_gu_alloc_vertices` and `EndHudSublist` restored the 92 B leaf.
+     - **Rejected Step 3 retained-dispatch trial**: Caching per-span texture handles across `InvalidateRgba16` broke scrolling Landmaster treads (`aLandmasterTrackChainTex`), while expanding retained-mesh guard bands to `TerrainGuardLimits` + `primRgb` GE lighting folding regressed `objects` by `+0.39 ms` on Zoness and Macbeth due to dispatch overhead. Both were reverted cleanly.
+
+Measured on the PSP Go at 333/166 MHz, 16:9 at 480 × 272 and Async ME audio on the final unified Pillar 2 binary (`phase2c-p2final2-*` vs Pillar 1 `phase2c-p1-*`):
+
+| Scene and mode (PSP Go, 16:9, Async ME) | Swaps/s (P1 → P2) | Worst 30 swaps/s | Fresh / Replay frontend, ms (P1 → P2) | `ground` / `backdrop+HUD`, ms | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Zoness `520–1080` (GU Fast) | 59.87 → **59.91** | 57.13 → **58.12** | 12.21/11.67 → **9.41 / 7.48** | **1.09** (−77%) / **1.18** | 1 → **0** |
+| Zoness `520–1080` (GU Accurate) | — → **59.91** | — → **58.10** | — → **10.47 / 8.17** | **1.09** / **1.21** | **0** |
+| Bolse `600–900` (GU Fast) | 59.31 → 59.13\* | 53.42 → 49.71\* | 7.91/7.45 → **7.71 / 5.24** (−0.19/−2.19 matched) | 1.28 / **1.63** (−1.00) | 5 → 7\* |
+| Titania `3250–3800` (GU Fast) | 59.90 → **59.90** | 58.04 → **57.97** | 7.86/7.61 → **8.16 / 6.61** (+0.30/−1.00 matched) | 0.67 / **1.08** (−0.53) | 0 → **0** |
+| Titania `3250–3800` (GU Accurate) | 59.90 → **59.90** | 57.94 → **57.98** | 8.86/8.39 → **9.00 / 7.24** (+0.14/−1.14 matched) | 0.66 / **1.10** (−0.53) | 0 → **0** |
+| Macbeth `540–1100` (GU Fast) | 59.76 → **59.76** | 54.91 → **54.94** | 11.08/10.69 → **11.58 / 9.97** (+0.50/−0.72 matched) | 0.68 / **1.07** (−0.48) | 3 → **3** |
+
+\*Bolse is unseeded; enemy formations vary between runs (the `p2v` capture on the same code scored 59.66 swaps/s, worst 30 55.50 swaps/s, 2 missed deadlines), while matched Fresh/Replay deltas confirm −0.19 ms Fresh and −2.19 ms Replay. RGB565 captures verified zero non-overlay pixel diffs >1 LSB on Titania Fast/Accurate (6/6) and zero exact non-overlay pixel diffs on Macbeth Fast (8/8), and Zoness Accurate screenshots (`ge-view-540`, `ge-view-1040`) confirmed clean 16:9 waves, mirrored side tiles, and live radio UI.
+
+With Zoness now strictly under 10 ms in GU Fast (`9.41 / 7.48 ms`) and locked to 59.91 swaps/s (`0` missed deadlines) even in GU Accurate, **Pillar 3 (Media Engine dual-core parallelism)** is the highest-leverage next step for driving Macbeth Fresh (`11.58 ms`, `objects 6.78 ms`) and Aquas (`objects ~7.6 ms`) well below 10 ms toward 222 MHz 60 FPS.
+
+### 222/111 MHz GU Fast campaign: HUD spill recovery, Bolse native paths, fast CI8 decode, and graceful Scratchpad revival
+
+Following Pillar 2, the primary engineering objective was promoted to **60 FPS at 222/111 MHz in GU Fast** on the unified build (16:9 at 480 × 272, Async ME audio), with all visually faithful optimisations active in GU Accurate as well.
+
+1. **Streaming spill-to-direct HUD sublist overflow recovery** (`gfx_psp_gu_device.h`, `gfx_psp_gu_device.c`, `gfx_psp_backend_gu.c`, `gfx_psp_dynafloor.inc.c`):
+   - Replaced the rewind-based HUD sublist overflow fallback (which risked mutating Fast3D frontend state before rewinding) with streaming spill-to-direct: `PspGfxGuDevice_CheckHudCapacity` checks reserve capacity before every draw/scissor/vertex command (leaving the hot `sceGuGetMemory` leaf untouched in normal frames), and on overflow `PspGfxGuDevice_SpillHudSublist` closes the already-recorded prefix with `0x0B000000` (`RET`), invokes `sceGuCallList` on the prefix, restores `GU_DIRECT` on the main `sGuList`, and continues the remainder of the HUD directly with zero duplicate or dropped commands. Verified pixel-exact under a forced 2,048-word HUD buffer limit on Macbeth and Zoness Accurate.
+2. **Native GE Bolse electric arcs, dynamic ground grid, and `aBoBuildingDL` re-qualification** (`fox_bo.c`, `gfx_psp_dynafloor.h`, `gfx_psp_dynafloor.inc.c`, `gfx_psp_dl.c`):
+   - Replaced Bolse's per-arc Fast3D display-list walks (`aBoBaseElectricArcDL`) with a single native GE `DrawMeshSpan` (`PSP_BOLSE_ARC_BIND`) and replaced Bolse's 64-tile scrolling ground grid with a 2-pass batched native GE draw (`PSP_BOLSE_GROUND_DRAW`), dispatched from a cold `psp_bolse_noop_dispatch` helper in `G_NOOP` (zero overhead in `G_DL`). Passing `aBoGroundTex1`/`aBoGroundTex2` directly in `if/else` branches to `gDPLoadTileTexture` preserved `aBoBuildingDL` qualification (`1,195` retained leaves).
+3. **Inline VFPU bounds classification, 8× guard-band + hardware far-plane admission, lighting serial, and unrolled `GU_MODEL` write** (`gfx_psp_retained_mesh.inc.c`, `gfx_psp_backend_gu.c`, `gfx_psp_dl.c`, `audio_me.c`):
+   - Replaced the scalar bounds check in `psp_gfx_dl_retained_dispatch` with a 25-instruction inline VFPU `psp_gfx_dl_retained_classify_bounds`, admitted meshes inside the 8× side guard band and far-plane hardware `GU_CLIP_PLANES` (eliminating `clip-guard-band` fallbacks on `aBoBaseDL`, `aSpaceArwingAllRangeDL`, `aBoFighterDL`, and `aBoPoleDL`), aligned `ctx->modelview`/`projection` for zero-copy reads, added `PspGfxGuMeshLighting.serial` to skip 72-byte `memcmp` calls, inlined the 12-word unrolled `GU_MODEL` command write inside `PspGfxBackendGu_BeginMeshDraw`, and added a 64-iteration register idle backoff in `meLibOnProcess()` to trim 111 MHz DDR poll contention.
+4. **Macbeth animated train wheels (`D_MA_60239D0`), `INVALIDATE_RGBA16` Replay dedup, fast CI8-5551 decode, and `CI8` `mutableRetired`** (`fox_ma.c`, `gfx_psp_gu_texture.c`, `gfx_psp_dynafloor.inc.c`, `native_asset_compile.py`, `native_assets.json`):
+   - Qualified `D_MA_60239D0` via `native_asset_compile.py`, replaced `Macbeth_Texture_RotateZ`'s per-pixel 3D matrix transform with direct 2D `sin/cos` rotation, deduplicated `PSP_GFX_OP_PORT_INVALIDATE_RGBA16` across `Fresh(N)`/`Replay(N)` using `sInvDoneEpoch`/`sInvDoneGen` stamped at the end of `PspGfxDl_Run` (fixing late-`Fresh` `sHudSublist` invalidation on Macbeth Replay, −2.00 ms Replay), added a `noinline` LUT + 8×8 swizzle-tile CI8-5551 decoder (`psp_gfx_gu_texture_decode_ci8_5551`), and enabled `mutableRetired` in-place EDRAM refresh for 32×32 `CI8` textures (`actor` −1.22 ms Fresh, zero scene pixel diffs).
+5. **Graceful, size-agnostic 12-slot Scratchpad revival promoted to default** (`scratchpad_code.py`, `gfx_psp_scratchpad.c`, `gfx_psp_scratchpad_dispatch.S`, `scratchpad.mk`, `Makefile`):
+   - Removed all hardcoded function byte sizes, compiler clone suffixes, callsite counts, and `198`-pin assertions from `scratchpad_code.py`: candidates are matched by base name in priority order, checked for relocation/branch/jump-table safety, and greedily packed into the 16 KiB on-chip scratchpad (`0x00010000`, 64-byte aligned, with head/tail sentinels), gracefully leaving any candidate in RAM if it changes shape or exceeds the 16 KiB budget.
+   - Replaced the full per-frame uncached scratchpad scan in `gfx_psp_scratchpad.c` with a 4-word head/tail sentinel check (full copy + readback + I-cache invalidate only on first frame or post-sleep repair). All 12/12 hottest GU/DL functions (`retained_dispatch`, `retained_draw`, `handle_mtx`, `retained_lighting_mode`, `retained_material`, `prepare_colored_draw_with_model`, `BeginMeshDraw`, `DrawMeshSpan`, `resolve_effective_material_state`, `prepare_texture`, `prepare_alpha_blend`, `set_matrices`) pack into `14,852` code bytes (`15,360 / 16,384` total bytes in production), cutting 111 MHz DDR fetch stalls and L1 I-cache conflicts by `0.5–1.8 ms` Fresh and `0.5–2.6 ms` Replay across all four target stages. Promoted to default when pinned layout is active and removed the `SCRATCHPAD` Makefile flag.
+6. **Rejected trials worth recording**:
+   - *Per-mesh ME CPU lighting (Stage 3.1)*: at 222/111 MHz, synchronous per-mesh ME handoffs increased DDR bus contention and regressed frame time relative to Allegrex VFPU + hardware GE lighting.
+   - *Per-mesh `GU_CALL` sublist capture/replay (Attack C)*: while `Replay(N)` improved by `−0.70 ms` on Bolse, per-mesh `GU_CALL` sublist switching added `+1.27 to +2.90 ms` on `Fresh(N)` (and Macbeth's mid-frame `INVALIDATE_RGBA16` invalidated the cache before `fast_replay_end`). Because `Fresh(N)` is the binding 222 MHz constraint, per-mesh sublist capture was reverted.
+
+Measured on the PSP Go at **222/111 MHz, 16:9 at 480 × 272, GU Fast, Async ME audio** (`p3-base-222-*` / `fast222-base-titania` → final `fast222-sp-*`):
+
+| Stage and window (PSP Go, 222/111 MHz, 16:9 GU Fast, Async ME) | Swaps/s (Base → Final) | Worst 30 swaps/s (Base → Final) | Fresh / Replay frontend, ms (Base → Final) | Matched Fresh / Replay delta | Missed deadlines |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Macbeth `540–1100` (`K25206784`) | 38.77 → **49.70** (+10.93) | 29.76 → **35.26** | 20.32/17.26 → **16.73 / 12.63** | **−3.59 / −4.79 ms** | 394 → **191** |
+| Zoness `520–1080` (`Z16777216`) | 47.07 → **54.50** (+7.43) | 36.03 → **42.34** | 16.12/12.98 → **13.88 / 10.55** | **−2.25 / −2.75 ms** | 239 → **100** |
+| Bolse `600–900` (`B16777728`) | 53.66 → **56.54** (+2.88) | 25.16 → **33.27** | 13.37/8.57 → **11.03 / 6.16** | **−2.60 / −2.58 ms** | 59 → **32** |
+| Titania `3250–3800` (`D16818688`) | 55.34 → **58.28** (+2.94) | 39.36 → **43.10** | 13.68/11.21 → **12.64 / 8.68** | **−1.04 / −2.78 ms** | 82 → **28** |
+
+
+### Native effects and presentation at 222 MHz
+
+The [physical PSP census and comparisons](native-effects-presentation.md)
+separate recording, traversal and GU submissions. Keep adjacent effect
+batches intact while instrumenting them. A marker per callback can turn
+a single sprite draw into many and move deferred draws into the next
+scope. Record logical command credits separately from emitted commands
+and actual list bytes.
+
+* Retained geometry can still be expensive to visit. In Aquas two
+  anglerfish produced 24 retained visits, 22 culls and only two draws
+  per Fresh. Cost the skeleton, matrices, lighting and material setup
+  before adding more retained assets. Keep presentation bounds valid
+  for interpolated poses and preserve callback side effects.
+* For Macbeth ordinary debris, consecutive instances share material
+  setup and only need the scaled transform. Preserve the matrix
+  identity and order and restore state at every run boundary. The
+  guarded GU implementation saved about 0.17 ms of effects traversal
+  in each phase over the full fixture. Hot actor timing changed more
+  than that across diagnostic layouts. Use both same-image controls
+  and a separate release check.
+* Compare HUD command contents and referenced matrix values across
+  simulation ticks. Macbeth's HUD changed on eight of 559 adjacent
+  tasks, while the entire post-world tail changed 222 times. A
+  texture hit still pays for command traversal and material selection.
+  The same-task Replay cache already skips almost all of that work.
+  Cross-task reuse needs independent checks for mutable inputs,
+  inherited state, texture lifetime and scene transitions.
+* Flatten known skeletons only after checking the child and sibling
+  links against the generic traversal. On Aquas, four lit Sculpin
+  limbs precede four decals in reverse order. Removing overwritten
+  setup and light commands preserved all eight draw matrices and
+  saved 1.36 ms Fresh and 0.90 ms Replay on matched capture samples.
+  Check the final light and death callbacks as well as visible poses.
+
+### Native HUD and radar
+
+The [native HUD campaign](native-hud.md) tested compact game-task
+records for stable gauges, radar background and radio glyphs. A
+record can preserve rectangle coverage and ordering while removing
+the texture command stream. The radio atlas can amortise material
+setup across a glyph run when the producer supplies positions and
+glyph IDs. Keep reveal, animation, visibility and gauge updates in
+the game task. Check the final texture tile and viewport state as well
+as the visible pixels.
+
+The 222/111 MHz Macbeth trial reduced matched Fresh traversal by
+0.183 ms and start to Fresh readiness by 0.197 ms. Distinct selections
+rose from 57.04 to 57.31/s and missed presentation deadlines went
+from 55 to 49. The worst 30-selection window was slower. These are
+same-binary figures with the existing Replay sublist and Async ME
+audio. The matched Macbeth framebuffers in Fast widescreen and
+Accurate 4:3 were identical below the overlay.
+
+The targeted Macbeth run cut radio glyph traversal from 0.723 to
+0.112 ms and logical commands from about 262 to 32 per Fresh.
+The unified GU build uses the existing atlas through the native
+glyph path in single-view gameplay. The original glyph renderer
+also supplies the per-character fallback. The stable rectangle
+trial removed commands while leaving texture finds and GU draws
+unchanged. Bolse improved from 58.44 to 58.64 selections/s with the
+rectangle trial, including its radar background. Dynamic radar
+contacts and the gold ring meshes retain the original rendering.
+
+The production [persistent gauges](native-hud.md#persistent-gauges)
+remove the material work as well. They keep sprites in a shared atlas and
+rebuild vertices only when a HUD value changes. Matched Fresh
+traversal fell by 1.2 to 1.5 ms on Macbeth, Zoness and Aquas, against
+about 0.18 ms for the rectangle records. Compact records still paid for
+texture lookup, material setup and matrices, so remove those before
+shrinking the command stream further. Record a counter for the trial
+path in every capture, since two inactive arms also match perfectly.
+
+The separate integrated-glyph pair at 222/111 MHz improved Macbeth
+from 57.21 to 57.58 distinct selections/s and reduced missed deadlines
+from 51 to 44. Matched Fresh traversal fell by 0.402 ms. Replay rose
+by 0.284 ms, including 0.225 ms in objects. The measured result
+supports removing the Fresh glyph work while retaining the existing
+same-task Replay path.
+
+### Locked 60 FPS campaign at 222 MHz
+
+These changes came from the search for the frames that still missed at
+222/111 MHz in GU Fast widescreen. The
+[replay runs](replay-runs.md) note holds the largest one and the results.
+
+- **Keep a matrix record together.** Interpolation kept its fields in
+  separate arrays, so each matrix touched several cache lines. One 16-byte
+  record for each matrix, plus skipping the match check on later
+  presentations of the same tick, made recording cheaper.
+- **Check a candidate list before a full scan.** Each shot tested every
+  scenery, sprite, actor and effect slot. Lists of live targets are rebuilt
+  only when an object is created or the tick changes. Sector Y simulation
+  fell from 9.3 to 5.6 ms in its introduction.
+- **Let the GE tint.** Meshes coloured by the primitive colour were lit on
+  the CPU. Scaling the GE lights by that colour gives the same product and
+  keeps the mesh static. Sector Y Fresh traversal fell from 21.4 to 17.5 ms.
+  The CPU path had also lit these meshes with a stale matrix on GU. PSPGL
+  matches the new, brighter picture.
+- **Use the VFPU for aligned matrix helpers.** Copy, rotate, translate and
+  scale take the VFPU path when the matrix is aligned to 16 bytes. The
+  matrix stacks now are.
+- **Watch for library square roots.** The toolchain `sqrtf` did not compile
+  to the FPU instruction. [sqrtf.c](../src/psp/sqrtf.c) does.
+- **Put the train atlas in VRAM.** The gain held in both run orders on
+  Macbeth.
+- **Share IA8 palettes, keep CI4/CI8 unpacked.** Shared 256×32-bit IA8 CLUTs
+  (`GU_PSM_T8`) halved EDRAM and cut Prologue `-2.38 ms` and Solar lava max
+  `-4.4 ms`. Per-texture CI4/CI8 CLUTs regressed every tested scene (`+0.29` to
+  `+1.53 ms`) due to CLUT RAM thrashing between draws.
+- **Pack static vertices to 16-bit (`GU_VERTEX_16BIT | GU_TEXTURE_16BIT`).**
+  N64 positions and UVs are 16-bit already, so scaling the model matrix upper
+  3×3 by 32768 via f24 exponent addition (`+15`) is lossless in Accurate and
+  Fast, cuts vertex size 29–50%, and saved `-1.23 ms` on Macbeth and `-1.98 ms`
+  on Solar (combined with EDRAM `GU_PSM_4444` fire/smoke and chain texgen).
+- **Do not auto-skin arbitrary chains at runtime.** The PSP GE transforms every
+  vertex by all N bone matrices even for zero weights, and per-group atlases
+  duplicate textures in EDRAM. Hand-authored skinning wins because it bypasses
+  `Animation_DrawSkeleton`, `gMasterDisp`, and `dl_tidy` altogether.
+- **Match ME offloads to compute-heavy, fire-and-forget work.** Async ME
+  `PspDisplayList_Tidy` ran cleanly alongside ME Audio+VME and GE Replay
+  (`me_error=0`, `starvations=0`), but streaming 16–32 KiB for ~0.35 ms of
+  integer work lost `+0.06–0.29 ms` overall because invalidating Allegrex's
+  D-cache made `Fresh` cold and ME DDR traffic contended with GE Replay on the
+  111 MHz bus. Reserve ME/VME for high compute-per-byte work whose output is not
+  immediately re-read by Allegrex (such as audio mixing/resampling/envelopes).
+- **Allow depth-less blended meshes on the GE retained path and record static
+  UI caches as GU sublists.** `SETUPDL_62` (`G_RM_CLD_SURF`, no `Z_CMP`/`Z_UPD`)
+  was previously rejected by `psp_gfx_dl_retained_depth_allowed`, pushing up to
+  7 course-history mini-planet spheres and cloud spheres back onto CPU F3D on
+  both Fresh and Replay (~32 FPS late-campaign World Map). Admitting
+  `!(otherModeL & Z_CMP)` (pending CPU batches already drain first), backing
+  `HistoryHudCache` with a double-buffered `GU_CALL` sublist validated against
+  its own texture handles (immune to Venom's 4-frame cloud mottle bumping the
+  global eviction epoch), and layer-batching the course-bar icons brought a
+  6-mission World Map from 36.6 ms / 284 missed (~32 FPS) to 33.3 ms / 0 missed
+  (locked 60 FPS) while freeing ~464 KiB of `.bss`.
+
+Find the heaviest seconds first. A level can average 19 ms and still miss
+on a few ticks, and those ticks rarely share a cause.

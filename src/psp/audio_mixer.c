@@ -268,6 +268,22 @@ void aClearBufferImpl(uint16_t addr, int nbytes) {
 }
 
 void aLoadBufferImpl(const void* source_addr, uint16_t dest_addr, uint16_t nbytes) {
+#if defined(TARGET_PSP)
+    if (!(((uintptr_t)source_addr | dest_addr) & 3)) {
+        const u32* in = source_addr;
+        u32* out = (u32*)BUF_U8(dest_addr);
+        unsigned i;
+        for (i = 0; i < (nbytes >> 4); ++i) {
+            out[0] = in[0];
+            out[1] = in[1];
+            out[2] = in[2];
+            out[3] = in[3];
+            in += 4;
+            out += 4;
+        }
+        return;
+    }
+#endif
 #if __SANITIZE_ADDRESS__
     for (size_t i = 0; i < ROUND_DOWN_16(nbytes); i++) {
         BUF_U8(dest_addr)[i] = ((const unsigned char*) source_addr)[i];
@@ -356,6 +372,75 @@ void aSetLoopImpl(ADPCM_STATE* adpcm_loop_state) {
 
 #ifndef SSE2_AVAILABLE
 
+// Keep the low word in LO across the predictor sum
+static inline int32_t adpcm_madd(int32_t sum, int16_t coefficient, int16_t sample) {
+#if defined(TARGET_PSP) && defined(__mips__)
+    __asm__("madd %1, %2" : "+l"(sum) : "r"((int32_t) coefficient), "r"((int32_t) sample) : "hi");
+    return sum;
+#else
+    return (int32_t) ((uint32_t) sum + (uint32_t) (coefficient * sample));
+#endif
+}
+
+// The sixteen preceding samples supply history even for a zero frame call
+static inline int16_t* adpcm_frames(const uint8_t* in, int16_t* out, int nbytes, uint8_t flags,
+                                    int16_t table[][2][8]) {
+    while (nbytes > 0) {
+        int shift = *in >> 4;          // should be in 0..12 or 0..14
+        int table_index = *in++ & 0xf; // should be in 0..7
+        int16_t(*tbl)[8] = table[table_index];
+        int i;
+
+        for (i = 0; i < 2; i++) {
+            int16_t ins[8];
+            int16_t prev1 = out[-1];
+            int16_t prev2 = out[-2];
+            int j, k;
+            if (flags & 4) {
+                for (j = 0; j < 2; j++) {
+                    ins[j * 4] = (((*in >> 6) << 30) >> 30) << shift;
+                    ins[j * 4 + 1] = ((((*in >> 4) & 0x3) << 30) >> 30) << shift;
+                    ins[j * 4 + 2] = ((((*in >> 2) & 0x3) << 30) >> 30) << shift;
+                    ins[j * 4 + 3] = (((*in++ & 0x3) << 30) >> 30) << shift;
+                }
+            } else {
+                for (j = 0; j < 4; j++) {
+                    int byte = *in++;
+                    ins[j * 2] = (((byte >> 4) ^ 8) - 8) * (1 << shift);
+                    ins[j * 2 + 1] = (((byte & 15) ^ 8) - 8) * (1 << shift);
+                }
+            }
+#if defined(TARGET_PSP)
+#pragma GCC unroll 8
+#endif
+            for (j = 0; j < 8; j++) {
+                int32_t acc = ins[j] * 2048;
+                acc = adpcm_madd(acc, tbl[0][j], prev2);
+                acc = adpcm_madd(acc, tbl[1][j], prev1);
+#if defined(TARGET_PSP)
+#pragma GCC unroll 8
+#endif
+                for (k = 0; k < j; k++) {
+                    acc = adpcm_madd(acc, tbl[1][j - k - 1], ins[k]);
+                }
+                acc >>= 11;
+                *out++ = clamp16(acc);
+            }
+        }
+        nbytes -= 16 * sizeof(int16_t);
+    }
+    return out;
+}
+
+// Prepare directly into the resident pool without borrowing the live mixer
+void PspAudioMixer_Predecode(s16* dst, const u8* src, unsigned frames, const s16* book, unsigned bookBytes) {
+    s16 table[8][2][8];
+    unsigned i;
+    for (i = 0; i < bookBytes / 2; ++i) table[i / 16][i / 8 % 2][i % 8] = __builtin_bswap16(book[i]);
+    memset(dst, 0, 32);
+    adpcm_frames(src, dst + 16, frames * 32, 0, table);
+}
+
 void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state) {
 #if PSP_LOG_ENABLED
     static s32 sLoggedAdpcmDecode;
@@ -380,41 +465,7 @@ void aADPCMdecImpl(uint8_t flags, ADPCM_STATE state) {
     }
     out += 16;
 
-    while (nbytes > 0) {
-        int shift = *in >> 4;          // should be in 0..12 or 0..14
-        int table_index = *in++ & 0xf; // should be in 0..7
-        int16_t(*tbl)[8] = rspa.adpcm_table[table_index];
-        int i;
-
-        for (i = 0; i < 2; i++) {
-            int16_t ins[8];
-            int16_t prev1 = out[-1];
-            int16_t prev2 = out[-2];
-            int j, k;
-            if (flags & 4) {
-                for (j = 0; j < 2; j++) {
-                    ins[j * 4] = (((*in >> 6) << 30) >> 30) << shift;
-                    ins[j * 4 + 1] = ((((*in >> 4) & 0x3) << 30) >> 30) << shift;
-                    ins[j * 4 + 2] = ((((*in >> 2) & 0x3) << 30) >> 30) << shift;
-                    ins[j * 4 + 3] = (((*in++ & 0x3) << 30) >> 30) << shift;
-                }
-            } else {
-                for (j = 0; j < 4; j++) {
-                    ins[j * 2] = (((*in >> 4) << 28) >> 28) << shift;
-                    ins[j * 2 + 1] = (((*in++ & 0xf) << 28) >> 28) << shift;
-                }
-            }
-            for (j = 0; j < 8; j++) {
-                int32_t acc = tbl[0][j] * prev2 + tbl[1][j] * prev1 + (ins[j] << 11);
-                for (k = 0; k < j; k++) {
-                    acc += tbl[1][((j - k) - 1)] * ins[k];
-                }
-                acc >>= 11;
-                *out++ = clamp16(acc);
-            }
-        }
-        nbytes -= 16 * sizeof(int16_t);
-    }
+    out = adpcm_frames(in, out, nbytes, flags, rspa.adpcm_table);
     memcpy(state, out - 16, 16 * sizeof(int16_t));
 #if PSP_LOG_ENABLED
     psp_audio_probe_signal(&sAdpcmProbe, "audio first ADPCM peak", "audio ADPCM signal peak",
@@ -596,21 +647,19 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state) {
 #if PSP_LOG_ENABLED
     static PspAudioSignalProbe sResampleProbe;
 #endif
-    int16_t tmp[16];
-    int16_t* in_initial = BUF_S16(rspa.in);
-    int16_t* in = in_initial;
+    int16_t* initial = BUF_S16(rspa.in);
+    int16_t* base = initial - 4;
     int16_t* out = BUF_S16(rspa.out);
-    int nbytes = ROUND_UP_16(rspa.nbytes);
-    uint32_t pitch_accumulator;
+    int count = ROUND_UP_16(rspa.nbytes) / 2;
+    uint32_t position = 0;
+    const uint32_t step = (uint32_t) pitch << 1;
     int i;
-    int16_t* tbl;
-    int32_t sample;
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_VALIDATE
     int16_t* out_initial = out;
     int16_t expectedState[16];
-    u32 vmeCount = nbytes / sizeof(int16_t);
+    u32 vmeCount = count;
     s32 sampleVme =
-        (sVmeResampleSequence++ & PSP_AUDIO_VME_RESAMPLE_SAMPLE_MASK) == 0;
+        !sRspaIsolated && (sVmeResampleSequence++ & PSP_AUDIO_VME_RESAMPLE_SAMPLE_MASK) == 0;
     s32 validateVme = sampleVme &&
                       (vmeCount <= PSP_AUDIO_VME_RESAMPLE_MAX_SAMPLES);
     u32 prepareTicks = 0;
@@ -623,24 +672,29 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state) {
 #endif
 
     if (flags & A_INIT) {
-        memset(tmp, 0, 5 * sizeof(int16_t));
+        for (i = 0; i < 4; ++i) {
+            base[i] = 0;
+        }
     } else {
-        memcpy(tmp, state, 16 * sizeof(int16_t));
+        if (flags & 2) {
+            for (i = 0; i < 8; ++i) {
+                initial[i - 8] = state[i + 8];
+            }
+            // The saved byte displacement rounds down to a halfword
+            base -= state[5] >> 1;
+        }
+        for (i = 0; i < 4; ++i) {
+            base[i] = state[i];
+        }
+        position = (uint16_t) state[4];
     }
-    if (flags & 2) {
-        memcpy(in - 8, tmp + 8, 8 * sizeof(int16_t));
-        in -= tmp[5] / sizeof(int16_t);
-    }
-    in -= 4;
-    pitch_accumulator = (uint16_t) tmp[4];
-    memcpy(in, tmp, 4 * sizeof(int16_t));
 
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_VALIDATE
     if (validateVme && !sRspaIsolated) {
 #if PSP_AUDIO_VME_BENCH
         timingStart = PspAudioMe_BenchReadCount();
 #endif
-        psp_audio_prepare_vme_resample(in_initial, in, pitch_accumulator,
+        psp_audio_prepare_vme_resample(initial, base, position,
                                        pitch, vmeCount, expectedState);
 #if PSP_AUDIO_VME_BENCH
         prepareTicks = PspAudioMe_BenchReadCount() - timingStart;
@@ -653,29 +707,89 @@ void aResampleImpl(uint8_t flags, uint16_t pitch, RESAMPLE_STATE state) {
 #endif
 #endif
 
-    do {
-        for (i = 0; i < 8; i++) {
-            tbl = resample_table[pitch_accumulator * 64 >> 16];
-            sample = ((in[0] * tbl[0] + 0x4000) >> 15) + ((in[1] * tbl[1] + 0x4000) >> 15) +
-                     ((in[2] * tbl[2] + 0x4000) >> 15) + ((in[3] * tbl[3] + 0x4000) >> 15);
-            *out++ = clamp16(sample);
-
-            pitch_accumulator += (pitch << 1);
-            in += pitch_accumulator >> 16;
-            pitch_accumulator %= 0x10000;
-        }
-        nbytes -= 8 * sizeof(int16_t);
-    } while (nbytes > 0);
-
-    state[4] = (int16_t) pitch_accumulator;
-    memcpy(state, in, 4 * sizeof(int16_t));
-    i = (in - in_initial + 4) & 7;
-    in -= i;
-    if (i != 0) {
-        i = -8 - i;
+    // A zero length command still emits the first block
+    if (!count) {
+        count = 8;
     }
-    state[5] = i;
-    memcpy(state + 8, in, 8 * sizeof(int16_t));
+#if defined(TARGET_PSP) && defined(__mips__)
+    const int16_t* src = base;
+    const int16_t* row = resample_table[position >> 10];
+    int16_t* end = out + count;
+    int32_t x, y, z, t, u, v, w, a;
+    // Byte offsets select bits 10 through 15 for the row and 16 through 30 for the source
+    // Keep four independent instructions between mult and mflo
+    __asm__ volatile(
+        ".set push\n"
+        ".set noreorder\n"
+        "1:\n"
+        "lh %[x],0(%[src])\n"
+        "lh %[y],0(%[row])\n"
+        "lh %[z],2(%[src])\n"
+        "mult %[x],%[y]\n"
+        "lh %[t],2(%[row])\n"
+        "lh %[u],4(%[src])\n"
+        "lh %[v],4(%[row])\n"
+        "lh %[w],6(%[src])\n"
+        "mflo %[a]\n"
+        "mult %[z],%[t]\n"
+        "lh %[x],6(%[row])\n"
+        "addiu %[a],%[a],16384\n"
+        "sra %[a],%[a],15\n"
+        "addu %[pos],%[pos],%[step]\n"
+        "mflo %[y]\n"
+        "mult %[u],%[v]\n"
+        "addiu %[y],%[y],16384\n"
+        "sra %[y],%[y],15\n"
+        "addu %[a],%[a],%[y]\n"
+        "srl %[row],%[pos],7\n"
+        "mflo %[y]\n"
+        "mult %[w],%[x]\n"
+        "andi %[row],%[row],504\n"
+        "addiu %[y],%[y],16384\n"
+        "sra %[y],%[y],15\n"
+        "addu %[a],%[a],%[y]\n"
+        "mflo %[y]\n"
+        "srl %[src],%[pos],15\n"
+        "andi %[src],%[src],65534\n"
+        "addiu %[y],%[y],16384\n"
+        "sra %[y],%[y],15\n"
+        "addu %[a],%[a],%[y]\n"
+        "max %[a],%[a],%[low]\n"
+        "min %[a],%[a],%[high]\n"
+        "addu %[row],%[row],%[lut]\n"
+        "addu %[src],%[src],%[base]\n"
+        "addiu %[out],%[out],2\n"
+        "bne %[out],%[end],1b\n"
+        "sh %[a],-2(%[out])\n"
+        ".set pop\n"
+        : [src] "+&r"(src), [row] "+&r"(row), [out] "+&r"(out), [pos] "+&r"(position),
+          [x] "=&r"(x), [y] "=&r"(y), [z] "=&r"(z), [t] "=&r"(t),
+          [u] "=&r"(u), [v] "=&r"(v), [w] "=&r"(w), [a] "=&r"(a)
+        : [base] "r"(base), [lut] "r"(resample_table), [end] "r"(end),
+          [step] "r"(step), [low] "r"(-32768), [high] "r"(32767)
+        : "hi", "lo", "memory");
+#else
+    // Each store can feed the next source window
+    do {
+        const int16_t* in = base + (position >> 16);
+        const int16_t* tbl = resample_table[(position >> 10) & 63];
+        int32_t sample = ((in[0] * tbl[0] + 0x4000) >> 15) + ((in[1] * tbl[1] + 0x4000) >> 15) +
+                         ((in[2] * tbl[2] + 0x4000) >> 15) + ((in[3] * tbl[3] + 0x4000) >> 15);
+        *out++ = clamp16(sample);
+        position += step;
+    } while (--count > 0);
+#endif
+
+    base += position >> 16;
+    state[4] = (int16_t) position;
+    for (i = 0; i < 4; ++i) {
+        state[i] = base[i];
+    }
+    int offset = (base - initial + 4) & 7;
+    state[5] = offset ? -8 - offset : 0;
+    for (i = 0; i < 8; ++i) {
+        state[i + 8] = base[i - offset];
+    }
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_VALIDATE
 #if PSP_AUDIO_VME_BENCH
     if (sampleVme && !sRspaIsolated) {
@@ -1080,7 +1194,7 @@ void aMixImpl(uint16_t count, int16_t gain, uint16_t in_addr, uint16_t out_addr)
     }
 #endif
 #if defined(TARGET_PSP) && PSP_AUDIO_VME_BENCH
-    scalarStart = PspAudioMe_BenchReadCount();
+    scalarStart = sRspaIsolated ? 0 : PspAudioMe_BenchReadCount();
 #endif
 
     if (gain == -0x8000) {
@@ -1492,7 +1606,7 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                                                 s32 commandCount, s32 profile) {
 #else
 static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
-                                                s32 commandCount) {
+                                                s32 commandCount, PspAudioEnvelope* env) {
 #endif
     s32 i;
     s32 segmentStart;
@@ -1517,8 +1631,8 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                  ((commands[segmentEnd - 1].words.w0 >> 24) != A_SAVEBUFF));
 
 #if defined(TARGET_PSP) && PSP_AUDIO_VME
-        captureSegment = PspAudioMe_BeginEnvCapture(
-            commands + segmentStart, segmentEnd - segmentStart);
+        captureSegment = !sRspaIsolated ? PspAudioMe_BeginEnvCapture(
+            commands + segmentStart, segmentEnd - segmentStart) : 0;
 #endif
         for (i = segmentStart; i < segmentEnd; i++) {
             u32 w0 = commands[i].words.w0;
@@ -1543,6 +1657,10 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                                   sizeof(s16) + 16;
                     u32 start;
 
+                    if (sRspaIsolated) {
+                        aADPCMdecImpl((w0 >> 16) & 0xFF, (s16*) w1);
+                        break;
+                    }
                     start = PspAudioMe_BenchReadCount();
                     aADPCMdecImpl((w0 >> 16) & 0xFF, (s16*) w1);
                     PspAudioMe_BenchmarkAdpcmHandoff(
@@ -1599,6 +1717,10 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                 aEnvSetup1Impl((w0 >> 16) & 0xFF, w0 & 0xFFFF, w1 >> 16, w1 & 0xFFFF, 0, 0, 0, 0);
                 break;
             case A_ENVMIXER:
+#if defined(TARGET_PSP) && PSP_AUDIO && !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
+                if (env && PspAudioEnvelope_Mix(env, commands, i, segmentEnd, BUF_S16(0x450), BUF_S16(0x990),
+                                                rspa.vol, rspa.rate, rspa.vol_wet, rspa.rate_wet)) break;
+#endif
 #if defined(TARGET_PSP) && PSP_AUDIO_VME
                 if (captureSegment) {
                     PspAudioMe_CaptureEnvVoice(
@@ -1683,18 +1805,21 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
 }
 
 s32 PspAudioMixer_ExecuteCommandList(const Acmd* commands, s32 commandCount) {
-#if PSP_AUDIO_PROFILE
+#if defined(TARGET_PSP) && PSP_AUDIO_VME
+    // Keep diagnostic VME calls off Allegrex during Sync and fallback
+    return PspAudioMixer_ExecuteCommandListState(&sRspaStorage, commands, commandCount);
+#elif PSP_AUDIO_PROFILE
     return psp_audio_mixer_execute_command_list(commands, commandCount, false);
 #else
-    return psp_audio_mixer_execute_command_list(commands, commandCount);
+    return psp_audio_mixer_execute_command_list(commands, commandCount, NULL);
 #endif
 }
 
-s32 PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount) {
+s32 PspAudioMixer_ExecuteCommandListMe(const Acmd* commands, s32 commandCount, PspAudioEnvelope* env) {
 #if PSP_AUDIO_PROFILE
     return psp_audio_mixer_execute_command_list(commands, commandCount, true);
 #else
-    return psp_audio_mixer_execute_command_list(commands, commandCount);
+    return psp_audio_mixer_execute_command_list(commands, commandCount, env);
 #endif
 }
 
@@ -1713,7 +1838,7 @@ s32 PspAudioMixer_ExecuteCommandListState(
     result = psp_audio_mixer_execute_command_list(
         commands, commandCount, false);
 #else
-    result = psp_audio_mixer_execute_command_list(commands, commandCount);
+    result = psp_audio_mixer_execute_command_list(commands, commandCount, NULL);
 #endif
     sRspa = previous;
     sRspaIsolated = previousIsolated;

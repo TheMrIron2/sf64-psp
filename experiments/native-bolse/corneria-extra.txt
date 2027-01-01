@@ -1,0 +1,29 @@
+ast_enmy_planet_seg4_gfx_4F0
+ast_enmy_planet_seg4_gfx_58E0
+ast_enmy_planet_seg4_gfx_8A90
+aSpyEyeDL
+ast_corneria_seg6_gfx_12F00
+ast_corneria_seg6_gfx_1A660
+ast_corneria_seg6_gfx_23FF0
+aCoPoleDL
+aCoRuin1DL
+aCoRuin2DL
+aSmoke2DL coverage
+aPlFireSmokeFrame1DL coverage
+aPlFireSmokeFrame2DL coverage
+aPlFireSmokeFrame3DL coverage
+aPlFireSmokeFrame4DL coverage
+aPlFireSmokeFrame5DL coverage
+aPlFireSmokeFrame6DL coverage
+aPlFireSmokeFrame7DL coverage
+aPlFireSmokeFrame8DL coverage
+aPlFireSmokeFrame9DL coverage
+aPlFireSmokeFrame10DL coverage
+aPlFireSmokeFrame11DL coverage
+aPlFireSmokeFrame12DL coverage
+aPlFireSmokeFrame13DL coverage
+aPlFireSmokeFrame14DL coverage
+aPlFireSmokeFrame15DL coverage
+aPlFireSmokeFrame16DL coverage
+aPlFireSmokeFrame17DL coverage
+aPlFireSmokeFrame18DL coverage

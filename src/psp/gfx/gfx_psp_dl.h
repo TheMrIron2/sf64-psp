@@ -73,6 +73,9 @@ typedef struct {
     u32 originalFogVertexCopies;
 } PspGfxDlStats;
 
+// true when this presentation can call the list of the last one again
+int PspGfxDl_BeginReplayRuns(void);
+void PspGfxDl_InitRadioAtlas(void);
 int PspGfxDl_Run(const Gfx* dl, u32 taskIndex, PspGfxDlStats* outStats);
 
 #if PSP_GFX_BACKEND_GU

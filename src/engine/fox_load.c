@@ -1,5 +1,8 @@
 #include "global.h"
 #include "sf64dma.h"
+#ifdef TARGET_PSP
+#include "src/psp/renderer.h"
+#endif
 
 u8 sFillTimer = 3;
 
@@ -48,6 +51,9 @@ u8 Load_SceneFiles(Scene* scene) {
     u8 segment;
     u8 changeScene = false;
 
+#ifdef TARGET_PSP
+    PspRenderer_SceneFiles(scene);
+#endif
     if (scene->ovl.rom.start == (0, sCurrentScene.ovl.rom.start)) { // fake because D_800CBDD4 is probably 2D array
         ramPtr = ramPtr + SEGMENT_SIZE(scene->ovl.rom);
         ramPtr = ramPtr + SEGMENT_SIZE(scene->ovl.bss);

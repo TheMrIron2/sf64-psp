@@ -28,6 +28,7 @@ int sceKernelStartThread(SceUID thid, SceSize arglen, void* argp);
 
 SceUID sceKernelCreateSema(const char* name, int attr, int initVal, int maxVal, void* option);
 int sceKernelWaitSema(SceUID semaid, int signal, unsigned int* timeout);
+int sceKernelPollSema(SceUID semaid, int signal);
 int sceKernelSignalSema(SceUID semaid, int signal);
 void sceKernelExitGame(void);
 int sceKernelCpuSuspendIntr(void);
@@ -75,6 +76,7 @@ static OSMesgQueue* sViMq;
 static OSMesg sViMsg;
 static u32 sViRetraceCount = 1;
 static SceUID sViThreadId = -1;
+static SceUID sVblankSema = -1;
 #if PSP_FILE_LOG_ENABLED
 static SceUID sLogSemaId = -1;
 #endif
@@ -1781,12 +1783,25 @@ void PspPlatform_LogFrame(const char* phase, u32 frame) {
     PspPlatform_LogLine(line);
 }
 
+// clear before checking the display so a vblank after the check still counts
+void PspPlatform_ClearVblank(void) {
+    if (sVblankSema >= 0) sceKernelPollSema(sVblankSema, 1);
+}
+
+void PspPlatform_WaitVblank(void) {
+    unsigned int timeout = 34000;
+
+    if (sVblankSema < 0) sceDisplayWaitVblankStart();
+    else sceKernelWaitSema(sVblankSema, 1, &timeout);
+}
+
 static int psp_vi_thread(SceSize args, void* argp) {
     (void) args;
     (void) argp;
 
     while (!sExitRequested) {
         sceDisplayWaitVblankStart();
+        if (sVblankSema >= 0) sceKernelSignalSema(sVblankSema, 1);
         PspPlatform_PostViEvent();
     }
 
@@ -1854,6 +1869,7 @@ void PspPlatform_Init(void) {
 #endif
     PspRenderer_Init();
 
+    if (sVblankSema < 0) sVblankSema = sceKernelCreateSema("sf64_vblank", 0, 0, 1, NULL);
     if (sViThreadId < 0) {
         sViThreadId = sceKernelCreateThread("sf64_vi", psp_vi_thread, 0x12, 0x1000, 0, NULL);
         if (sViThreadId >= 0) {

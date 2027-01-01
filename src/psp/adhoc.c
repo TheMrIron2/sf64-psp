@@ -13,7 +13,15 @@
 
 #define ADHOC_PORT 6464
 #define ADHOC_PACKET_BYTES 24
-#define ADHOC_PROGRESS_BYTES 28
+#define ADHOC_PROGRESS_BYTES 32
+#define ADHOC_INPUT_BYTES 36
+#define ADHOC_INPUT_HISTORY 4
+#define ADHOC_INPUT_RING 16
+#define ADHOC_INPUT_QUEUE 8
+#define ADHOC_INPUT_LATE 3
+#define ADHOC_INPUT_SLACK_TICKS 96
+#define ADHOC_INPUT_STALE_US 500000U
+#define ADHOC_PROTOCOL 7
 #define ADHOC_WORLD_HEADER 32
 #define ADHOC_WORLD_CHUNK 1024
 #define ADHOC_WORLD_SEND_BUDGET 4
@@ -25,7 +33,7 @@
 #define ADHOC_WOULD_BLOCK 0x80410709U
 
 enum { REQUEST_STOP, REQUEST_HOST, REQUEST_SEARCH, REQUEST_JOIN, REQUEST_EXIT };
-enum { PACKET_ADVERT = 1, PACKET_JOIN, PACKET_ACCEPT, PACKET_LEAVE, PACKET_CLOSE, PACKET_REJECT, PACKET_PROGRESS, PACKET_WORLD };
+enum { PACKET_ADVERT = 1, PACKET_JOIN, PACKET_ACCEPT, PACKET_LEAVE, PACKET_CLOSE, PACKET_REJECT, PACKET_PROGRESS, PACKET_WORLD, PACKET_INPUT };
 
 typedef struct {
     unsigned serial;
@@ -39,6 +47,13 @@ typedef struct {
     u32 token;
     u32 sequence;
     u32 lastSeen;
+    u32 inputSequence;
+    u32 inputUs;
+    u32 inputRead;
+    u32 progressSent;
+    PspAdhocInput inputs[ADHOC_INPUT_QUEUE];
+    u8 inputSlack;
+    u8 playing;
 } AdhocPeer;
 
 typedef struct {
@@ -83,19 +98,23 @@ static struct {
     int stage;
     u32 frame;
     u32 sequence;
+    u8 handicapSlots, handicapReady, handicapChoices, setup, music;
 } sProgress;
 static u32 sProgressReceived;
 
-static u8 sWorldPending[PSP_ADHOC_WORLD_MAX_BYTES];
-static u8 sWorldSending[PSP_ADHOC_WORLD_MAX_BYTES];
-static u8 sWorldAssembly[PSP_ADHOC_WORLD_MAX_BYTES];
-static u8 sWorldPublished[PSP_ADHOC_WORLD_MAX_BYTES];
+static u8 sWorldPending[PSP_ADHOC_WORLD_MAX_BYTES] __attribute__((aligned(4)));
+static u8 sWorldSending[PSP_ADHOC_WORLD_MAX_BYTES] __attribute__((aligned(4)));
+static u8 sWorldAssembly[PSP_ADHOC_WORLD_MAX_BYTES] __attribute__((aligned(4)));
+static u8 sWorldPublished[PSP_ADHOC_WORLD_MAX_BYTES] __attribute__((aligned(4)));
 static int sWorldPendingBytes, sWorldSendingBytes, sWorldPublishedBytes;
 static u32 sWorldPendingSequence, sWorldSendingSequence, sWorldPublishedSequence;
 static u32 sWorldAssemblySequence, sWorldAssemblyChecksum, sWorldAssemblyMask;
 static int sWorldAssemblyBytes;
 static int sWorldOffset, sWorldPeer;
 static u32 sWorldPendingUs, sWorldQueuedUs;
+
+static PspAdhocInput sInputHistory[ADHOC_INPUT_RING];
+static u32 sInputSequence, sInputSent;
 
 static u32 adhoc_nonce(void);
 
@@ -155,8 +174,9 @@ static void adhoc_error(const char* step, int error) {
     adhoc_publish();
 }
 
-static int adhoc_send(const u8* mac, int type, u32 token, u32 sequence) {
-    u8 packet[ADHOC_PROGRESS_BYTES] = { 'S', 'F', 'A', 'L', 1 };
+// the detail byte is a seat request in a join and a slot in an accept
+static int adhoc_send_detail(const u8* mac, int type, u32 token, u32 sequence, int detail) {
+    u8 packet[ADHOC_INPUT_BYTES] = { 'S', 'F', 'A', 'L', ADHOC_PROTOCOL };
     int result, length = ADHOC_PACKET_BYTES;
 
     packet[5] = type;
@@ -165,14 +185,36 @@ static int adhoc_send(const u8* mac, int type, u32 token, u32 sequence) {
     adhoc_write_u32(packet + 8, sSession);
     adhoc_write_u32(packet + 12, token);
     adhoc_write_u32(packet + 16, sequence);
+    packet[20] = detail;
     if (type == PACKET_PROGRESS) {
         int lock = sceKernelCpuSuspendIntr();
         packet[20] = sProgress.phase;
         packet[21] = sProgress.stage;
+        if (sProgress.phase == PSP_ADHOC_HOST_HANDICAP) {
+            packet[22] = sProgress.handicapSlots | (sProgress.handicapReady << 4);
+            packet[23] = sProgress.handicapChoices;
+        } else if (sProgress.phase == PSP_ADHOC_HOST_STAGE) {
+            packet[22] = sProgress.setup;
+        }
         adhoc_write_u32(packet + 16, sProgress.sequence);
         adhoc_write_u32(packet + 24, sProgress.frame);
+        packet[28] = sProgress.music;
         sceKernelCpuResumeIntr(lock);
         length = ADHOC_PROGRESS_BYTES;
+    } else if (type == PACKET_INPUT) {
+        // repeat recent samples newest first so one lost packet drops no press
+        int i, lock = sceKernelCpuSuspendIntr();
+        adhoc_write_u32(packet + 16, sInputSequence);
+        for (i = 0; i < ADHOC_INPUT_HISTORY; i++) {
+            const PspAdhocInput* input = &sInputHistory[(sInputSequence - i) % ADHOC_INPUT_RING];
+            packet[20 + i * 4] = input->button >> 8;
+            packet[21 + i * 4] = input->button & 0xFF;
+            packet[22 + i * 4] = (u8) input->stickX;
+            packet[23 + i * 4] = (u8) input->stickY;
+        }
+        sInputSent = sInputSequence;
+        sceKernelCpuResumeIntr(lock);
+        length = ADHOC_INPUT_BYTES;
     }
     result = sceNetAdhocPdpSend(sResources.socket, (unsigned char*) mac, ADHOC_PORT,
                                packet, length, 0, 1);
@@ -183,10 +225,17 @@ static int adhoc_send(const u8* mac, int type, u32 token, u32 sequence) {
     return 1;
 }
 
+static int adhoc_send(const u8* mac, int type, u32 token, u32 sequence) {
+    return adhoc_send_detail(mac, type, token, sequence, 0);
+}
+
+// world buffers are word aligned so hash a word at a time
 static u32 adhoc_world_checksum(const u8* data, int bytes) {
+    const u32* words = (const u32*) data;
     u32 hash = 2166136261U;
     int i;
-    for (i = 0; i < bytes; i++) hash = (hash ^ data[i]) * 16777619U;
+    for (i = 0; i < bytes / 4; i++) hash = (((hash << 13) | (hash >> 19)) ^ words[i]) * 16777619U;
+    for (i *= 4; i < bytes; i++) hash = (hash ^ data[i]) * 16777619U;
     return hash;
 }
 
@@ -222,7 +271,7 @@ static void adhoc_world_send(void) {
         bytes = sWorldSendingBytes - sWorldOffset;
         if (bytes > ADHOC_WORLD_CHUNK) bytes = ADHOC_WORLD_CHUNK;
         memcpy(packet, "SFAL", 4);
-        packet[4] = 1; packet[5] = PACKET_WORLD; packet[6] = sMatchType; packet[7] = sView.roomId;
+        packet[4] = ADHOC_PROTOCOL; packet[5] = PACKET_WORLD; packet[6] = sMatchType; packet[7] = sView.roomId;
         adhoc_write_u32(packet + 8, sSession);
         adhoc_write_u32(packet + 12, sPeers[sWorldPeer].token);
         adhoc_write_u32(packet + 16, sWorldSendingSequence);
@@ -495,28 +544,66 @@ static void adhoc_begin_join(void) {
     adhoc_status(PSP_ADHOC_JOINING, "Joining host network...");
 }
 
+static void adhoc_input_packet(AdhocPeer* peer, const u8* packet, u32 now) {
+    u32 sequence = adhoc_read_u32(packet + 16);
+    s32 fresh = (s32) (sequence - peer->inputSequence);
+    int i, lock;
+    if (fresh <= 0) return;
+    if (fresh > ADHOC_INPUT_QUEUE) fresh = ADHOC_INPUT_QUEUE;
+    lock = sceKernelCpuSuspendIntr();
+    if (!peer->inputSequence) {
+        peer->inputRead = sequence - 1;
+        fresh = 1;
+    }
+    // samples older than the packet repeat its oldest one
+    for (i = 0; i < fresh; i++) {
+        const u8* sample = packet + 20 + (i < ADHOC_INPUT_HISTORY ? i : ADHOC_INPUT_HISTORY - 1) * 4;
+        PspAdhocInput* input = &peer->inputs[(sequence - i) % ADHOC_INPUT_QUEUE];
+        input->button = (sample[0] << 8) | sample[1];
+        input->stickX = (s8) sample[2];
+        input->stickY = (s8) sample[3];
+    }
+    peer->inputSequence = sequence;
+    peer->inputUs = peer->lastSeen = now;
+    sceKernelCpuResumeIntr(lock);
+}
+
 static void adhoc_host_packet(const u8* mac, const u8* packet, u32 now) {
     u32 token = adhoc_read_u32(packet + 12);
     u32 sequence = adhoc_read_u32(packet + 16);
     int i, empty = -1;
 
+    // a returning guest gets its old slot back
     for (i = 0; i < 3; i++) {
-        if (!sPeers[i].token) empty = i;
-        else if (memcmp(sPeers[i].mac, mac, 6) == 0) break;
+        if (memcmp(sPeers[i].mac, mac, 6) == 0) break;
+        if (!sPeers[i].token && empty < 0) empty = i;
+    }
+    if (packet[5] == PACKET_INPUT) {
+        if (i < 3 && sPeers[i].token == token) {
+            u32 progress = sProgress.sequence;
+            adhoc_input_packet(&sPeers[i], packet, now);
+            if (sProgress.phase >= PSP_ADHOC_HOST_HANDICAP && sPeers[i].progressSent != progress &&
+                adhoc_send(mac, PACKET_PROGRESS, token, 0)) {
+                sPeers[i].progressSent = progress;
+            }
+        }
+        return;
     }
     if (packet[5] == PACKET_LEAVE) {
         if (i < 3 && sPeers[i].token == token) sPeers[i].token = 0;
         return;
     }
     if (packet[5] != PACKET_JOIN) return;
-    if (i == 3) {
-        i = empty;
-        if (i >= 0) {
-            memcpy(sPeers[i].mac, mac, 6);
-            sPeers[i].token = token;
-            sPeers[i].sequence = sequence;
-            sPeers[i].lastSeen = now;
-        }
+    if (i == 3) i = empty;
+    if (i >= 0 && !sPeers[i].token) {
+        int lock = sceKernelCpuSuspendIntr();
+        memset(&sPeers[i], 0, sizeof(sPeers[i]));
+        memcpy(sPeers[i].mac, mac, 6);
+        sPeers[i].token = token;
+        sPeers[i].sequence = sequence;
+        sPeers[i].lastSeen = now;
+        sPeers[i].playing = packet[20];
+        sceKernelCpuResumeIntr(lock);
     }
     if (i < 0 || sPeers[i].token != token) {
         adhoc_send(mac, PACKET_REJECT, token, sequence);
@@ -525,8 +612,9 @@ static void adhoc_host_packet(const u8* mac, const u8* packet, u32 now) {
     if ((s32) (sequence - sPeers[i].sequence) > 0) {
         sPeers[i].sequence = sequence;
         sPeers[i].lastSeen = now;
+        sPeers[i].playing = packet[20];
     }
-    if (adhoc_send(mac, PACKET_ACCEPT, token, sequence))
+    if (adhoc_send_detail(mac, PACKET_ACCEPT, token, sequence, sPeers[i].playing ? i + 1 : 0))
         adhoc_send(mac, PACKET_PROGRESS, token, 0);
 }
 
@@ -534,15 +622,23 @@ static void adhoc_packet(const u8* mac, unsigned short port, const u8* packet, i
     u32 session, token, sequence;
     if (length < ADHOC_PACKET_BYTES || port != ADHOC_PORT || (mac[0] & 1) ||
         !(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) ||
-        memcmp(mac, sMac, 6) == 0 || memcmp(packet, "SFAL", 4) != 0 || packet[4] != 1 ||
-        packet[5] < PACKET_ADVERT || packet[5] > PACKET_WORLD || packet[6] != sMatchType ||
+        memcmp(mac, sMac, 6) == 0 || memcmp(packet, "SFAL", 4) != 0 || packet[4] != ADHOC_PROTOCOL ||
+        packet[5] < PACKET_ADVERT || packet[5] > PACKET_INPUT || packet[6] != sMatchType ||
         packet[7] > 99) return;
     if (packet[5] == PACKET_WORLD) {
         if (length <= ADHOC_WORLD_HEADER || length > ADHOC_WORLD_HEADER + ADHOC_WORLD_CHUNK) return;
     } else if (packet[5] == PACKET_PROGRESS) {
-        if (length != ADHOC_PROGRESS_BYTES || packet[20] > PSP_ADHOC_HOST_PAUSED ||
-            packet[21] > 2 || packet[22] || packet[23]) return;
-    } else if (length != ADHOC_PACKET_BYTES || adhoc_read_u32(packet + 20) != 0) return;
+        if (length != ADHOC_PROGRESS_BYTES || packet[20] > PSP_ADHOC_HOST_STAGE || packet[21] > 2 ||
+            (packet[20] < PSP_ADHOC_HOST_HANDICAP && packet[22]) ||
+            (packet[20] == PSP_ADHOC_HOST_STAGE && ((packet[22] & 8) || (packet[22] >> 4) > 4)) ||
+            (packet[20] != PSP_ADHOC_HOST_HANDICAP && packet[23]) ||
+            packet[29] || packet[30] || packet[31] || (packet[23] & (packet[23] >> 1) & 0x55)) return;
+    } else if (packet[5] == PACKET_INPUT) {
+        if (length != ADHOC_INPUT_BYTES) return;
+    } else {
+        int limit = packet[5] == PACKET_JOIN ? 1 : packet[5] == PACKET_ACCEPT ? 3 : 0;
+        if (length != ADHOC_PACKET_BYTES || packet[20] > limit || packet[21] || packet[22] || packet[23]) return;
+    }
     session = adhoc_read_u32(packet + 8);
     token = adhoc_read_u32(packet + 12);
     sequence = adhoc_read_u32(packet + 16);
@@ -568,6 +664,16 @@ static void adhoc_packet(const u8* mac, unsigned short port, const u8* packet, i
             sView.hostPhase = packet[20];
             sView.hostStage = packet[21];
             sView.hostFrame = adhoc_read_u32(packet + 24);
+            sView.hostMusic = packet[28];
+            if (packet[20] == PSP_ADHOC_HOST_STAGE) {
+                sView.setupStep = packet[22] & 3;
+                sView.setupStage = (packet[22] >> 2) & 1;
+                sView.setupLimit = packet[22] >> 4;
+            } else {
+                sView.handicapSlots = packet[22] & 15;
+                sView.handicapReady = packet[22] >> 4;
+                sView.handicapChoices = packet[23];
+            }
         }
         return;
     }
@@ -580,6 +686,7 @@ static void adhoc_packet(const u8* mac, unsigned short port, const u8* packet, i
         sAcceptedSequence = sequence;
         sReceived = now;
         sView.roomId = packet[7];
+        sView.slot = packet[20];
         if (sequence == sSequence) sView.rttMs = (now - sSent) / 1000;
         adhoc_status(PSP_ADHOC_CONNECTED, "Connected - waiting for host");
     }
@@ -587,12 +694,14 @@ static void adhoc_packet(const u8* mac, unsigned short port, const u8* packet, i
 
 static void adhoc_prune(u32 now) {
     int i;
-    sView.peerCount = 0;
+    sView.peerCount = sView.playerSlots = 0;
     for (i = 0; i < 3; i++) {
         if (sPeers[i].token && now - sPeers[i].lastSeen >= ADHOC_PEER_TIMEOUT_US) sPeers[i].token = 0;
-        if (sPeers[i].token) sView.peerCount++;
+        if (sPeers[i].token) {
+            sView.peerCount++;
+            if (sPeers[i].playing) sView.playerSlots |= 2 << i;
+        }
     }
-
 }
 
 static void adhoc_step(void) {
@@ -661,7 +770,7 @@ static void adhoc_step(void) {
         sStarted = now;
         sSent = now - ADHOC_INTERVAL_US;
         adhoc_status(sHost ? PSP_ADHOC_HOSTING : PSP_ADHOC_JOINING,
-                     sHost ? "Waiting for a watcher..." : "Waiting for host advertisement...");
+                     sHost ? "Waiting for a player..." : "Waiting for host advertisement...");
     } else if (group != 1) {
         adhoc_status(PSP_ADHOC_ERROR, "Ad-Hoc connection lost");
         return;
@@ -685,14 +794,16 @@ static void adhoc_step(void) {
                now - sSent >= ADHOC_INTERVAL_US) {
         sSent = now;
         sSequence++;
-        if (!adhoc_send(sTarget.mac, PACKET_JOIN, sToken, sSequence)) return;
+        if (!adhoc_send_detail(sTarget.mac, PACKET_JOIN, sToken, sSequence, 1)) return;
     }
+    if (!sHost && sView.state == PSP_ADHOC_CONNECTED && sInputSent != sInputSequence &&
+        !adhoc_send(sTarget.mac, PACKET_INPUT, sToken, 0)) return;
     if (sView.state == PSP_ADHOC_JOINING && now - sStarted >= ADHOC_JOIN_US)
         adhoc_status(PSP_ADHOC_ERROR, "The host did not respond - search again");
     if (sView.state == PSP_ADHOC_CONNECTED && now - sReceived >= ADHOC_PEER_TIMEOUT_US)
         adhoc_status(PSP_ADHOC_ERROR, "The host connection timed out");
     if (sHost && sView.state == PSP_ADHOC_HOSTING)
-        snprintf(sView.status, sizeof(sView.status), "Watchers connected: %d / 3", sView.peerCount);
+        snprintf(sView.status, sizeof(sView.status), "Guests connected: %d / 3", sView.peerCount);
     adhoc_world_send();
     lock = sceKernelCpuSuspendIntr();
     if (sHost) PspNetStats_QueueLocked(sWorldSendingSequence, sWorldPendingSequence, sWorldSendingBytes,
@@ -775,7 +886,8 @@ static int adhoc_worker(SceSize args, void* argp) {
             adhoc_step();
             PspNetStats_Service(serviceStarted);
             if (sView.state == PSP_ADHOC_ERROR) adhoc_cleanup();
-            sceKernelDelayThread(20000);
+            // seated guests need fresh pads and worlds sooner than watchers do
+            sceKernelDelayThread(sView.playerSlots || sInputSequence ? 10000 : 20000);
         }
     }
 }
@@ -804,6 +916,8 @@ static void adhoc_request(int action, int matchType, const PspAdhocRoom* room) {
     lock = sceKernelCpuSuspendIntr();
     sWorldPendingBytes = sWorldPublishedBytes = 0;
     sWorldPendingSequence = sWorldPublishedSequence = 0;
+    sInputSequence = sInputSent = 0;
+    memset(sInputHistory, 0, sizeof(sInputHistory));
     sRequest.serial++;
     sRequest.action = action;
     sRequest.matchType = matchType;
@@ -812,6 +926,8 @@ static void adhoc_request(int action, int matchType, const PspAdhocRoom* room) {
         sProgress.stage = 0;
         sProgress.frame = 0;
         sProgress.sequence = 1;
+        sProgress.handicapSlots = sProgress.handicapReady = sProgress.handicapChoices = sProgress.setup = 0;
+        sProgress.music = 0;
     }
     if (room) sRequest.room = *room;
     memset(&sPublished, 0, sizeof(sPublished));
@@ -845,12 +961,42 @@ void PspAdhoc_GetView(PspAdhocView* view) {
 
 void PspAdhoc_SetHostProgress(PspAdhocHostPhase phase, int stage, u32 frame) {
     int lock;
-    if (phase < PSP_ADHOC_HOST_LOBBY || phase > PSP_ADHOC_HOST_PAUSED || stage < 0 || stage > 2) return;
+    if (phase < PSP_ADHOC_HOST_LOBBY || phase > PSP_ADHOC_HOST_STAGE || stage < 0 || stage > 2) return;
     lock = sceKernelCpuSuspendIntr();
     if (sProgress.phase != phase || sProgress.stage != stage || sProgress.frame != frame) {
         sProgress.phase = phase;
         sProgress.stage = stage;
         sProgress.frame = frame;
+        sProgress.sequence++;
+    }
+    sceKernelCpuResumeIntr(lock);
+}
+
+void PspAdhoc_SetHostHandicap(u8 slots, u8 ready, u8 choices) {
+    int lock = sceKernelCpuSuspendIntr();
+    if (sProgress.handicapSlots != slots || sProgress.handicapReady != ready || sProgress.handicapChoices != choices) {
+        sProgress.handicapSlots = slots;
+        sProgress.handicapReady = ready;
+        sProgress.handicapChoices = choices;
+        sProgress.sequence++;
+    }
+    sceKernelCpuResumeIntr(lock);
+}
+
+void PspAdhoc_SetHostSetup(u8 step, u8 stage, u8 limit) {
+    u8 setup = (step & 3) | ((stage & 1) << 2) | (limit << 4);
+    int lock = sceKernelCpuSuspendIntr();
+    if (sProgress.setup != setup) {
+        sProgress.setup = setup;
+        sProgress.sequence++;
+    }
+    sceKernelCpuResumeIntr(lock);
+}
+
+void PspAdhoc_SetHostMusic(u8 music) {
+    int lock = sceKernelCpuSuspendIntr();
+    if (sProgress.music != music) {
+        sProgress.music = music;
         sProgress.sequence++;
     }
     sceKernelCpuResumeIntr(lock);
@@ -894,6 +1040,72 @@ int PspAdhoc_ReadWorld(void* data, int capacity, u32* sequence) {
     }
     sceKernelCpuResumeIntr(lock);
     return bytes;
+}
+
+// one sample per guest tick
+void PspAdhoc_SubmitInput(const PspAdhocInput* input) {
+    int lock = sceKernelCpuSuspendIntr();
+    if (sRequest.action == REQUEST_JOIN && sPublished.state == PSP_ADHOC_CONNECTED) {
+        if (++sInputSequence == 0) sInputSequence++;
+        sInputHistory[sInputSequence % ADHOC_INPUT_RING] = *input;
+    }
+    sceKernelCpuResumeIntr(lock);
+}
+
+u32 PspAdhoc_InputSequence(void) { return sInputSequence; }
+
+int PspAdhoc_GetInput(u32 sequence, PspAdhocInput* input) {
+    int lock, valid;
+    memset(input, 0, sizeof(*input));
+    lock = sceKernelCpuSuspendIntr();
+    valid = sequence && sInputSequence - sequence < ADHOC_INPUT_RING;
+    if (valid) *input = sInputHistory[sequence % ADHOC_INPUT_RING];
+    sceKernelCpuResumeIntr(lock);
+    return valid;
+}
+
+// one sample per tick keeps the host in step with the guest prediction
+static void adhoc_take_input(AdhocPeer* peer, PspAdhocInput* input) {
+    u32 waiting = peer->inputSequence - peer->inputRead;
+    u32 take;
+    u16 pressed = 0;
+    if (waiting > ADHOC_INPUT_QUEUE) {
+        waiting = ADHOC_INPUT_QUEUE;
+        peer->inputRead = peer->inputSequence - waiting;
+    }
+    take = waiting != 0;
+    if (waiting > ADHOC_INPUT_LATE) take = waiting - 1;
+    else if (waiting < 2) peer->inputSlack = 0;
+    else if (++peer->inputSlack >= ADHOC_INPUT_SLACK_TICKS) take = 2;
+    if (take > 1) peer->inputSlack = 0;
+    // presses in skipped samples still count
+    while (take > 1) {
+        pressed |= peer->inputs[++peer->inputRead % ADHOC_INPUT_QUEUE].button;
+        take--;
+    }
+    peer->inputRead += take;
+    *input = peer->inputs[peer->inputRead % ADHOC_INPUT_QUEUE];
+    input->button |= pressed;
+}
+
+// returns zero with a neutral pad when the slot has no recent input
+int PspAdhoc_ReadInput(int slot, PspAdhocInput* input, u32* sequence) {
+    int lock, valid = 0;
+    memset(input, 0, sizeof(*input));
+    *sequence = 0;
+    if (slot < 1 || slot > 3) return 0;
+    lock = sceKernelCpuSuspendIntr();
+    if (sRequest.action == REQUEST_HOST && sPublished.state == PSP_ADHOC_HOSTING) {
+        AdhocPeer* peer = &sPeers[slot - 1];
+        if (peer->token && peer->playing && peer->inputSequence &&
+            sceKernelGetSystemTimeLow() - peer->inputUs < ADHOC_INPUT_STALE_US) {
+            adhoc_take_input(peer, input);
+            *sequence = peer->inputRead;
+            valid = 1;
+        }
+    }
+    sceKernelCpuResumeIntr(lock);
+    return valid;
 }
 
 void PspAdhoc_Shutdown(void) {

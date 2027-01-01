@@ -3,6 +3,9 @@
 #include "context.h"
 #include "audiothread_cmd.h"
 #include "audioseq_cmd.h"
+#ifdef TARGET_PSP
+#include "src/psp/spectate.h"
+#endif
 
 static const char devstr1[] = "preload start (%d): ";
 static const char devstr2[] = "%d ";
@@ -1250,6 +1253,9 @@ void Audio_ClearBGMMute(u8 channelIndex) {
 }
 
 void Audio_PlaySfx(u32 sfxId, f32* sfxSource, u8 token, f32* freqMod, f32* volMod, s8* reverbAdd) {
+#ifdef TARGET_PSP
+    PspSpectate_OnPlaySfx(sfxId, sfxSource, token);
+#endif
     if (!sSfxBankMuted[SFX_BANK_ALT(sfxId)]) {
         SfxRequest* request = &sSfxRequests[sSfxRequestWriteIndex];
 
@@ -1304,6 +1310,11 @@ void Audio_RemoveMatchingSfxRequests(u8 aspect, SfxBankEntry* data) {
                 break;
         }
         if (found) {
+#ifdef TARGET_PSP
+            if (request->sfxId != NA_SE_NONE) {
+                PspSpectate_OnStopSfx(request->sfxId, request->source, request->token);
+            }
+#endif
             request->sfxId = NA_SE_NONE;
         }
     }
@@ -1616,6 +1627,9 @@ void Audio_StopSfxByBankAndSource(u8 bankId, f32* sfxSource) {
                 AUDIOCMD_CHANNEL_SET_IO(SEQ_PLAYER_SFX, entry->channelIndex, 0, 0);
             }
             if (entry->state != 0) {
+#ifdef TARGET_PSP
+                PspSpectate_OnStopSfx(entry->sfxId, entry->xPos, entry->token);
+#endif
                 Audio_RemoveSfxBankEntry(bankId, nextIndex);
             }
         } else {
@@ -1657,6 +1671,10 @@ void Audio_KillSfxBySourceAndId(f32* sfxSource, u32 sfxId) {
                 AUDIOCMD_CHANNEL_SET_IO(SEQ_PLAYER_SFX, sSfxBanks[bankId][next].channelIndex, 0, 0);
             }
             if (sSfxBanks[bankId][next].state != 0) {
+#ifdef TARGET_PSP
+                PspSpectate_OnStopSfx(sSfxBanks[bankId][next].sfxId, sSfxBanks[bankId][next].xPos,
+                                      sSfxBanks[bankId][next].token);
+#endif
                 Audio_RemoveSfxBankEntry(bankId, next);
             }
             next = 0xFF;
@@ -1684,6 +1702,10 @@ void Audio_KillSfxByTokenAndId(u8 token, u32 sfxId) {
                 AUDIOCMD_CHANNEL_SET_IO(SEQ_PLAYER_SFX, sSfxBanks[bankId][next].channelIndex, 0, 0);
             }
             if (sSfxBanks[bankId][next].state != 0) {
+#ifdef TARGET_PSP
+                PspSpectate_OnStopSfx(sSfxBanks[bankId][next].sfxId, sSfxBanks[bankId][next].xPos,
+                                      sSfxBanks[bankId][next].token);
+#endif
                 Audio_RemoveSfxBankEntry(bankId, next);
             }
         } else {
@@ -1710,6 +1732,10 @@ void Audio_KillSfxById(u32 sfxId) {
                 AUDIOCMD_CHANNEL_SET_IO(SEQ_PLAYER_SFX, sSfxBanks[bankId][next].channelIndex, 0, 0);
             }
             if (sSfxBanks[bankId][next].state != 0) {
+#ifdef TARGET_PSP
+                PspSpectate_OnStopSfx(sSfxBanks[bankId][next].sfxId, sSfxBanks[bankId][next].xPos,
+                                      sSfxBanks[bankId][next].token);
+#endif
                 Audio_RemoveSfxBankEntry(bankId, next);
             }
         } else {
@@ -2695,6 +2721,16 @@ void Audio_SetAudioSpec(u8 unused, u16 specParam) {
 void Audio_PlayBgm(u16 seqId) {
     SEQCMD_PLAY_SEQUENCE(SEQ_PLAYER_BGM, 1, 0, seqId);
 }
+
+#ifdef TARGET_PSP
+// the music last asked for even while it loads or after it ends
+u8 Audio_GetRequestedBgm(void) {
+    if (sActiveSequences[SEQ_PLAYER_BGM].isWaitingForFonts) {
+        return sActiveSequences[SEQ_PLAYER_BGM].startSeqCmd & 0xFF;
+    }
+    return sActiveSequences[SEQ_PLAYER_BGM].seqId & 0xFF;
+}
+#endif
 
 void Audio_InitSounds(void) {
     Audio_ResetVoicesAndPlayers();

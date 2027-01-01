@@ -1,0 +1,13 @@
+aEffectBossExplosionDL coverage
+ast_corneria_seg6_gfx_7610 opaque
+aCoWaterfallDL opaque
+aAwCockpitGlassCsDL opaque
+ast_corneria_seg6_gfx_31ED0 opaque
+ast_corneria_seg6_gfx_23420 opaque
+aCoGroundAllRangeDL opaque
+ast_corneria_seg6_gfx_168D0 opaque
+ast_corneria_seg6_gfx_BBD0 opaque
+aMeteoWarpDL opaque
+aLandmasterModelDL opaque
+aLandmasterCanonDL opaque
+D_MA_6012C00 opaque

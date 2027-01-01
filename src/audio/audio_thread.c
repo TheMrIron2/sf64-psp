@@ -103,7 +103,6 @@ SPTask* AudioThread_CreateTask(void) {
 
 #if defined(TARGET_PSP) && PSP_AUDIO
     audioMode = PspAudioMode_GetRequested();
-    PspAudioMe_Wait();
     if (!PspAudioMe_SetAsync(audioMode == PSP_AUDIO_ASYNC)) return NULL;
 #if PSP_VME
     PspPlatform_ReportAudioVmeMix();

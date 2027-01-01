@@ -1,8 +1,13 @@
 #include "global.h"
+#include "scenery360_near.h"
 #include "assets/ast_landmaster.h"
 #include "assets/ast_aquas.h"
 #include "assets/ast_great_fox.h"
 #include "assets/ast_versus.h"
+#ifdef TARGET_PSP
+#include "src/psp/frame_interpolation.h"
+#include "src/psp/spectate.h"
+#endif
 
 Vec3f sShotViewPos;
 
@@ -42,6 +47,12 @@ void PlayerShot_Initialize(PlayerShot* shot) {
     for (i = 0; i < sizeof(PlayerShot); i++, ptr++) {
         *ptr = 0;
     }
+#ifdef TARGET_PSP
+    // a watcher tracks the shots it shows by itself
+    if (!PspSpectate_IsWatching()) {
+        PspFrameInterpolation_ForgetIdentity(&shot->obj);
+    }
+#endif
 }
 
 void PlayerShot_ExplodeBomb(PlayerShot* shot) {
@@ -735,6 +746,79 @@ void PlayerShot_ApplyDamageToActor(PlayerShot* shot, Actor* actor, s32 hitIndex)
     }
 }
 
+#ifdef TARGET_PSP
+typedef struct {
+    u8 count;
+    u8 index[100];
+} ShotTargets;
+
+// each shot would otherwise read every object from slow memory to find the few in use
+static ShotTargets sShotEffects;
+static ShotTargets sShotActors;
+static ShotTargets sShotScenery;
+static ShotTargets sShotSprites;
+static bool sShotPass;
+u8 gShotTargetsStale;
+
+#define SHOT_TARGETS_LIST(list, array, bit)                      \
+    if (gShotTargetsStale & (bit)) {                             \
+        list.count = 0;                                          \
+        for (i = 0; i < ARRAY_COUNT(array); i++) {               \
+            if (array[i].obj.status != OBJ_FREE) {               \
+                list.index[list.count++] = i;                    \
+            }                                                    \
+        }                                                        \
+    }
+#define FOR_SHOT_TARGETS(n, object, array, list) \
+    for (n = 0; (n < list.count) && (object = &array[list.index[n]], true); n++)
+
+static void PlayerShot_FindTargets(void) {
+    s32 i;
+
+    // calls from outside the shot update cannot rely on the last lists
+    if (!sShotPass) {
+        gShotTargetsStale = SHOT_TARGETS_ALL;
+    }
+    if (gShotTargetsStale == 0) {
+        return;
+    }
+    SHOT_TARGETS_LIST(sShotEffects, gEffects, SHOT_TARGETS_EFFECTS)
+    SHOT_TARGETS_LIST(sShotActors, gActors, SHOT_TARGETS_ACTORS)
+    SHOT_TARGETS_LIST(sShotScenery, gScenery, SHOT_TARGETS_SCENERY)
+    SHOT_TARGETS_LIST(sShotSprites, gSprites, SHOT_TARGETS_SPRITES)
+    gShotTargetsStale = 0;
+}
+#else
+#define FOR_SHOT_TARGETS(n, object, array, list) \
+    for (n = 0, object = &array[0]; n < ARRAY_COUNT(array); n++, object++)
+#endif
+
+static bool PlayerShot_CheckPlayerHitbox(const PlayerShot* shot, const Player* player) {
+    Vec3f test;
+
+    test.x = 50.0f;
+    if (gVersusMode && (shot->sourceId < 4) &&
+        ((gLaserStrength[shot->sourceId] != LASERS_SINGLE) || (shot->obj.id == PLAYERSHOT_LOCK_ON))) {
+        test.x = 100.0f;
+    }
+    if (player->barrelRollAlpha >= 100) {
+        test.x = 150.0f;
+    }
+    if (player->form == FORM_LANDMASTER) {
+        test.x *= 2.0f;
+        test.y = test.x + 50.0f;
+    } else if (player->form == FORM_ON_FOOT) {
+        test.y = test.x + 50.0f;
+    } else {
+        test.y = test.x;
+    }
+    test.z = test.x;
+    return (player->num != shot->sourceId) &&
+           ((player->state == PLAYERSTATE_ACTIVE) || (player->state == PLAYERSTATE_DOWN)) &&
+           (fabsf(player->trueZpos - shot->obj.pos.z) < test.z) &&
+           (fabsf(player->pos.x - shot->obj.pos.x) < test.x) && (fabsf(player->pos.y - shot->obj.pos.y) < test.y);
+}
+
 void PlayerShot_CollisionCheck(PlayerShot* shot) {
     s32 i;
     s32 colResult;
@@ -752,12 +836,15 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
     bool sp60;
     Player* player;
 
+#ifdef TARGET_PSP
+    PlayerShot_FindTargets();
+#endif
     sp60 = true;
     if (shot->obj.id == PLAYERSHOT_LOCK_SEARCH) {
         sp60 = false;
     }
     if (sp60) {
-        for (i = 0, effect = &gEffects[0]; i < ARRAY_COUNT(gEffects); i++, effect++) {
+        FOR_SHOT_TARGETS(i, effect, gEffects, sShotEffects) {
             if ((effect->obj.status >= OBJ_ACTIVE) && (effect->info.unk_19 != 0) &&
                 (fabsf(shot->obj.pos.z - effect->obj.pos.z) < 200.0f) &&
                 (fabsf(shot->obj.pos.x - effect->obj.pos.x) < 100.0f) &&
@@ -769,7 +856,7 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
                 }
             }
         }
-        for (i = 0, actor = &gActors[0]; i < ARRAY_COUNT(gActors); i++, actor++) {
+        FOR_SHOT_TARGETS(i, actor, gActors, sShotActors) {
             if ((actor->obj.status >= OBJ_ACTIVE) && (actor->timer_0C2 == 0)) {
                 switch (actor->obj.id) {
                     case OBJ_ACTOR_ME_MOLAR_ROCK:
@@ -837,28 +924,7 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
         }
         if (gLevelMode == LEVELMODE_ALL_RANGE) {
             for (i = 0, player = gPlayer; i < gCamCount; i++, player++) {
-                test.x = 50.0f;
-                if (gVersusMode && (shot->sourceId < 4) &&
-                    ((gLaserStrength[shot->sourceId] != LASERS_SINGLE) || (shot->obj.id == PLAYERSHOT_LOCK_ON))) {
-                    test.x = 100.0f;
-                }
-                if (player->barrelRollAlpha >= 100) {
-                    test.x = 150.0f;
-                }
-                if (player->form == FORM_LANDMASTER) {
-                    test.x *= 2.0f;
-                    test.y = test.x + 50.0f;
-                } else if (player->form == FORM_ON_FOOT) {
-                    test.y = test.x + 50.0f;
-                } else {
-                    test.y = test.x;
-                }
-                test.z = test.x;
-                if ((i != shot->sourceId) &&
-                    ((player->state == PLAYERSTATE_ACTIVE) || (player->state == PLAYERSTATE_DOWN)) &&
-                    (fabsf(player->trueZpos - shot->obj.pos.z) < test.z) &&
-                    (fabsf(player->pos.x - shot->obj.pos.x) < test.x) &&
-                    (fabsf(player->pos.y - shot->obj.pos.y) < test.y)) {
+                if (PlayerShot_CheckPlayerHitbox(shot, player)) {
                     if (player->barrelRollAlpha >= 100) {
                         shot->obj.rot.y = player->rot.y + player->yRot_114 + 180.0f + 90.0f;
                         shot->obj.rot.x = RAND_FLOAT(360.0f);
@@ -916,7 +982,10 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
     }
 
     if ((gLevelMode == LEVELMODE_ALL_RANGE) && (shot->sourceId < 110)) {
-        for (i = 0, scenery360 = gScenery360; i < 200; i++, scenery360++) {
+        const f32 checkDist =
+            ((gCurrentLevel == LEVEL_KATINA) || (gCurrentLevel == LEVEL_SECTOR_Y)) ? 5000.0f : 2000.0f;
+
+        FOR_SCENERY360_NEAR(i, scenery360, shot->obj.pos.x, shot->obj.pos.z, checkDist) {
             if (scenery360->obj.status == OBJ_ACTIVE) {
                 if ((scenery360->obj.id == OBJ_SCENERY_AQ_CORAL_REEF_1) ||
                     (scenery360->obj.id == OBJ_SCENERY_VS_PYRAMID_2) ||
@@ -933,7 +1002,7 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
             }
         }
     } else {
-        for (i = 0, scenery = &gScenery[0]; i < ARRAY_COUNT(gScenery); i++, scenery++) {
+        FOR_SHOT_TARGETS(i, scenery, gScenery, sShotScenery) {
             if (scenery->obj.status == OBJ_ACTIVE) {
                 if ((scenery->obj.id == OBJ_SCENERY_CO_BUMP_1) || (scenery->obj.id == OBJ_SCENERY_ME_TUNNEL) ||
                     (scenery->obj.id == OBJ_SCENERY_CO_BUMP_4) || (scenery->obj.id == OBJ_SCENERY_CO_BUMP_5) ||
@@ -954,7 +1023,7 @@ void PlayerShot_CollisionCheck(PlayerShot* shot) {
         }
     }
     if (sp60) {
-        for (i = 0, sprite = &gSprites[0]; i < ARRAY_COUNT(gSprites); i++, sprite++) {
+        FOR_SHOT_TARGETS(i, sprite, gSprites, sShotSprites) {
             if (sprite->obj.status == OBJ_ACTIVE) {
                 if (sprite->obj.id != OBJ_SPRITE_TI_CACTUS) {
                     if (PlayerShot_CheckSpriteHitbox(shot, sprite)) {
@@ -1769,7 +1838,8 @@ bool PlayerShot_FindLockTarget(PlayerShot* shot) {
             actor->lockOnTimers[shot->sourceId] = 20;
             Object_PlayerSfx(gPlayer[shot->sourceId].sfxSource, NA_SE_LOCK_ON, shot->sourceId);
             for (j = 0; j < ARRAY_COUNT(gPlayerShots); j++) {
-                if (gPlayerShots[j].obj.id == PLAYERSHOT_LOCK_SEARCH) {
+                if (gPlayerShots[j].obj.id == PLAYERSHOT_LOCK_SEARCH &&
+                    (!gVersusMode || gPlayerShots[j].sourceId == shot->sourceId)) {
                     Object_Kill(&gPlayerShots[j].obj, gPlayerShots[j].sfxSource);
                 }
             }
@@ -1786,12 +1856,18 @@ bool PlayerShot_FindLockTarget(PlayerShot* shot) {
                 (fabsf(shot->obj.pos.x - player->pos.x) <= lockRange) &&
                 (fabsf(shot->obj.pos.y - player->pos.y) <= lockRange) &&
                 (fabsf(shot->obj.pos.z - player->trueZpos) <= lockRange)) {
+#ifdef TARGET_PSP
+                if (!Display_IsPlayerLockVisible(&gPlayer[shot->sourceId], player)) {
+                    continue;
+                }
+#endif
                 gVsLockOnTimers[0][shot->sourceId] = gVsLockOnTimers[1][shot->sourceId] =
                     gVsLockOnTimers[2][shot->sourceId] = gVsLockOnTimers[3][shot->sourceId] = 0;
                 gVsLockOnTimers[i][shot->sourceId] = 20;
                 Object_PlayerSfx(gPlayer[shot->sourceId].sfxSource, NA_SE_LOCK_ON, shot->sourceId);
                 for (j = 0; j < ARRAY_COUNT(gPlayerShots); j++) {
-                    if (gPlayerShots[j].obj.id == PLAYERSHOT_LOCK_SEARCH) {
+                    if (gPlayerShots[j].obj.id == PLAYERSHOT_LOCK_SEARCH &&
+                        gPlayerShots[j].sourceId == shot->sourceId) {
                         Object_Kill(&gPlayerShots[j].obj, gPlayerShots[j].sfxSource);
                     }
                 }
@@ -2145,18 +2221,95 @@ void PlayerShot_UpdateBomb(PlayerShot* shot) {
 
 Vec3f sLockOnPos = { 0.0f, 0.0f, 0.0f };
 
-void PlayerShot_UpdateLockOnShot(PlayerShot* shot) {
+static void PlayerShot_SteerLockOnShot(PlayerShot* shot) {
     s32 i;
     s32 var_a3;
     f32 sp6C;
     f32 sp68;
     f32 sp64;
-    f32 sp60;
     f32 sp5C;
     f32 sp58;
     Actor* actor;
     Player* player;
 
+    var_a3 = 0;
+    if (shot->unk_60 == 0) {
+        for (i = 0, actor = &gActors[0]; i < ARRAY_COUNT(gActors); i++, actor++) {
+            if ((actor->obj.status == OBJ_ACTIVE) && (actor->info.targetOffset != 0.0f) &&
+                (actor->lockOnTimers[shot->sourceId] != 0)) {
+                var_a3 = 1;
+                actor->lockOnTimers[shot->sourceId] = 2;
+                sLockOnPos = actor->obj.pos;
+                sLockOnPos.y += actor->info.targetOffset;
+            }
+        }
+
+        for (i = 0, player = &gPlayer[0]; i < gCamCount; i++, player++) {
+            if (((player->state == PLAYERSTATE_ACTIVE) || (player->state == PLAYERSTATE_U_TURN)) &&
+                (gVsLockOnTimers[i][shot->sourceId] != 0)) {
+                var_a3 = 1;
+                gVsLockOnTimers[i][shot->sourceId] = 2;
+                sLockOnPos.x = player->pos.x;
+                if (player->form == FORM_ARWING) {
+                    sLockOnPos.y = player->pos.y;
+                } else {
+                    sLockOnPos.y = player->pos.y + 30.0f;
+                }
+                sLockOnPos.z = player->trueZpos;
+            }
+        }
+
+        if (var_a3 != 0) {
+            sp6C = shot->obj.pos.x - sLockOnPos.x;
+            sp68 = shot->obj.pos.y - sLockOnPos.y;
+            sp64 = shot->obj.pos.z - sLockOnPos.z;
+            sp58 = Math_RadToDeg(Math_Atan2F(sp6C, sp64));
+            sp5C = Math_RadToDeg(-Math_Atan2F(sp68, sqrtf(SQ(sp6C) + SQ(sp64))));
+            if (shot->vec_2C.y >= 360.0f) {
+                shot->vec_2C.y -= 360.0f;
+            }
+            if (shot->vec_2C.y < 0.0f) {
+                shot->vec_2C.y += 360.0f;
+            }
+            if (shot->vec_2C.x >= 360.0f) {
+                shot->vec_2C.x -= 360.0f;
+            }
+            if (shot->vec_2C.x < 0.0f) {
+                shot->vec_2C.x += 360.0f;
+            }
+            Math_SmoothStepToAngle(&shot->vec_2C.y, sp58, 1.0f, shot->unk_50, 0.0f);
+            Math_SmoothStepToAngle(&shot->vec_2C.x, sp5C, 1.0f, shot->unk_50, 0.0f);
+            shot->timer = 30;
+        } else {
+            shot->unk_60 = 1;
+        }
+    }
+
+    Math_SmoothStepToF(&shot->unk_50, 360.0f, 1.0f, 3.0f, 0.f);
+    if (shot->unk_60 != 0) {
+        Math_SmoothStepToF(&shot->unk_54, 169.0f, 1.0f, 13.0f, 0.f);
+    } else {
+        Math_SmoothStepToF(&shot->unk_54, 91.0f, 1.0f, 7.7999997f, 0.f);
+    }
+
+    if (!((gPlayer[shot->sourceId].form == FORM_LANDMASTER) && (shot->unk_60 != 0))) {
+        Vec3f sp44;
+        Vec3f sp38;
+
+        shot->obj.rot.y = shot->vec_2C.y;
+        shot->obj.rot.x = shot->vec_2C.x;
+        Matrix_RotateY(gCalcMatrix, shot->obj.rot.y * M_DTOR, MTXF_NEW);
+        Matrix_RotateX(gCalcMatrix, shot->obj.rot.x * M_DTOR, MTXF_APPLY);
+        sp44.x = sp44.y = 0.0f;
+        sp44.z = -(shot->unk_54 + 40.0f);
+        Matrix_MultVec3f(gCalcMatrix, &sp44, &sp38);
+        shot->vel.x = sp38.x;
+        shot->vel.y = sp38.y;
+        shot->vel.z = sp38.z;
+    }
+}
+
+void PlayerShot_UpdateLockOnShot(PlayerShot* shot) {
     if ((shot->obj.pos.y < gGroundHeight) || (shot->timer == 1)) {
         if ((gGroundSurface == SURFACE_WATER) && (shot->obj.pos.y < gGroundHeight)) {
             shot->unk_48 = 10.0f;
@@ -2170,82 +2323,7 @@ void PlayerShot_UpdateLockOnShot(PlayerShot* shot) {
         }
         PlayerShot_Impact(shot);
     } else {
-        var_a3 = 0;
-        if (shot->unk_60 == 0) {
-            for (i = 0, actor = &gActors[0]; i < ARRAY_COUNT(gActors); i++, actor++) {
-                if ((actor->obj.status == OBJ_ACTIVE) && (actor->info.targetOffset != 0.0f) &&
-                    (actor->lockOnTimers[shot->sourceId] != 0)) {
-                    var_a3 = 1;
-                    actor->lockOnTimers[shot->sourceId] = 2;
-                    sLockOnPos = actor->obj.pos;
-                    sLockOnPos.y += actor->info.targetOffset;
-                }
-            }
-
-            for (i = 0, player = &gPlayer[0]; i < gCamCount; i++, player++) {
-                if (((player->state == PLAYERSTATE_ACTIVE) || (player->state == PLAYERSTATE_U_TURN)) &&
-                    (gVsLockOnTimers[i][shot->sourceId] != 0)) {
-                    var_a3 = 1;
-                    gVsLockOnTimers[i][shot->sourceId] = 2;
-                    sLockOnPos.x = player->pos.x;
-                    if (player->form == FORM_ARWING) {
-                        sLockOnPos.y = player->pos.y;
-                    } else {
-                        sLockOnPos.y = player->pos.y + 30.0f;
-                    }
-                    sLockOnPos.z = player->trueZpos;
-                }
-            }
-
-            if (var_a3 != 0) {
-                sp6C = shot->obj.pos.x - sLockOnPos.x;
-                sp68 = shot->obj.pos.y - sLockOnPos.y;
-                sp64 = shot->obj.pos.z - sLockOnPos.z;
-                sp58 = Math_RadToDeg(Math_Atan2F(sp6C, sp64));
-                sp5C = Math_RadToDeg(-Math_Atan2F(sp68, sqrtf(SQ(sp6C) + SQ(sp64))));
-                if (shot->vec_2C.y >= 360.0f) {
-                    shot->vec_2C.y -= 360.0f;
-                }
-                if (shot->vec_2C.y < 0.0f) {
-                    shot->vec_2C.y += 360.0f;
-                }
-                if (shot->vec_2C.x >= 360.0f) {
-                    shot->vec_2C.x -= 360.0f;
-                }
-                if (shot->vec_2C.x < 0.0f) {
-                    shot->vec_2C.x += 360.0f;
-                }
-                Math_SmoothStepToAngle(&shot->vec_2C.y, sp58, 1.0f, shot->unk_50, 0.0f);
-                Math_SmoothStepToAngle(&shot->vec_2C.x, sp5C, 1.0f, shot->unk_50, 0.0f);
-                shot->timer = 30;
-            } else {
-                shot->unk_60 = 1;
-            }
-        }
-
-        Math_SmoothStepToF(&shot->unk_50, 360.0f, 1.0f, 3.0f, 0.f);
-        if (shot->unk_60 != 0) {
-            Math_SmoothStepToF(&shot->unk_54, 169.0f, 1.0f, 13.0f, 0.f);
-        } else {
-            Math_SmoothStepToF(&shot->unk_54, 91.0f, 1.0f, 7.7999997f, 0.f);
-        }
-
-        if (!((gPlayer[shot->sourceId].form == FORM_LANDMASTER) && (shot->unk_60 != 0))) {
-            Vec3f sp44;
-            Vec3f sp38;
-
-            shot->obj.rot.y = shot->vec_2C.y;
-            shot->obj.rot.x = shot->vec_2C.x;
-            Matrix_RotateY(gCalcMatrix, shot->obj.rot.y * M_DTOR, MTXF_NEW);
-            Matrix_RotateX(gCalcMatrix, shot->obj.rot.x * M_DTOR, MTXF_APPLY);
-            sp44.x = sp44.y = 0.0f;
-            sp44.z = -(shot->unk_54 + 40.0f);
-            Matrix_MultVec3f(gCalcMatrix, &sp44, &sp38);
-            shot->vel.x = sp38.x;
-            shot->vel.y = sp38.y;
-            shot->vel.z = sp38.z;
-        }
-
+        PlayerShot_SteerLockOnShot(shot);
         PlayerShot_CollisionCheck(shot);
         gLight3x = shot->obj.pos.x;
         gLight3y = shot->obj.pos.y;
@@ -2335,6 +2413,129 @@ void PlayerShot_UpdateShot(PlayerShot* shot, s32 index) {
     }
 }
 
+static s32 PlayerShot_GetTicks(const PlayerShot* shot) {
+    switch (shot->obj.id) {
+        case PLAYERSHOT_GFOX_LASER:
+            return 4;
+
+        case PLAYERSHOT_SINGLE_LASER:
+        case PLAYERSHOT_TWIN_LASER:
+            return ((shot->unk_58 == 0) || (gPlayer[0].state == PLAYERSTATE_LEVEL_INTRO)) ? 4 : 3;
+
+        case PLAYERSHOT_TANK:
+            return 2;
+    }
+    return 1;
+}
+
+#ifdef TARGET_PSP
+// a guest flies all its shots and the blast of its bomb
+bool PlayerShot_IsPredicted(const PlayerShot* shot, s32 slot) {
+    return (shot->obj.status == SHOT_ACTIVE) && (shot->sourceId == slot) &&
+           ((shot->obj.id <= PLAYERSHOT_TWIN_LASER) || (shot->obj.id == PLAYERSHOT_TANK) ||
+            (shot->obj.id == PLAYERSHOT_ON_FOOT) || (shot->obj.id == PLAYERSHOT_BOMB) ||
+            ((shot->obj.id == PLAYERSHOT_LOCK_ON) && (shot->scale <= 1.5f)));
+}
+
+static bool PlayerShot_IsTouchingPlayer(const PlayerShot* shot) {
+    s32 i;
+
+    for (i = 0; i < gCamCount; i++) {
+        if (PlayerShot_CheckPlayerHitbox(shot, &gPlayer[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// a shot with this mark waits at its point of impact until the host decides
+#define SHOT_WAITS_FOR_HOST 2
+
+static void PlayerShot_PredictLockOn(PlayerShot* shot) {
+    if (shot->unk_60 == SHOT_WAITS_FOR_HOST) {
+        return;
+    }
+    shot->obj.pos.x += shot->vel.x;
+    shot->obj.pos.y += shot->vel.y;
+    shot->obj.pos.z += shot->vel.z;
+    if ((shot->obj.pos.y >= gGroundHeight) && (shot->timer > 1)) {
+        PlayerShot_SteerLockOnShot(shot);
+        if (!PlayerShot_IsTouchingPlayer(shot)) {
+            return;
+        }
+    }
+    shot->unk_60 = SHOT_WAITS_FOR_HOST;
+}
+
+static void PlayerShot_PredictBomb(PlayerShot* shot) {
+    if (shot->unk_5C != 0) {
+        shot->obj.rot.y += 1.0f;
+        Math_SmoothStepToF(&shot->scale, shot->unk_48, 0.05f, 1.5f, 0.001f);
+        if (shot->timer == 0) {
+            shot->unk_58 -= 8;
+            if (shot->unk_58 < 0) {
+                shot->obj.status = SHOT_FREE;
+            }
+        }
+        return;
+    }
+    if (shot->unk_60 != SHOT_WAITS_FOR_HOST) {
+        shot->obj.pos.x += shot->vel.x;
+        shot->obj.pos.y += shot->vel.y;
+        shot->obj.pos.z += shot->vel.z;
+    }
+    // the blast is drawn at once and only the host deals its damage
+    if ((shot->timer == 0) || ((shot->obj.pos.y < gGroundHeight) && (gGroundType != GROUND_4)) ||
+        ((shot->timer < 25) && (gControllerPress[shot->sourceId].button & gBombButton[shot->sourceId]))) {
+        shot->vel.x = shot->vel.y = shot->vel.z = shot->obj.rot.x = shot->obj.rot.y = shot->obj.rot.z = 0.0f;
+        shot->scale = 1.0f;
+        shot->unk_5C = 1;
+        shot->timer = 30;
+        shot->unk_58 = 150;
+    } else if ((gPlayer[shot->sourceId].form == FORM_LANDMASTER) || (gPlayer[shot->sourceId].form == FORM_ON_FOOT)) {
+        shot->vel.y -= 1.0f;
+        Math_SmoothStepToF(&shot->obj.rot.x, -90.0f, 0.05f, 1.0f, 0.0f);
+    }
+    if ((shot->unk_5C == 0) && PlayerShot_IsTouchingPlayer(shot)) {
+        shot->unk_60 = SHOT_WAITS_FOR_HOST;
+    }
+}
+
+// moves the shots of a guest for one tick and hides those that look like a hit
+// the host still decides every hit and its next snapshot corrects a wrong guess
+void PlayerShot_Predict(s32 slot) {
+    PlayerShot* shot;
+    s32 ticks;
+    s32 i;
+
+    for (i = 0, shot = gPlayerShots; i < ARRAY_COUNT(gPlayerShots); i++, shot++) {
+        if (!PlayerShot_IsPredicted(shot, slot)) {
+            continue;
+        }
+        ticks = PlayerShot_GetTicks(shot);
+        while ((ticks-- > 0) && (shot->obj.status == SHOT_ACTIVE)) {
+            if (shot->timer > 0) {
+                shot->timer--;
+            }
+            if (shot->obj.id == PLAYERSHOT_BOMB) {
+                PlayerShot_PredictBomb(shot);
+                continue;
+            }
+            if (shot->obj.id == PLAYERSHOT_LOCK_ON) {
+                PlayerShot_PredictLockOn(shot);
+                continue;
+            }
+            shot->obj.pos.x += shot->vel.x;
+            shot->obj.pos.y += shot->vel.y;
+            shot->obj.pos.z += shot->vel.z;
+            if ((shot->timer == 0) || (shot->obj.pos.y < gGroundHeight) || PlayerShot_IsTouchingPlayer(shot)) {
+                shot->obj.status = SHOT_FREE;
+            }
+        }
+    }
+}
+#endif
+
 void PlayerShot_Update(PlayerShot* shot) {
     s32 i;
     s32 ticks;
@@ -2344,26 +2545,7 @@ void PlayerShot_Update(PlayerShot* shot) {
             break;
 
         case SHOT_ACTIVE:
-            ticks = 1;
-            switch (shot->obj.id) {
-                case PLAYERSHOT_GFOX_LASER:
-                    ticks = 4;
-                    break;
-
-                case PLAYERSHOT_SINGLE_LASER:
-                case PLAYERSHOT_TWIN_LASER:
-                    if ((shot->unk_58 == 0) || (gPlayer[0].state == PLAYERSTATE_LEVEL_INTRO)) {
-                        ticks = 4;
-                    } else {
-                        ticks = 3;
-                    }
-                    break;
-
-                case PLAYERSHOT_TANK:
-                    ticks = 2;
-                    break;
-            }
-
+            ticks = PlayerShot_GetTicks(shot);
             for (i = 0; i < ticks && (shot->obj.status == SHOT_ACTIVE); i++) {
                 if (shot->timer > 0) {
                     shot->timer--;
@@ -2384,10 +2566,17 @@ void PlayerShot_Update(PlayerShot* shot) {
 void PlayerShot_UpdateAll(void) {
     s32 i;
 
+#ifdef TARGET_PSP
+    gShotTargetsStale = SHOT_TARGETS_ALL;
+    sShotPass = true;
+#endif
     for (i = 0; i < ARRAY_COUNT(gPlayerShots); i++) {
         gPlayerShots[i].index = i;
         PlayerShot_Update(&gPlayerShots[i]);
     }
+#ifdef TARGET_PSP
+    sShotPass = false;
+#endif
 }
 
 void PlayerShot_DrawAll(void) {
@@ -2398,6 +2587,9 @@ void PlayerShot_DrawAll(void) {
         if (gPlayerShots[i].obj.status != SHOT_FREE) {
             if (!((gReflectY < 0) && (gPlayerShots[i].obj.rot.x < -10.0f))) {
                 Matrix_Push(&gGfxMatrix);
+#ifdef TARGET_PSP
+                PspFrameInterpolation_SetMatrixIdentity(&gPlayerShots[i].obj);
+#endif
                 PlayerShot_Draw(&gPlayerShots[i]);
                 Matrix_Pop(&gGfxMatrix);
             }
@@ -2406,4 +2598,7 @@ void PlayerShot_DrawAll(void) {
             }
         }
     }
+#ifdef TARGET_PSP
+    PspFrameInterpolation_SetMatrixIdentity(NULL);
+#endif
 }

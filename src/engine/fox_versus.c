@@ -5,6 +5,7 @@
 #include "assets/ast_text.h"
 #include "assets/ast_versus.h"
 #ifdef TARGET_PSP
+#include "src/psp/button_prompts.h"
 #include "src/psp/display.h"
 #include "src/psp/platform.h"
 #include "src/psp/renderer.h"
@@ -70,6 +71,36 @@ s32 D_800D4A94 = 0;
 s32 D_800D4A98 = 0;
 bool sStartVsHurryBgm = false;
 bool sVsHurryBgmPlaying = false;
+
+#ifdef TARGET_PSP
+void Versus_GetResults(PspVersusResults* results) {
+    results->bannerX = D_801787C0;
+    results->bannerScale = D_801787C8;
+    results->upperPanelScale = D_801787CC;
+    results->lowerPanelScale = D_801787D0;
+    results->menuAlpha = D_801787AC;
+    results->pointsShown = D_801787B8;
+    memcpy(results->scoresShown, D_80178838, sizeof(results->scoresShown));
+    results->totalScore = D_800D4A94;
+    results->scoreFlash = D_800D4A98 & 0x20;
+    results->menuOption = sVsMatchMenuOption;
+    results->wipeFrame = D_80178830;
+}
+
+void Versus_ApplyResults(const PspVersusResults* results) {
+    D_801787C0 = results->bannerX;
+    D_801787C8 = results->bannerScale;
+    D_801787CC = results->upperPanelScale;
+    D_801787D0 = results->lowerPanelScale;
+    D_801787AC = results->menuAlpha;
+    D_801787B8 = results->pointsShown;
+    memcpy(D_80178838, results->scoresShown, sizeof(results->scoresShown));
+    D_800D4A94 = results->totalScore;
+    D_800D4A98 = results->scoreFlash;
+    sVsMatchMenuOption = results->menuOption;
+    D_80178830 = results->wipeFrame;
+}
+#endif
 
 void Versus_Exit(void) {
     s32 i;
@@ -459,6 +490,17 @@ s32 Versus_DrawCountdown(f32 xPos, f32 yPos, s32* countdown) {
     return 0;
 }
 
+static s32 Versus_ReadFormChoice(u16 buttons) {
+#ifdef TARGET_PSP
+    if (buttons & U_JPAD) return 1;
+    if (buttons & L_JPAD) return sUnlockLandmaster ? 2 : 0;
+    if (buttons & R_JPAD) return sUnlockOnFoot ? 3 : 0;
+#endif
+    if (sUnlockLandmaster && (buttons & B_BUTTON)) return 2;
+    if (sUnlockOnFoot && (buttons & (L_CBUTTONS | D_CBUTTONS | U_CBUTTONS | R_CBUTTONS))) return 3;
+    return (buttons & A_BUTTON) ? 1 : 0;
+}
+
 s32 Versus_SelectStartingForm(void) {
     s32 i;
     s32 ret = 0;
@@ -493,21 +535,11 @@ s32 Versus_SelectStartingForm(void) {
             sPlayerRespawnTimer[i]--;
         }
 
-        if (sUnlockLandmaster && (sPlayerFormOption[i] == 0) && (gControllerPress[i].button & B_BUTTON)) {
-            AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
-            sPlayerFormOption[i] = 2;
-        }
-
-        if (sUnlockOnFoot && (sPlayerFormOption[i] == 0) &&
-            ((gControllerPress[i].button & L_CBUTTONS) || (gControllerPress[i].button & D_CBUTTONS) ||
-             (gControllerPress[i].button & U_CBUTTONS) || (gControllerPress[i].button & R_CBUTTONS))) {
-            AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
-            sPlayerFormOption[i] = 3;
-        }
-
-        if ((sPlayerFormOption[i] == 0) && (gControllerPress[i].button & A_BUTTON)) {
-            AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
-            sPlayerFormOption[i] = 1;
+        if (sPlayerFormOption[i] == 0) {
+            sPlayerFormOption[i] = Versus_ReadFormChoice(gControllerPress[i].button);
+            if (sPlayerFormOption[i] != 0) {
+                AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
+            }
         }
 
         if (sPlayerFormOption[i] != 0) {
@@ -536,6 +568,13 @@ void func_versus_800BE924(s32 index) {
     f32 D_800D4B90[] = { 40.0f, 200.0f, 40.0f, 200.0f };
     f32 D_800D4BA0[] = { 20.0f, 20.0f, 140.0f, 140.0f };
 
+#ifdef TARGET_PSP
+    if (PspSpectate_FullViewSlot() == index) {
+        D_800D4B90[index] = 120.0f;
+        D_800D4BA0[index] = 80.0f;
+    }
+#endif
+
     RCP_SetupDL(&gMasterDisp, SETUPDL_78);
 
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
@@ -545,9 +584,19 @@ void func_versus_800BE924(s32 index) {
     if (sUnlockLandmaster && sUnlockOnFoot) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_78);
         gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+#ifdef TARGET_PSP
+        gDPSetTextureLUT(gMasterDisp++, G_TT_NONE);
+        PspButtonPrompt_Draw(&gMasterDisp, PSP_BUTTON_PROMPT_DPAD_UP, D_800D4B90[index] + 15.0f,
+                             D_800D4BA0[index] + 22.0f);
+        PspButtonPrompt_Draw(&gMasterDisp, PSP_BUTTON_PROMPT_DPAD_LEFT, D_800D4B90[index] + 15.0f,
+                             D_800D4BA0[index] + 40.0f);
+        PspButtonPrompt_Draw(&gMasterDisp, PSP_BUTTON_PROMPT_DPAD_RIGHT, D_800D4B90[index] + 15.0f,
+                             D_800D4BA0[index] + 58.0f);
+#else
         func_versus_800BD248(D_800D4B90[index] + 15.0f, D_800D4BA0[index] + 22.0f);
         func_versus_800BD2A0(D_800D4B90[index] + 15.0f, D_800D4BA0[index] + 40.0f);
         func_versus_800BD2F8(D_800D4B90[index] + 15.0f, D_800D4BA0[index] + 58.0f);
+#endif
 
         RCP_SetupDL(&gMasterDisp, SETUPDL_76);
         func_versus_800BD164(D_800D4B90[index] + 43.0f, D_800D4BA0[index] + 22.0f);
@@ -575,6 +624,13 @@ void func_versus_800BECA8(s32 index) {
     f32 D_800D4BB0[] = { 40.0f, 200.0f, 40.0f, 200.0f };
     f32 D_800D4BC0[] = { 40.0f, 40.0f, 160.0f, 160.0f };
 
+#ifdef TARGET_PSP
+    if (PspSpectate_FullViewSlot() == index) {
+        D_800D4BB0[index] = 120.0f;
+        D_800D4BC0[index] = 100.0f;
+    }
+#endif
+
     RCP_SetupDL(&gMasterDisp, SETUPDL_76);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 30, 0, 255);
     func_versus_800BC88C(D_800D4BB0[index], D_800D4BC0[index], 1.0f);
@@ -594,7 +650,10 @@ void func_versus_800BED78(void) {
 
 s32 func_versus_800BEDDC(void) {
     s32 i;
-    s32 var_s4 = 0;
+    s32 fullView = -1;
+#ifdef TARGET_PSP
+    fullView = PspSpectate_FullViewSlot();
+#endif
 
     if (!sUnlockLandmaster && !sUnlockOnFoot || (gVersusStage == VS_STAGE_SECTOR_Z)) {
         func_versus_800BED78();
@@ -602,7 +661,17 @@ s32 func_versus_800BEDDC(void) {
     }
 
     for (i = 0; i < 4; i++) {
-        if (gPlayerInactive[i]) {
+        if (!gPlayerInactive[i] && sPlayerFormOption[i] == 0) {
+            break;
+        }
+    }
+    if (i == 4 && sVsPlayerCount != 0) {
+        func_versus_800BED78();
+        return 0;
+    }
+
+    for (i = 0; i < 4; i++) {
+        if (gPlayerInactive[i] || (fullView >= 0 && i != fullView)) {
             continue;
         }
 
@@ -610,13 +679,6 @@ s32 func_versus_800BEDDC(void) {
             func_versus_800BE924(i);
         } else {
             func_versus_800BECA8(i);
-        }
-
-        if (sPlayerFormOption[i] != 0) {
-            var_s4++;
-            if (var_s4 == sVsPlayerCount) {
-                func_versus_800BED78();
-            }
         }
     }
 
@@ -729,18 +791,8 @@ s32 Versus_UpdatePlayerStatus(void) {
                 sPlayerRespawnTimer[i]--;
             }
 
-            if (sUnlockLandmaster && (sPlayerFormOption[i] == 0) && (gControllerPress[i].button & B_BUTTON)) {
-                sPlayerFormOption[i] = 2;
-            }
-
-            if (sUnlockOnFoot && (sPlayerFormOption[i] == 0) &&
-                ((gControllerPress[i].button & L_CBUTTONS) || (gControllerPress[i].button & D_CBUTTONS) ||
-                 (gControllerPress[i].button & U_CBUTTONS) || (gControllerPress[i].button & R_CBUTTONS))) {
-                sPlayerFormOption[i] = 3;
-            }
-
-            if ((sPlayerFormOption[i] == 0) && (gControllerPress[i].button & A_BUTTON)) {
-                sPlayerFormOption[i] = 1;
+            if (sPlayerFormOption[i] == 0) {
+                sPlayerFormOption[i] = Versus_ReadFormChoice(gControllerPress[i].button);
             }
 
             if ((!sUnlockLandmaster && !sUnlockOnFoot) || (gVersusStage == VS_STAGE_SECTOR_Z)) {
@@ -795,7 +847,10 @@ s32 func_versus_800BF59C(void) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_78);
 
         if (fullView >= 0) {
-            if (gPlayerInactive[i] || gPlayer[i].state == PLAYERSTATE_VS_STANDBY) {
+            if (!gPlayerInactive[i] && D_80178850[i] && (gVsMatchType != VS_MATCH_BATTLE) &&
+                (sUnlockLandmaster || sUnlockOnFoot)) {
+                func_versus_800BE924(i);
+            } else if (gPlayerInactive[i] || gPlayer[i].state == PLAYERSTATE_VS_STANDBY) {
 #ifdef TARGET_PSP
                 Versus_PspHudBegin(4, 300, 228, N64PSP_HUD_RIGHT | N64PSP_HUD_BOTTOM);
 #endif
@@ -1147,7 +1202,7 @@ s32 func_versus_800C04DC(f32 xPos, f32 scale, s32 arg2) {
 
         gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
         HUD_Number_Draw(x + 18.0f, y + 16.0f, D_800D4A94, 1.0f, 0, 9999);
-    } else {
+    } else if (scale > 0.0f) {
         if (arg2 < 4) {
             RCP_SetupDL(&gMasterDisp, SETUPDL_78);
             gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
@@ -1177,6 +1232,10 @@ s32 Versus_GetMenuInput(void) {
     for (i = 0; i < 4; i++) {
         if (gControllerPlugged[i] == true) {
             stick_y = gControllerPress[i].stick_y;
+#ifdef TARGET_PSP
+            if (gControllerHold[i].button & U_JPAD) stick_y = 80;
+            if (gControllerHold[i].button & D_JPAD) stick_y = -80;
+#endif
             if (stick_y != 0) {
                 break;
             }
@@ -1223,8 +1282,12 @@ bool func_versus_800C08D0(void) {
 void func_versus_800C0970(f32 yScale1, f32 yScale2) {
     RCP_SetupDL(&gMasterDisp, SETUPDL_78);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 0, 0, 0, 255);
-    func_versus_800BCFFC(98.0f, 72.0f, 5.19f, yScale1);
-    func_versus_800BCFFC(98.0f, 152.0f, 5.19f, yScale2);
+    if (yScale1 > 0.0f) {
+        func_versus_800BCFFC(98.0f, 72.0f, 5.19f, yScale1);
+    }
+    if (yScale2 > 0.0f) {
+        func_versus_800BCFFC(98.0f, 152.0f, 5.19f, yScale2);
+    }
 }
 
 s32 Versus_UpdateMenuOptions(void) {
@@ -1359,7 +1422,7 @@ s32 func_versus_800C0E78(void) {
     };
 
     for (i = 0; i < 4; i++) {
-        if (gControllerPlugged[i] == true) {
+        if (!gPlayerInactive[i]) {
             RCP_SetupDL(&gMasterDisp, SETUPDL_83);
             gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 0, 255);
             Graphics_DisplaySmallText(D_800D4C90[i], D_800D4CA4[i], 1.0f, 1.0f, D_800D4C80[i]);
@@ -1396,6 +1459,12 @@ s32 func_versus_800C1138(s32 max, s32 arg1) {
     s32 i;
     s32 j;
 
+    if (arg1 < 0 || arg1 >= 4) {
+        return 0;
+    }
+#ifdef TARGET_PSP
+    if (PspSpectate_FullViewSlot() >= 0) D_800D4CB8[arg1] = 160.0f - max * 4.5f;
+#endif
     for (i = 0; i < max; i++) {
         RCP_SetupDL(&gMasterDisp, SETUPDL_77);
         j = gVsKills[arg1][i];
@@ -1421,6 +1490,8 @@ void Versus_InitMatch(void) {
 
     D_801787CC = 0.0f;
     D_801787D0 = 0.0f;
+    D_800D4A94 = 0;
+    memset(D_80178838, 0, sizeof(D_80178838));
     D_801787AC = 255.0f;
     D_801787B0 = 0.0f;
     gNextVsViewScale = 0.5f;
@@ -1453,6 +1524,10 @@ void Versus_InitMatch(void) {
     for (i = 0; i < 4; i++) { sPlayerRespawnTimer[i] = 150; }
     // clang-format on
 
+#ifdef TARGET_PSP
+    sUnlockLandmaster = true;
+    sUnlockOnFoot = true;
+#else
     if (gSaveFile.save.data.planet[SAVE_SLOT_VENOM_2].normalClear == 1) {
         sUnlockLandmaster = true;
     } else {
@@ -1465,11 +1540,13 @@ void Versus_InitMatch(void) {
         sUnlockOnFoot = false;
     }
 
-    if (gVsMatchType == VS_MATCH_TIME) {
-        gVsPointsToWin = 10000;
-    }
     if (!sUnlockLandmaster) {
         sUnlockOnFoot = false;
+    }
+#endif
+
+    if (gVsMatchType == VS_MATCH_TIME) {
+        gVsPointsToWin = 10000;
     }
 
     gVsCountdown[0] = gVsTimeTrialLimit + 1;
@@ -1523,6 +1600,9 @@ bool Versus_WaitFrames(s32 frame) {
 }
 
 void Versus_PlayAgain(void) {
+#ifdef TARGET_PSP
+    PspSpectate_SeatPlayers();
+#endif
     Player_InitVersus();
     gVsMatchState = VS_STATE_0;
     sVsDrawMode = 0;
@@ -1537,12 +1617,24 @@ void Versus_ReturnToMenu(void) {
     gBgColor = 0;
 }
 
+#ifdef TARGET_PSP
+int Versus_CanLeaveMatch(void) {
+    return gGameState == GSTATE_PLAY && gCurrentLevel == LEVEL_VERSUS && gVersusMode &&
+           (gPlayState == PLAY_UPDATE || gPlayState == PLAY_PAUSE);
+}
+#endif
+
 void Versus_LeaveMultiplayer(void) {
 #ifdef TARGET_PSP
     PspPlatform_LogValue("close room state", (u32) gGameState);
     PspPlatform_LogValue("close room level", (u32) gCurrentLevel);
 #endif
     if (gGameState == GSTATE_VS_INIT || gGameState == GSTATE_PLAY) {
+#ifdef TARGET_PSP
+        if (gGameState == GSTATE_PLAY && gPlayState == PLAY_PAUSE) {
+            Audio_PlayPauseSfx(0);
+        }
+#endif
         Versus_ReturnToMenu();
     }
 }
@@ -1556,9 +1648,38 @@ void Versus_dummy_800C175C(void) {
 void Versus_dummy_800C1764(void) {
 }
 
+#ifdef TARGET_PSP
+// the host wins when every guest has gone
+static void Versus_EndForHost(void) {
+    s32 i;
+
+    if (gVsMatchState == VS_STATE_2) {
+        Player_InitVersus();
+    }
+    for (i = 1; i < 4; i++) {
+        if (gPlayer[i].attacker >= 0) {
+            gPlayer[i].attacker = 1;
+        }
+        gPlayer[i].state = PLAYERSTATE_VS_STANDBY;
+    }
+    sVsWinner = 0;
+    gVsMatchWon = true;
+    SEQCMD_STOP_SEQUENCE(SEQ_PLAYER_BGM, 1);
+    SEQCMD_STOP_SEQUENCE(SEQ_PLAYER_FANFARE, 1);
+    sVsDrawMode = (gVsMatchType == VS_MATCH_TIME) ? 11 : 0;
+    gVsMatchState = VS_STATE_5;
+    Versus_ClearFrameCounter();
+}
+#endif
+
 bool Versus_Update(void) {
     s32 ret = 0;
 
+#ifdef TARGET_PSP
+    if (gVsMatchState >= VS_STATE_2 && gVsMatchState < VS_STATE_5 && PspSpectate_GuestsLeft()) {
+        Versus_EndForHost();
+    }
+#endif
     switch (gVsMatchState) {
         case VS_STATE_0:
             Versus_InitMatch();
@@ -1891,6 +2012,9 @@ void Versus_StartMatch(void) {
 
         case 2:
             gDrawMode = DRAW_NONE;
+#ifdef TARGET_PSP
+            PspSpectate_SeatPlayers();
+#endif
             Play_Setup();
 
             if (gVersusStage == VS_STAGE_SECTOR_Z) {

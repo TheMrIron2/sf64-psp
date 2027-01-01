@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "selection": [
+    {"asset": "aSpPinkExplosionDL", "variant": "coverage"},
+    {"asset": "aAwItemLasersDL", "variant": "opaque"},
+    {"asset": "aAwCockpitViewDL", "variant": "opaque"}
+  ]
+}

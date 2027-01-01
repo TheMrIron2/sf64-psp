@@ -2,8 +2,11 @@
 #include <pspctrl.h>
 
 #include <pspkernel.h>
+#include "controller_stick.h"
 #include "src/psp/input.h"
+#include "src/psp/input_stick.h"
 #include "src/psp/menu.h"
+#include "src/psp/adhoc.h"
 
 static OSContPad sPad;
 static u32 sPreviousButtons;
@@ -34,42 +37,18 @@ const PspInputBinding* PspInput_GetBindings(int* count) {
     return sBindings;
 }
 
-static s8 psp_input_scale_axis(u8 value, int invert) {
-    s32 centered = (s32) value - 128;
-    s32 scaled;
+static u16 psp_input_map_buttons(u32 buttons) {
+    u16 mapped = 0;
+    unsigned i;
 
-    if (centered < 0) {
-        scaled = (centered * 80) / 128;
-    } else {
-        scaled = (centered * 80) / 127;
+    for (i = 0; i < sizeof(sBindings) / sizeof(sBindings[0]); i++) {
+        if (buttons & sBindings[i].pspMask) mapped |= sBindings[i].n64Mask;
     }
-
-    if (invert) {
-        scaled = -scaled;
-    }
-
-    if (scaled < -80) {
-        scaled = -80;
-    } else if (scaled > 80) {
-        scaled = 80;
-    }
-    return (s8) scaled;
-}
-
-static void psp_input_map_buttons(const SceCtrlData* in, OSContPad* out) {
-    const u32 buttons = in->Buttons;
-
-    out->button = 0;
-    out->stick_x = psp_input_scale_axis(in->Lx, 0);
-    out->stick_y = psp_input_scale_axis(in->Ly, 1);
-    out->errno = 0;
-
-    {
-        unsigned i;
-        for (i = 0; i < sizeof(sBindings) / sizeof(sBindings[0]); i++) {
-            if (buttons & sBindings[i].pspMask) out->button |= sBindings[i].n64Mask;
-        }
-    }
+    if (buttons & PSP_CTRL_UP) mapped |= U_JPAD;
+    if (buttons & PSP_CTRL_DOWN) mapped |= D_JPAD;
+    if (buttons & PSP_CTRL_LEFT) mapped |= L_JPAD;
+    if (buttons & PSP_CTRL_RIGHT) mapped |= R_JPAD;
+    return mapped;
 }
 
 void PspInput_Init(void) {
@@ -114,12 +93,17 @@ void PspInput_Update(void) {
         sCaptureFired = 0;
     }
 #endif
-    if (!PspMenu_IsOpen() && !sReleaseGate) psp_input_map_buttons(&pad, &mapped);
     sReleaseReady = 0;
-    if (sReleaseGate && !PspMenu_IsOpen() && pad.Buttons == 0) {
-        s8 x = psp_input_scale_axis(pad.Lx, 0);
-        s8 y = psp_input_scale_axis(pad.Ly, 0);
-        sReleaseReady = x >= -16 && x <= 16 && y >= -16 && y <= 16;
+    if (!PspMenu_IsOpen()) {
+        s8 stickX, stickY;
+        PspInput_MapStick(pad.Lx, pad.Ly, &stickX, &stickY);
+        if (!sReleaseGate) {
+            mapped.button = psp_input_map_buttons(pad.Buttons);
+            mapped.stick_x = stickX;
+            mapped.stick_y = stickY;
+        } else if (pad.Buttons == 0) {
+            sReleaseReady = Controller_ApplyStickDeadZone(stickX) == 0 && Controller_ApplyStickDeadZone(stickY) == 0;
+        }
     }
     lock = sceKernelCpuSuspendIntr();
     sPad = mapped;
@@ -152,17 +136,27 @@ void PspInput_RequireRelease(void) {
 
 // Preserve serial input locks and supply one neutral simulation sample on close
 void PspInput_FilterGameInput(OSContPad* pads) {
-    int i;
+    int i, blocked = sReleaseGate || PspMenu_IsOpen();
     if (PspSpectate_IsWatching()) {
+        if (PspSpectate_CanSendInput()) {
+            PspAdhocInput input = { 0 };
+            if (!blocked) {
+                input.button = pads[0].button;
+                input.stickX = pads[0].stick_x;
+                input.stickY = pads[0].stick_y;
+            }
+            PspAdhoc_SubmitInput(&input);
+        }
         for (i = 0; i < 4; i++) {
             pads[i].button = 0;
             pads[i].stick_x = pads[i].stick_y = 0;
         }
     }
-    if (sReleaseGate || PspMenu_IsOpen() || PspSpectate_IsWatching()) {
+    if (blocked) {
         pads[0].button = 0;
         pads[0].stick_x = 0;
         pads[0].stick_y = 0;
         if (sReleaseReady) sReleaseGate = 0;
     }
+    if (!PspSpectate_IsWatching()) PspSpectate_FillRemotePads(pads);
 }

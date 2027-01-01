@@ -7,7 +7,41 @@
 
 #define SF64_MATRIX_SINCOS(angle, outSn, outCs) \
     n64psp_sincosf((angle), &(outSn), &(outCs))
+
+// the stacks are aligned but callers may pass any local matrix
+#define MATRIX_STACK_ALIGN __attribute__((aligned(16)))
+#define MATRIX_IS_ALIGNED(mtx) ((((uintptr_t) (mtx)) & 0xF) == 0)
+
+static inline u32 Matrix_Bits(f32 value) {
+    union {
+        f32 f;
+        u32 u;
+    } bits = { value };
+
+    return bits.u;
+}
+
+// turns row a towards row b
+static inline void Matrix_TurnRows(f32* a, f32* b, f32 sn, f32 cs) {
+    __asm__ volatile(".set push\n"
+                     ".set noreorder\n"
+                     "lv.q C000, 0(%0)\n"
+                     "lv.q C010, 0(%1)\n"
+                     "mtv %2, S020\n"
+                     "mtv %3, S021\n"
+                     "vscl.q C100, C000, S021\n"
+                     "vscl.q C110, C010, S020\n"
+                     "vscl.q C120, C010, S021\n"
+                     "vscl.q C130, C000, S020\n"
+                     "vadd.q C100, C100, C110\n"
+                     "vsub.q C120, C120, C130\n"
+                     "sv.q C100, 0(%0)\n"
+                     "sv.q C120, 0(%1)\n"
+                     ".set pop\n"
+                     : : "r"(a), "r"(b), "r"(Matrix_Bits(sn)), "r"(Matrix_Bits(cs)) : "memory");
+}
 #else
+#define MATRIX_STACK_ALIGN
 #define SF64_MATRIX_SINCOS(angle, outSn, outCs) \
     do {                                        \
         (outSn) = __sinf(angle);                \
@@ -38,14 +72,28 @@ Matrix gIdentityMatrix = { {
 } };
 
 Matrix* gGfxMatrix;
-Matrix sGfxMatrixStack[0x20];
+Matrix sGfxMatrixStack[0x20] MATRIX_STACK_ALIGN;
 Matrix* gCalcMatrix;
-Matrix sCalcMatrixStack[0x20];
+Matrix sCalcMatrixStack[0x20] MATRIX_STACK_ALIGN;
 
 // Copies src Matrix into dst
 void Matrix_Copy(Matrix* dst, Matrix* src) {
     s32 i;
 
+#ifdef TARGET_PSP
+    if (MATRIX_IS_ALIGNED(dst) && MATRIX_IS_ALIGNED(src)) {
+        __asm__ volatile("lv.q C000, 0(%1)\n"
+                         "lv.q C010, 16(%1)\n"
+                         "lv.q C020, 32(%1)\n"
+                         "lv.q C030, 48(%1)\n"
+                         "sv.q C000, 0(%0)\n"
+                         "sv.q C010, 16(%0)\n"
+                         "sv.q C020, 32(%0)\n"
+                         "sv.q C030, 48(%0)\n"
+                         : : "r"(dst), "r"(src) : "memory");
+        return;
+    }
+#endif
     for (i = 0; i < 4; i++) {
         dst->m[i][0] = src->m[i][0];
         dst->m[i][1] = src->m[i][1];
@@ -123,6 +171,26 @@ void Matrix_Translate(Matrix* mtx, f32 x, f32 y, f32 z, u8 mode) {
     f32 ry;
     s32 i;
 
+#ifdef TARGET_PSP
+    if ((mode == 1) && MATRIX_IS_ALIGNED(mtx)) {
+        __asm__ volatile("lv.q C000, 0(%0)\n"
+                         "lv.q C010, 16(%0)\n"
+                         "lv.q C020, 32(%0)\n"
+                         "lv.q C030, 48(%0)\n"
+                         "mtv %1, S100\n"
+                         "mtv %2, S101\n"
+                         "mtv %3, S102\n"
+                         "vscl.q C000, C000, S100\n"
+                         "vscl.q C010, C010, S101\n"
+                         "vscl.q C020, C020, S102\n"
+                         "vadd.q C000, C000, C010\n"
+                         "vadd.q C020, C020, C030\n"
+                         "vadd.q C000, C000, C020\n"
+                         "sv.q C000, 48(%0)\n"
+                         : : "r"(mtx), "r"(Matrix_Bits(x)), "r"(Matrix_Bits(y)), "r"(Matrix_Bits(z)) : "memory");
+        return;
+    }
+#endif
     if (mode == 1) {
         for (i = 0; i < 4; i++) {
             rx = mtx->m[0][i];
@@ -146,6 +214,25 @@ void Matrix_Scale(Matrix* mtx, f32 xScale, f32 yScale, f32 zScale, u8 mode) {
     f32 ry;
     s32 i;
 
+#ifdef TARGET_PSP
+    if ((mode == 1) && MATRIX_IS_ALIGNED(mtx)) {
+        __asm__ volatile("lv.q C000, 0(%0)\n"
+                         "lv.q C010, 16(%0)\n"
+                         "lv.q C020, 32(%0)\n"
+                         "mtv %1, S100\n"
+                         "mtv %2, S101\n"
+                         "mtv %3, S102\n"
+                         "vscl.q C000, C000, S100\n"
+                         "vscl.q C010, C010, S101\n"
+                         "vscl.q C020, C020, S102\n"
+                         "sv.q C000, 0(%0)\n"
+                         "sv.q C010, 16(%0)\n"
+                         "sv.q C020, 32(%0)\n"
+                         : : "r"(mtx), "r"(Matrix_Bits(xScale)), "r"(Matrix_Bits(yScale)),
+                             "r"(Matrix_Bits(zScale)) : "memory");
+        return;
+    }
+#endif
     if (mode == 1) {
         for (i = 0; i < 4; i++) {
             rx = mtx->m[0][i];
@@ -174,6 +261,12 @@ void Matrix_RotateX(Matrix* mtx, f32 angle, u8 mode) {
     s32 i;
 
     SF64_MATRIX_SINCOS(angle, sn, cs);
+#ifdef TARGET_PSP
+    if ((mode == 1) && MATRIX_IS_ALIGNED(mtx)) {
+        Matrix_TurnRows(mtx->m[1], mtx->m[2], sn, cs);
+        return;
+    }
+#endif
     if (mode == 1) {
         for (i = 0; i < 4; i++) {
             ry = mtx->m[1][i];
@@ -201,6 +294,12 @@ void Matrix_RotateY(Matrix* mtx, f32 angle, u8 mode) {
     s32 i;
 
     SF64_MATRIX_SINCOS(angle, sn, cs);
+#ifdef TARGET_PSP
+    if ((mode == 1) && MATRIX_IS_ALIGNED(mtx)) {
+        Matrix_TurnRows(mtx->m[2], mtx->m[0], sn, cs);
+        return;
+    }
+#endif
     if (mode == 1) {
         for (i = 0; i < 4; i++) {
             rx = mtx->m[0][i];
@@ -228,6 +327,12 @@ void Matrix_RotateZ(Matrix* mtx, f32 angle, u8 mode) {
     s32 i;
 
     SF64_MATRIX_SINCOS(angle, sn, cs);
+#ifdef TARGET_PSP
+    if ((mode == 1) && MATRIX_IS_ALIGNED(mtx)) {
+        Matrix_TurnRows(mtx->m[0], mtx->m[1], sn, cs);
+        return;
+    }
+#endif
     if (mode == 1) {
         for (i = 0; i < 4; i++) {
             rx = mtx->m[0][i];

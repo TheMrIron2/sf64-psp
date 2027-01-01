@@ -2,6 +2,7 @@
 #include "sf64audio.h"
 #ifdef TARGET_PSP
 #include "src/psp/platform.h"
+#include "src/psp/audio_pcm.h"
 #if PSP_LOG_ENABLED
 extern u32 gPspAudioRequestedVoiceId;
 #endif
@@ -850,7 +851,33 @@ Acmd* AudioSynth_ProcessSamples(s16* aiBuf, s32 aiBufLen, Acmd* aList, s32 updat
     return aList;
 }
 
-// Original name: Nas_SynthMain
+#ifdef TARGET_PSP
+static const s16* AudioSynth_FindPcm(Sample* sample, unsigned end) {
+    AudioSampleCache* caches[] = { &gPersistentSampleCache, &gTemporarySampleCache };
+    void* ptr = sample->sampleAddr;
+    s32 c, i;
+
+    if (sample->codec != CODEC_ADPCM) return NULL;
+    if (sample->medium == MEDIUM_RAM) {
+        ptr = NULL;
+        for (c = 0; c < 2; ++c) {
+            for (i = 0; i < caches[c]->numEntries; ++i) {
+                SampleCacheEntry* entry = &caches[c]->entries[i];
+                if (!entry->inUse || sample->sampleAddr != entry->allocatedAddr) continue;
+                // Reused addresses must identify a single bank source
+                if (entry->origMedium != MEDIUM_CART || (ptr && ptr != entry->sampleAddr)) return NULL;
+                ptr = entry->sampleAddr;
+            }
+        }
+        if (!ptr) return NULL;
+    } else if (sample->medium != MEDIUM_CART) {
+        return NULL;
+    }
+    return PspAudioPcm_Find((uintptr_t)ptr - gSampleBankTable->base.romAddr, end);
+}
+#endif
+
+// Original name Nas_SynthMain
 Acmd* AudioSynth_ProcessSample(s32 noteIndex, NoteSampleState* sampleState, NoteSynthesisState* synthState, s16* aiBuf,
                                s32 aiBufLen, Acmd* aList, s32 updateIndex) {
     s32 pad11C[3];
@@ -864,7 +891,7 @@ Acmd* AudioSynth_ProcessSample(s32 noteIndex, NoteSampleState* sampleState, Note
     u16 resampleRateFixedPoint;
     s32 numSamplesToLoad;
     s32 padE8[3];
-    s32 skipBytes;
+    s32 skipBytes = 0;
     s32 padD8[3];
     u32 sampleAddr;
     s32 padC8;
@@ -909,6 +936,15 @@ Acmd* AudioSynth_ProcessSample(s32 noteIndex, NoteSampleState* sampleState, Note
 #if defined(TARGET_PSP) && PSP_LOG_ENABLED
     bool isVoiceNote;
     static s32 sLoggedActiveVoiceSample;
+#endif
+
+#ifdef TARGET_PSP
+    PcmNote* asset = &synthState->asset;
+    const s16* pcm = NULL;
+    if (sampleState->bitField0.needsInit) {
+        asset->pcm = NULL;
+        asset->sample = NULL;
+    }
 #endif
 
     currentBook = NULL;
@@ -962,6 +998,9 @@ Acmd* AudioSynth_ProcessSample(s32 noteIndex, NoteSampleState* sampleState, Note
     synthState->numParts = numParts;
 
     if (sampleState->bitField1.isSyntheticWave) {
+#ifdef TARGET_PSP
+        asset->pcm = NULL;
+#endif
         aList = AudioSynth_LoadWaveSamples(aList, sampleState, synthState, numSamplesToLoad);
         noteSamplesDmemAddrBeforeResampling = DMEM_UNCOMPRESSED_NOTE + (synthState->samplePosInt * SAMPLE_SIZE);
         synthState->samplePosInt += numSamplesToLoad;
@@ -1014,6 +1053,27 @@ Acmd* AudioSynth_ProcessSample(s32 noteIndex, NoteSampleState* sampleState, Note
 
 #ifdef TARGET_PSP
         endPos = __builtin_bswap32(loopInfo->end);
+        {
+            if (flags == A_INIT) {
+                asset->sample = bookSample;
+                // Only an actual first decode replaces history from the previous note
+                if (numSamplesToLoad >= numParts) {
+                    asset->history = NULL;
+                    asset->pcm = AudioSynth_FindPcm(bookSample, endPos);
+                }
+            }
+            // An alternate book changes feedback for the rest of the note
+            if (asset->sample != bookSample || sampleState->bitField1.bookOffset == 1 ||
+                sampleState->bitField1.bookOffset == 2) asset->pcm = NULL;
+            pcm = asset->pcm;
+            if (!pcm && asset->history && numSamplesToLoad > 0) {
+                if (!synthState->restart) {
+                    aLoadBuffer(aList++, asset->history, DMEM_UNCOMPRESSED_NOTE, 32);
+                    aSaveBuffer(aList++, DMEM_UNCOMPRESSED_NOTE, synthState->synthesisBuffers, 32);
+                }
+                asset->history = NULL;
+            }
+        }
 #else
         endPos = loopInfo->end;
 #endif
@@ -1037,8 +1097,11 @@ Acmd* AudioSynth_ProcessSample(s32 noteIndex, NoteSampleState* sampleState, Note
                 numSamplesToLoadAdj = numSamplesToLoad;
             }
 
-            // Load the ADPCM codeBook
-            if ((bookSample->codec == CODEC_ADPCM) && (currentBook != bookSample->book->book)) {
+#ifdef TARGET_PSP
+            if (!pcm && bookSample->codec == CODEC_ADPCM && currentBook != bookSample->book->book) {
+#else
+            if (bookSample->codec == CODEC_ADPCM && currentBook != bookSample->book->book) {
+#endif
                 switch (sampleState->bitField1.bookOffset) {
                     case 1:
                         currentBook = &gInvalidAdpcmCodeBook[1];
@@ -1105,6 +1168,29 @@ Acmd* AudioSynth_ProcessSample(s32 noteIndex, NoteSampleState* sampleState, Note
                         sampleFinished = true;
                     }
                 }
+
+#ifdef TARGET_PSP
+                if (pcm) {
+                    // The preceding frame holds the unconsumed samples at a split or loop
+                    const s16* first = pcm + synthState->samplePosInt + 16 - nFirstFrameSamplesToIgnore;
+                    s32 dest = DMEM_UNCOMPRESSED_NOTE;
+                    if (synthState->restart) {
+                        flags = A_LOOP;
+                        synthState->restart = false;
+                    }
+                    numSamplesInThisIteration = numSamplesToDecode + numSamplesInFirstFrame - numTrailingSamplesToIgnore;
+                    if (numSamplesProcessed) dest += ALIGN16(dmemUncompressedAddrOffset1 + 16);
+                    aLoadBuffer(aList++, first, dest, (nFramesToDecode + 1) * 32);
+                    asset->history = first + nFramesToDecode * 16;
+                    if (numSamplesProcessed) {
+                        aDMEMMove(aList++, dest + nFirstFrameSamplesToIgnore * 2,
+                                  DMEM_UNCOMPRESSED_NOTE + dmemUncompressedAddrOffset1, numSamplesInThisIteration * 2);
+                    } else {
+                        skipBytes = nFirstFrameSamplesToIgnore * 2;
+                    }
+                    goto decoded;
+                }
+#endif
 
                 // Set parameters based on compression type
                 switch (bookSample->codec) {
@@ -1214,6 +1300,9 @@ Acmd* AudioSynth_ProcessSample(s32 noteIndex, NoteSampleState* sampleState, Note
                               numSamplesInThisIteration * SAMPLE_SIZE);
                 }
 
+#ifdef TARGET_PSP
+            decoded:
+#endif
                 numSamplesProcessed += numSamplesInThisIteration;
 
                 switch (flags) {

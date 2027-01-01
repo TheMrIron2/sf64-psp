@@ -15,3 +15,12 @@ PspScratchpad_Dispatch\index:
     dispatch 0
     dispatch 1
     dispatch 2
+    dispatch 3
+    dispatch 4
+    dispatch 5
+    dispatch 6
+    dispatch 7
+    dispatch 8
+    dispatch 9
+    dispatch 10
+    dispatch 11

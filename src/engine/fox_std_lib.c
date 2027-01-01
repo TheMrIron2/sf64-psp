@@ -34,6 +34,16 @@ void Lib_Texture_Scroll(u16* texture, s32 width, s32 height, u8 mode) {
 
     switch (mode) {
         case 0:
+#ifdef TARGET_PSP
+            if (width == 32 && height == 32) {
+                u16 first[32];
+
+                __builtin_memcpy(first, pixel, sizeof(first));
+                __builtin_memmove(pixel, pixel + 32, 31 * sizeof(first));
+                __builtin_memcpy(pixel + 31 * 32, first, sizeof(first));
+                break;
+            }
+#endif
             for (u = 0; u < width; u++) {
                 tempPxl = pixel[u];
                 for (v = 1; v < height; v++) {
@@ -1176,6 +1186,55 @@ void Graphics_DisplaySmallText(s32 xPos, s32 yPos, f32 xScale, f32 yScale, char*
         text++;
     }
 }
+
+#ifdef TARGET_PSP
+// draws a fixed word as one texture that is put together the first time
+void Graphics_DisplaySmallWord(s32 xPos, s32 yPos, char* text) {
+    static struct {
+        char* text;
+        s32 width;
+        u8 pixels[8 * 64];
+    } sWords[16] __attribute__((aligned(16)));
+    static s32 sCount;
+    s32 i;
+    s32 x;
+    s32 y;
+    s32 left = 0;
+    s32 width = Graphics_GetSmallTextWidth(text);
+    char* next;
+
+    for (i = 0; i < sCount && sWords[i].text != text; i++) {}
+    if (i == sCount) {
+        width = (width + 7) & ~7;
+        if ((sCount == ARRAY_COUNT(sWords)) || (width + 8 > 64)) {
+            Graphics_DisplaySmallText(xPos, yPos, 1.0f, 1.0f, text);
+            return;
+        }
+        for (next = text; *next != 0; next++) {
+            char letter[2] = { *next, 0 };
+            u32 glyph = 0;
+
+            while ((glyph < 31) && (sSmallChars[glyph] != *next)) glyph++;
+            if ((glyph < 31) && (sSmallCharTex[glyph] != NULL)) {
+                for (y = 0; y < 8; y++) {
+                    for (x = 0; x < 8; x++) {
+                        u8* out = &sWords[i].pixels[y * width + left + x];
+                        u8 in = sSmallCharTex[glyph][y * 8 + x];
+
+                        // narrow letters overlap the next one
+                        if ((left + x < width) && ((in & 15) >= (*out & 15))) *out = in;
+                    }
+                }
+            }
+            left += Graphics_GetSmallTextWidth(letter);
+        }
+        sWords[i].text = text;
+        sWords[i].width = width;
+        sCount++;
+    }
+    Lib_TextureRect_IA8(&gMasterDisp, sWords[i].pixels, sWords[i].width, 8, xPos, yPos, 1.0f, 1.0f);
+}
+#endif
 
 s32 Graphics_GetSmallTextWidth(char* text) {
     u32 charIndex;

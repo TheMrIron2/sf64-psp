@@ -22,6 +22,9 @@ static const Gfx* __attribute__((noinline)) psp_gfx_dl_aquas_particles(
             psp_gfx_dl_run_internal(ctx, restore, depth + 1);
         }
     } else {
+#ifdef PSP_AQUAS_PARTICLE_CENSUS
+        PSP_AQUAS_PARTICLE_CENSUS(count);
+#endif
         PspAquasParticles_Restore(restore, next - 2, 0);
         psp_gfx_dl_run_internal(ctx, restore, depth + 1);
     }

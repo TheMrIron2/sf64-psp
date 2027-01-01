@@ -1,0 +1,9 @@
+aMetalDebrisDL PALETTE
+aItemGoldRingDL PALETTE
+aItemSilverRingDL PALETTE
+aStarDL GLOW
+aOrbDL GLOW
+aElectricArcDL ARC
+aLaserShotRedDL LASER
+aArwingShadowDL SHADOW
+aStarWolfShadowDL SHADOW

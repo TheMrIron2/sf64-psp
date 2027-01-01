@@ -46,6 +46,7 @@ extern bool D_game_800D2870;
 
 extern f32 gNextVsViewScale;
 extern f32 gVsViewScale;
+extern bool gVsHudAfterWorld;
 extern s32 gPlayerInactive[4];
 extern s32 gVsMenuSelection;
 extern u8 gShowHud;

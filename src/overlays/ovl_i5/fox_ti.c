@@ -14,6 +14,9 @@
 #include "assets/ast_A_ti.h"
 #include "assets/ast_landmaster.h"
 #include "assets/ast_enmy_planet.h"
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+#include "src/psp/gfx/gfx_psp_titania.h"
+#endif
 
 typedef struct {
     /* 0x00 */ PosRot unk_00;
@@ -87,6 +90,17 @@ void Titania_TankTracks_Update(EffectTankTracks* this) {
 }
 
 void Titania_TankTracks_Draw(EffectTankTracks* this) {
+#if defined(TARGET_PSP) && PSP_GFX_BACKEND_GU
+    if (PspTitaniaDust_Enabled()) {
+        Gfx* record = gMasterDisp;
+
+        Matrix_Scale(gGfxMatrix, this->scale2 * 0.5f, this->scale2, this->scale2, MTXF_APPLY);
+        Matrix_RotateX(gGfxMatrix, -(M_DTOR * 90), MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        record->words.w0 = PSP_EFFECT_TRACKS | (u8)this->alpha;
+        return;
+    }
+#endif
     Matrix_Scale(gGfxMatrix, this->scale2 * 0.5f, this->scale2, this->scale2, MTXF_APPLY);
     Matrix_RotateX(gGfxMatrix, -(M_DTOR * 90), MTXF_APPLY);
     Matrix_SetGfxMtx(&gMasterDisp);

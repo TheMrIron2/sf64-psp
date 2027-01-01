@@ -573,6 +573,14 @@ typedef struct NoteSynthesisBuffers {
     // /* 0x0E0 */ s16 combFilterState[128];
 } NoteSynthesisBuffers; // size = 0xC0
 
+#ifdef TARGET_PSP
+typedef struct {
+    const s16* pcm;
+    const s16* history;
+    const Sample* sample;
+} PcmNote;
+#endif
+
 typedef struct NoteSynthesisState {
     /* 0x00 */ u8 restart;
     /* 0x01 */ u8 sampleDmaIndex;
@@ -585,7 +593,11 @@ typedef struct NoteSynthesisState {
     /* 0x0C */ NoteSynthesisBuffers* synthesisBuffers;
     /* 0x10 */ s16 curVolLeft;
     /* 0x12 */ s16 curVolRight;
+#ifdef TARGET_PSP
+    /* 0x14 */ PcmNote asset;
+#else
     /* 0x14 */ char unk_14[0xC];
+#endif
 } NoteSynthesisState; // size = 0x20
 
 typedef struct VibratoState {

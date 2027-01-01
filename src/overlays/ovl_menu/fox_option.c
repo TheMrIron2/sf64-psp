@@ -9,10 +9,13 @@
 #include "global.h"
 
 #ifdef TARGET_PSP
+#include "src/psp/button_prompts.h"
 #include "src/psp/display.h"
 #include "src/psp/menu.h"
 #include "src/psp/spectate.h"
 #include "src/psp/renderer.h"
+#include "src/psp/adhoc.h"
+#include "src/psp/versus_handicap_psp.inc.c"
 #endif
 #include "fox_option.h"
 #include "assets/ast_text.h"
@@ -645,11 +648,173 @@ void Option_Entry_Update(void) {
     }
 }
 
+#ifdef TARGET_PSP
+static bool sVsGuestSetup;
+
+#define WAITING_WIDTH 72
+#define WAITING_HEIGHT 12
+
+typedef struct {
+    u8* texture;
+    u8 width, x, y, glyphWidth, height, toX, toY;
+} OptionGlyph;
+
+static u8 sWaitingTex[WAITING_WIDTH * WAITING_HEIGHT] ALIGNED(16);
+static u8 sWaitingDotTex[8 * WAITING_HEIGHT] ALIGNED(16);
+
+// spells waiting with the letters of the other versus labels
+static void Option_VersusWaiting_Build(void) {
+    static OptionGlyph sGlyphs[] = {
+        { D_VS_MENU_7001270, 112, 24, 2, 8, 9, 14, 2 }, { D_VS_MENU_70024D0, 40, 22, 4, 3, 10, 24, 0 },
+        { D_VS_MENU_7001270, 112, 18, 1, 6, 10, 28, 1 }, { D_VS_MENU_70024D0, 40, 22, 4, 3, 10, 35, 0 },
+        { D_VS_MENU_70024D0, 40, 26, 7, 9, 7, 40, 3 }, { D_VS_MENU_7001270, 112, 33, 2, 8, 10, 50, 2 },
+    };
+    const s32 width = 13;
+    const s32 height = 10;
+    s32 i;
+    s32 x;
+    s32 y;
+
+    // only the large wait label has the first letter so average it down
+    for (y = 0; y < height * 17; y++) {
+        for (x = 0; x < width * 20; x++) {
+            static u16 sSum[13 * 10];
+            s32 to = y / 17 * width + x / 20;
+
+            sSum[to] += D_VS_MENU_7003830[y / height * 64 + x / width] & 15;
+            sWaitingTex[y / 17 * WAITING_WIDTH + x / 20] = 0xF0 | (sSum[to] / (17 * 20));
+        }
+    }
+    for (i = 0; i < ARRAY_COUNT(sGlyphs); i++) {
+        OptionGlyph* glyph = &sGlyphs[i];
+
+        for (y = 0; y < glyph->height; y++) {
+            for (x = 0; x < glyph->glyphWidth; x++) {
+                sWaitingTex[(glyph->toY + y) * WAITING_WIDTH + glyph->toX + x] =
+                    glyph->texture[(glyph->y + y) * glyph->width + glyph->x + x];
+            }
+        }
+    }
+    for (y = 0; y < 3; y++) {
+        for (x = 0; x < 3; x++) {
+            sWaitingDotTex[(7 + y) * 8 + x] = D_VS_MENU_70024D0[(11 + y) * 40 + 37 + x];
+        }
+    }
+}
+
+static void Option_VersusWaiting_Draw(void) {
+    static bool sBuilt;
+    s32 i;
+
+    if (!sBuilt) {
+        Option_VersusWaiting_Build();
+        sBuilt = true;
+    }
+    RCP_SetupDL(&gMasterDisp, SETUPDL_83);
+    gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+    Lib_TextureRect_IA8(&gMasterDisp, sWaitingTex, WAITING_WIDTH, WAITING_HEIGHT, 123.0f, 210.0f, 1.0f, 1.0f);
+    // the moving dots show that the game is still running
+    for (i = 0; i < ((gGameFrameCount / 12) & 3); i++) {
+        Lib_TextureRect_IA8(&gMasterDisp, sWaitingDotTex, 8, WAITING_HEIGHT, 183.0f + (5.0f * i), 210.0f, 1.0f, 1.0f);
+    }
+}
+
+// the host makes its menu sounds alone so the guest makes them from what changed
+static void Option_VersusGuest_Sounds(const PspAdhocView* view, bool restart) {
+    static PspAdhocView sLast;
+    bool decide = false;
+    bool cancel = false;
+    bool cursor = false;
+
+    if ((view->hostPhase == PSP_ADHOC_HOST_HANDICAP || view->hostPhase == PSP_ADHOC_HOST_STAGE) &&
+        (restart || sLast.hostPhase < PSP_ADHOC_HOST_HANDICAP)) {
+        AUDIO_PLAY_SFX(NA_SE_ARWING_DECIDE, gDefaultSfxSource, 4);
+    } else if (!restart && (view->hostPhase != sLast.hostPhase)) {
+        decide = (sLast.hostPhase == PSP_ADHOC_HOST_HANDICAP) && (view->hostPhase == PSP_ADHOC_HOST_STAGE);
+        cancel = (sLast.hostPhase >= PSP_ADHOC_HOST_HANDICAP) && (view->hostPhase == PSP_ADHOC_HOST_HANDICAP);
+    } else if (!restart && (view->hostPhase == PSP_ADHOC_HOST_STAGE)) {
+        decide = view->setupStep > sLast.setupStep;
+        cancel = view->setupStep < sLast.setupStep;
+        cursor = (view->setupStage != sLast.setupStage) || (view->setupLimit != sLast.setupLimit);
+    } else if (!restart && (view->handicapSlots == sLast.handicapSlots)) {
+        decide = (view->handicapReady & ~sLast.handicapReady) != 0;
+        cancel = (sLast.handicapReady & ~view->handicapReady) != 0;
+        cursor = view->handicapChoices != sLast.handicapChoices;
+    }
+    sLast = *view;
+    if (decide) {
+        AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
+    } else if (cancel) {
+        AUDIO_PLAY_SFX(NA_SE_CANCEL, gDefaultSfxSource, 4);
+    } else if (cursor) {
+        AUDIO_PLAY_SFX(NA_SE_CURSOR, gDefaultSfxSource, 4);
+    }
+}
+
+// draws the setup screen of the host without touching the menu below it
+static void Option_VersusStageGuest_Draw(const PspAdhocView* view) {
+    s32 state = sMainMenuState;
+
+    if (view->hostPhase == PSP_ADHOC_HOST_STAGE) {
+        sVsGuestSetup = true;
+        sVsMenuSelection = (sVsMenuCursor + 1) * 10;
+        gVsMenuSelection = view->setupStage;
+        gVsPointsToWin = view->setupLimit + 1;
+        D_menu_801B9340 = view->setupLimit;
+        D_menu_801B933C = 0;
+    }
+    if (sVsGuestSetup) {
+        sMainMenuState = view->setupStep;
+        Option_VersusStage_Draw();
+        sMainMenuState = state;
+    }
+    Option_VersusWaiting_Draw();
+}
+
+static void Option_VersusHandicapGuest_Draw(const PspAdhocView* view) {
+    OptionCardFrame frame = sOptionVSCardList[sVsMenuCursor].frame;
+    OptionCardTexture label = sOptionVSCardList[sVsMenuCursor].tex;
+    s32 i;
+
+    frame.y = -15.5f;
+    label.yPos = sVsMenuCursor == 0 ? 129.0f : 131.0f;
+    Option_Menu_Push();
+    Option_DrawMenuCard(frame);
+    Matrix_Pop(&gGfxMatrix);
+    Option_DrawCardLabel(label);
+    Option_VS_N64Console_Draw();
+
+    for (i = 0; i < 4; i++) {
+        if (view->handicapSlots & (1 << i)) {
+            D_menu_801AED3C[i] = (view->handicapChoices >> (2 * i)) & 3;
+            D_menu_801B9358[i] = (view->handicapReady & (1 << i)) ? 255.0f : 176.0f;
+            Option_VS_HandicapSet_Draw(i);
+        }
+    }
+    if (view->handicapReady & (1 << view->slot)) {
+        Option_VersusWaiting_Draw();
+    }
+}
+#endif
+
 void Option_Entry_Draw(void) {
 #ifdef TARGET_PSP
+    PspAdhocView view;
+    bool guest = sMenuEntryState == OPTION_VERSUS && PspSpectate_IsWatching();
+
+    if (guest) {
+        PspAdhoc_GetView(&view);
+        PSP_RENDERER_DL_VIEWPORT_FULL_MARKER(gMasterDisp++);
+        Graphics_FillRectangle(&gMasterDisp, 0, 0, SCREEN_WIDTH - 1, SCREEN_HEIGHT - 1, 0, 0, 0, 255);
+        PSP_RENDERER_DL_VIEWPORT_AUTO_MARKER(gMasterDisp++);
+    } else {
+        Background_DrawStarfield();
+    }
     if (!PspDisplay_IsUiScalingEnabled()) {
         PSP_RENDERER_DL_VIEWPORT_NATIVE_UI_MARKER(gMasterDisp++);
     }
+#else
+    Background_DrawStarfield();
 #endif
     switch (sMenuEntryState) {
         case OPTION_MAIN_MENU:
@@ -657,6 +822,16 @@ void Option_Entry_Draw(void) {
             break;
 
         case OPTION_VERSUS:
+#ifdef TARGET_PSP
+            if (guest) {
+                if (view.hostPhase == PSP_ADHOC_HOST_HANDICAP) {
+                    Option_VersusHandicapGuest_Draw(&view);
+                } else {
+                    Option_VersusStageGuest_Draw(&view);
+                }
+                break;
+            }
+#endif
             Option_Versus_Draw();
             break;
 
@@ -880,6 +1055,15 @@ void Option_MainMenu_Setup(void) {
     D_menu_801B9198.unk_4 = 0;
 }
 
+#ifdef TARGET_PSP
+// D-pad left/right toggles the Expert cards that the stick normally moves
+static bool Option_Input_ExpertDPad(s32* cursor) {
+    if (!(gControllerPress[gMainController].button & (L_CBUTTONS | R_CBUTTONS))) return false;
+    *cursor = !*cursor;
+    return true;
+}
+#endif
+
 void Option_MainMenu_Update(void) {
     s32 i;
     f32 var_fs0;
@@ -942,7 +1126,14 @@ void Option_MainMenu_Update(void) {
             // clang-format on
 
             if ((sMainMenuCursor == OPTION_MAP) && sExpertModesEnabled &&
-                Option_Input_MoveCursor_Y(&sExpertModeCursor, 1, 0, 0, 20, 5, 4, gMainController, &D_menu_801B9190)) {
+#ifdef TARGET_PSP
+                (Option_Input_ExpertDPad(&sExpertModeCursor) ||
+#endif
+                Option_Input_MoveCursor_Y(&sExpertModeCursor, 1, 0, 0, 20, 5, 4, gMainController, &D_menu_801B9190)
+#ifdef TARGET_PSP
+                )
+#endif
+                ) {
                 AUDIO_PLAY_SFX(NA_SE_ARWING_CURSOR, gDefaultSfxSource, 4);
                 if (sExpertModeCursor) {
                     sOptionCardList[OPTION_MAP].tex.texture = aExpertCardTex;
@@ -961,7 +1152,14 @@ void Option_MainMenu_Update(void) {
             }
 
             if ((sMainMenuCursor == OPTION_SOUND) && sExpertModesEnabled &&
-                Option_Input_MoveCursor_Y(&sExpertSoundCursor, 1, 0, 0, 20, 5, 4, gMainController, &D_menu_801B9198)) {
+#ifdef TARGET_PSP
+                (Option_Input_ExpertDPad(&sExpertSoundCursor) ||
+#endif
+                Option_Input_MoveCursor_Y(&sExpertSoundCursor, 1, 0, 0, 20, 5, 4, gMainController, &D_menu_801B9198)
+#ifdef TARGET_PSP
+                )
+#endif
+                ) {
                 AUDIO_PLAY_SFX(NA_SE_ARWING_CURSOR, gDefaultSfxSource, 4);
                 if (sExpertSoundCursor) {
                     sOptionCardList[OPTION_SOUND].tex.texture = aExpertCardTex;
@@ -1210,12 +1408,12 @@ void Option_Versus_Update(void) {
             // clang-format on
 
             if (gControllerPress[gMainController].button & (A_BUTTON | START_BUTTON)) {
-                AUDIO_PLAY_SFX(NA_SE_ARWING_DECIDE, gDefaultSfxSource, 4);
                 sLightningYpos = D_menu_801AEF84[sVsMenuCursor];
 #ifdef TARGET_PSP
                 PspMenu_OpenMultiplayer(sVsMenuCursor);
                 sMainMenuState = 10;
 #else
+                AUDIO_PLAY_SFX(NA_SE_ARWING_DECIDE, gDefaultSfxSource, 4);
                 sDrawCursor = false;
                 sMainMenuState = 11;
 #endif
@@ -1235,7 +1433,14 @@ void Option_Versus_Update(void) {
                 sDrawCursor = false;
                 sMainMenuState = 11;
             } else if (PspMenu_GetMultiplayerResult() == PSP_MULTIPLAYER_WATCH) {
+                PspAdhocView view;
+
                 sDrawCursor = false;
+                PspAdhoc_GetView(&view);
+                Option_VersusGuest_Sounds(&view, !PspSpectate_IsWatching());
+                if (!PspSpectate_IsWatching()) {
+                    sVsGuestSetup = false;
+                }
                 PspSpectate_Start();
             } else if (PspMenu_GetMultiplayerResult() == PSP_MULTIPLAYER_BACK) {
                 sMainMenuState = 1;
@@ -1244,6 +1449,9 @@ void Option_Versus_Update(void) {
 #endif
 
         case 11:
+#ifdef TARGET_PSP
+            AUDIO_PLAY_SFX(NA_SE_ARWING_DECIDE, gDefaultSfxSource, 4);
+#endif
             gBlurAlpha = 16;
             D_menu_801B9178 = 5;
             sOptionVSCardList[sVsMenuCursor].frame.xScale -= 0.01f;
@@ -1480,6 +1688,16 @@ void Option_Sound_SetVolumeLevels(void) {
     }
 }
 
+#ifdef TARGET_PSP
+static void Option_PspButtonPrompt_Draw(PspButtonPrompt button, s32 centerX, s32 textY, char* label) {
+    s32 labelOffset = PSP_BUTTON_PROMPT_SIZE + 4;
+    s32 x = centerX - (labelOffset + Graphics_GetSmallTextWidth(label)) / 2;
+
+    PspButtonPrompt_Draw(&gMasterDisp, button, x, textY - 4);
+    Graphics_DisplaySmallWord(x + labelOffset, textY, label);
+}
+#endif
+
 void Option_Sound_Draw(void) {
     s32 i;
     s32 colorGB;
@@ -1503,7 +1721,11 @@ void Option_Sound_Draw(void) {
 
     RCP_SetupDL(&gMasterDisp, SETUPDL_83);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+#ifdef TARGET_PSP
+    Option_PspButtonPrompt_Draw(PSP_BUTTON_PROMPT_R, (s32)D_menu_801AEFA8[1] + 56, (s32)D_menu_801AEFD4[1], "TEST");
+#else
     Lib_TextureRect_IA8(&gMasterDisp, aOptPressRToTestTex, 112, 13, D_menu_801AEFA8[1], D_menu_801AEFD4[1], 1.0f, 1.0f);
+#endif
 
     for (i = 0; i < 4; i++) {
         if (D_menu_801B9288 == i) {
@@ -1553,7 +1775,11 @@ void Option_Sound_Draw(void) {
             break;
     }
 
+#ifdef TARGET_PSP
+    Option_PspButtonPrompt_Draw(PSP_BUTTON_PROMPT_CIRCLE, 214, 213, "CANCEL");
+#else
     Lib_TextureRect_IA8(&gMasterDisp, aBtoCancelTex, 96, 10, 166.0f, 213.0f, 1.0f, 1.0f);
+#endif
 
     for (i = 0; i < ARRAY_COUNT(D_menu_801AEAA0); i++) {
         Option_DrawCardLabel(D_menu_801AEAA0[i]);
@@ -2661,6 +2887,37 @@ s32 Option_GetRouteLineColor(PlanetId start, PlanetId end) {
     return sRouteColoredLine[i].color;
 }
 
+#ifdef TARGET_PSP
+static u8 sVsHandicapSlots;
+
+int Option_VersusHandicapActive(void) {
+    return gGameState == GSTATE_MENU && (sMenuEntryState == OPTION_POINT_MATCH ||
+           sMenuEntryState == OPTION_BR_MATCH || sMenuEntryState == OPTION_TT_MATCH);
+}
+
+int Option_VersusStageActive(void) {
+    return gGameState == GSTATE_MENU && sMenuEntryState == OPTION_VERSUS_STAGE;
+}
+
+static void Option_VersusStagePublish(void) {
+    PspAdhoc_SetHostSetup(sMainMenuState, gVsMenuSelection,
+                          sVsMenuSelection == OPTION_TT_MATCH ? D_menu_801B9340 : gVsPointsToWin - 1);
+}
+
+static void Option_VersusHandicapSeats(void) {
+    u8 slots = 0;
+    s32 i;
+
+    PspSpectate_SeatPlayers();
+    for (i = 0; i < 4; i++) {
+        if (gControllerPlugged[i]) slots |= 1 << i;
+    }
+    D_menu_801B93C4 &= ~(slots & ~sVsHandicapSlots);
+    D_menu_801B93C4 |= 15 ^ slots;
+    sVsHandicapSlots = slots;
+}
+#endif
+
 void Option_VersusMenu_Setup(void) {
     s32 i;
 
@@ -2683,12 +2940,20 @@ void Option_VersusMenu_Setup(void) {
     gStarCount = 0;
 
     D_menu_801B93C4 = 0;
+#ifdef TARGET_PSP
+    sVsHandicapSlots = 0;
+    Option_VersusHandicapSeats();
+#endif
 
     for (i = 0; i < ARRAY_COUNT(gControllerPlugged); i++) {
         gPlayerInactive[i] = false;
         if (gControllerPlugged[i] == 0) {
             gPlayerInactive[i] = true;
             D_menu_801B93C4 |= 1 << i;
+#ifdef TARGET_PSP
+            gHandicap[i] = 0;
+            D_menu_801AED3C[i] = 0;
+#endif
         }
         D_menu_801B9358[i] = 255.0f;
         D_menu_801B93A0[i].unk_0 = 0;
@@ -2716,7 +2981,12 @@ void Option_VersusMenu_Update(void) {
 void Option_VersusMenu_Cursor(void) {
     s32 i;
 
+#ifdef TARGET_PSP
+    u8 choices = 0;
+    Option_VersusHandicapSeats();
+#endif
     for (i = 0; i < ARRAY_COUNT(gControllerPress); i++) {
+        if (!gControllerPlugged[i]) continue;
         if (!(D_menu_801B93C4 & (1 << i))) {
             Option_Color_FlashRed(&D_menu_801B9358[i]);
             if (Option_Input_MoveCursor_Y(&D_menu_801AED3C[i], 2, 0, 0, 20, 2, 4, i, &D_menu_801B93A0[i])) {
@@ -2726,6 +2996,9 @@ void Option_VersusMenu_Cursor(void) {
 
         if (gControllerPress[i].button & A_BUTTON) {
             if (D_menu_801B93C4 == 15) {
+#ifdef TARGET_PSP
+                if (i != gMainController) continue;
+#endif
                 AUDIO_PLAY_SFX(NA_SE_DECIDE, gDefaultSfxSource, 4);
                 sOkConfirmTimer = 10;
                 sMainMenuState++;
@@ -2746,6 +3019,9 @@ void Option_VersusMenu_Cursor(void) {
                 AUDIO_PLAY_SFX(NA_SE_CANCEL, gDefaultSfxSource, 4);
                 D_menu_801B93C4 &= (1 << i) ^ 15;
             } else {
+#ifdef TARGET_PSP
+                if (i != gMainController) continue;
+#endif
                 AUDIO_PLAY_BGM(NA_BGM_SELECT);
                 AUDIO_PLAY_SFX(NA_SE_ARWING_CANCEL, gDefaultSfxSource, 4);
                 Option_VsBackToSubMenu(2);
@@ -2754,6 +3030,10 @@ void Option_VersusMenu_Cursor(void) {
             }
         }
     }
+#ifdef TARGET_PSP
+    for (i = 0; i < 4; i++) choices |= D_menu_801AED3C[i] << (2 * i);
+    PspAdhoc_SetHostHandicap(sVsHandicapSlots, D_menu_801B93C4 & sVsHandicapSlots, choices);
+#endif
 }
 
 void Option_VersusMenu_Draw(void) {
@@ -2914,14 +3194,25 @@ void Option_VS_HandicapSet_Draw(s32 PlayerIdx) {
 
 void Option_VS_N64Console_Draw(void) {
     s32 i;
+#ifdef TARGET_PSP
+    const f32 scale = 0.875f;
+    const f32 x = (SCREEN_WIDTH - 104.0f * scale) * 0.5f;
+#endif
 
     RCP_SetupDL_76();
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
 
+#ifdef TARGET_PSP
+    for (i = 0; i < 4; i++) {
+        Lib_TextureRect_RGBA16(&gMasterDisp, sVersusPspTexture + 104 * 12 * i, 104, i == 3 ? 10 : 12,
+                               x, 81.0f + 12.0f * i * scale, scale, scale);
+    }
+#else
     for (i = 0; i < 3; i++) {
         Lib_TextureRect_RGBA16(&gMasterDisp, aVsN64ConsoleTex + (144 * 14 * i), 144, 14, 87.0f, 84 + (i * 14.0f), 1.0f,
                                1.0f);
     }
+#endif
 }
 
 void Option_VersusStage_Setup(void) {
@@ -2948,6 +3239,9 @@ void Option_VersusStage_Setup(void) {
     D_menu_801B9370 = 255.0f;
     D_menu_801B9378 = 255.0f;
     Option_8019A080();
+#ifdef TARGET_PSP
+    Option_VersusStagePublish();
+#endif
 }
 
 void Option_8019A080(void) {
@@ -2973,6 +3267,9 @@ void Option_VersusStage_Update(void) {
             Option_Vs_TimeTrial_Update();
             break;
     }
+#ifdef TARGET_PSP
+    Option_VersusStagePublish();
+#endif
 }
 
 void Option_Vs_PointMatch_Update(void) {
@@ -3498,8 +3795,13 @@ void Option_VsSelectionArrows_Draw(f32 xPos, f32 yPos, f32 offset, s32 r, s32 g,
 void Option_AcceptCancel_Draw(void) {
     RCP_SetupDL(&gMasterDisp, SETUPDL_83);
     gDPSetPrimColor(gMasterDisp++, 0, 0, 255, 255, 255, 255);
+#ifdef TARGET_PSP
+    Option_PspButtonPrompt_Draw(PSP_BUTTON_PROMPT_CROSS, 110, 213, "CONFIRM");
+    Option_PspButtonPrompt_Draw(PSP_BUTTON_PROMPT_CIRCLE, 214, 213, "CANCEL");
+#else
     Lib_TextureRect_IA8(&gMasterDisp, aAtoConfirmTex, 96, 10, 62.0f, 213.0f, 1.0f, 1.0f);
     Lib_TextureRect_IA8(&gMasterDisp, aBtoCancelTex, 96, 10, 166.0f, 213.0f, 1.0f, 1.0f);
+#endif
 }
 
 void Option_VsBackToSubMenu(OptionId menuEntryState) {
@@ -3707,6 +4009,15 @@ bool Option_Input_MoveCursor_Y(s32* arg0, s32 arg1, bool arg2, s32 arg3, s32 arg
 
     x = +gControllerPress[controllerNum].stick_x;
     y = -gControllerPress[controllerNum].stick_y;
+#ifdef TARGET_PSP
+    if (arg2 && (gControllerHold[controllerNum].button & (U_JPAD | D_JPAD))) {
+        x = 0;
+        y = (gControllerHold[controllerNum].button & U_JPAD) ? -80 : 80;
+    } else if (!arg2 && (gControllerHold[controllerNum].button & (L_JPAD | R_JPAD))) {
+        x = (gControllerHold[controllerNum].button & L_JPAD) ? -80 : 80;
+        y = 0;
+    }
+#endif
 
     if (arg2 == true) {
         axis = y;

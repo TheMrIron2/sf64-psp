@@ -10,6 +10,11 @@
 #include "assets/ast_landmaster.h"
 #include "assets/ast_enmy_planet.h"
 #include "src/psp/renderer.h"
+#ifdef TARGET_PSP
+#include <n64psp/trig.h>
+#include "src/psp/frame_interpolation.h"
+#include "src/psp/gfx/gfx_psp_skinned.h"
+#endif
 // #include "prevent_bss_reordering2.h"
 
 typedef struct {
@@ -402,6 +407,37 @@ void Macbeth_Texture_RotateZ(u8* destTex, u8* srcTex, f32 angle) {
     s32 j;
     s32 xDest;
     s32 yDest;
+#ifdef TARGET_PSP
+    // the wheel repeats every 18 ticks so rotate each step once
+    static u8 sSteps[18][32 * 32];
+    static u8 sStepReady[18];
+    s32 step = gGameFrameCount % ARRAY_COUNT(sSteps);
+    u8* rotated = sSteps[step];
+    f32 sn;
+    f32 cs;
+
+    destTex = SEGMENTED_TO_VIRTUAL(destTex);
+    if (!sStepReady[step]) {
+        sStepReady[step] = true;
+        srcTex = SEGMENTED_TO_VIRTUAL(srcTex);
+        n64psp_sincosf(M_DTOR * angle, &sn, &cs);
+        for (i = 0; i < 32; i++) {
+            f32 y = (f32) i - 16.0f;
+
+            for (j = 0; j < 32; j++) {
+                f32 x = (f32) j - 16.0f;
+
+                xDest = (s32) (x * cs + y * sn + 16.5f);
+                yDest = (s32) (y * cs - x * sn + 16.5f);
+                xDest = CLAMP(xDest, 0, 31);
+                yDest = CLAMP(yDest, 0, 31);
+                rotated[(i << 5) + j] = srcTex[(yDest << 5) + xDest];
+            }
+        }
+    }
+    __builtin_memcpy(destTex, rotated, sizeof(sSteps[step]));
+    PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, (const u16*) destTex);
+#else
     Vec3f var_fs0;
     Vec3f dest;
     Vec3f src;
@@ -431,6 +467,7 @@ void Macbeth_Texture_RotateZ(u8* destTex, u8* srcTex, f32 angle) {
         }
     }
     Matrix_Pop(&gCalcMatrix);
+#endif
 }
 
 void Macbeth_Texture_Scroll(u8* tex, s32 arg1, s32 arg2, s32 arg3, s32 arg4) {
@@ -452,6 +489,7 @@ void Macbeth_Texture_Scroll(u8* tex, s32 arg1, s32 arg2, s32 arg3, s32 arg4) {
         texPtr[((arg2 - 2) * arg1) + i] = b;
         texPtr[((arg2 - 1) * arg1) + i] = a;
     }
+    PSP_RENDERER_DL_INVALIDATE_RGBA16(gMasterDisp++, (const u16*) texPtr);
 }
 
 void Macbeth_Texture_Scroll2(u16* tex, s32 arg1, s32 arg2) {
@@ -2330,9 +2368,92 @@ void Macbeth_MaLocomotive_PostLimbDraw(s32 limbIndex, Vec3f* rot, void* thisx) {
 }
 
 // Actors 205, 206, 208, 209, 210, 211, 212, 213
+#ifdef TARGET_PSP
+static void Macbeth_TrainBone(Mtx* bones, s32 index) {
+    static const u8 sites[6];
+
+    *(Matrix*) &bones[index] = *gGfxMatrix;
+    PspFrameInterpolation_RecordMatrix(&bones[index], G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW, &sites[index]);
+}
+
+static void Macbeth_TrainBogie(Mtx* bones, s32 index, f32 x, f32 y, f32 z, f32 yaw, f32 pitch) {
+    Matrix_Push(&gGfxMatrix);
+    Matrix_Translate(gGfxMatrix, x, y, z, MTXF_APPLY);
+    Matrix_RotateY(gGfxMatrix, yaw * M_DTOR, MTXF_APPLY);
+    Matrix_RotateX(gGfxMatrix, pitch * M_DTOR, MTXF_APPLY);
+    Macbeth_TrainBone(bones, index);
+    Matrix_Pop(&gGfxMatrix);
+}
+
+typedef enum {
+    TRAIN_DRAW_LIMBS,
+    TRAIN_DRAW_LOAD,
+    TRAIN_DRAW_DONE,
+} TrainDraw;
+
+// Draw the chassis and bogies at once and the boulder or cannon on top unless it flashes
+static TrainDraw Macbeth_TrainDrawSkinned(Actor* this) {
+    Mtx* bones = gGfxMtx;
+    bool loaded = (this->obj.id == OBJ_ACTOR_MA_BOULDER_CAR) || (this->obj.id == OBJ_ACTOR_MA_CANNON_CAR);
+    bool attached = loaded && (this->iwork[13] == 0);
+    bool flashing = attached && (this->iwork[7] > 0);
+    s32 count = 3;
+
+    if ((this->obj.id == OBJ_ACTOR_MA_TENDER_CAR) || (this->obj.id == OBJ_ACTOR_MA_LOCOMOTIVE) ||
+        (this->scale != 1.0f) || (this->vel.z > -2.0f) ||
+        (fabsf(this->fwork[21] - this->fwork[25]) > 40.0f) || (fabsf(this->fwork[23] - this->fwork[25]) > 40.0f) ||
+        (fabsf(this->fwork[6] - this->fwork[8]) > 40.0f) || (fabsf(this->fwork[7] - this->fwork[8]) > 40.0f) ||
+        !PspSkinned_Available(PSP_SKINNED_TRAIN)) {
+        return TRAIN_DRAW_LIMBS;
+    }
+    if (attached && !flashing) {
+        count = this->obj.id == OBJ_ACTOR_MA_CANNON_CAR ? 6 : 5;
+    }
+    gGfxMtx += count;
+
+    Macbeth_TrainBogie(bones, 1, this->fwork[21], this->fwork[6] + 65.0f, -420.0f, this->fwork[22],
+                       this->fwork[27]);
+    Macbeth_TrainBogie(bones, 2, this->fwork[23], this->fwork[7] + 65.0f, 420.0f, this->fwork[24],
+                       this->fwork[28]);
+    Matrix_Push(&gGfxMatrix);
+    Matrix_Translate(gGfxMatrix, this->fwork[25], this->fwork[8] + 25.0f, 0.0f, MTXF_APPLY);
+    Matrix_RotateY(gGfxMatrix, this->fwork[26] * M_DTOR, MTXF_APPLY);
+    Matrix_RotateX(gGfxMatrix, this->fwork[29] * M_DTOR, MTXF_APPLY);
+    Macbeth_TrainBone(bones, 0);
+    PSP_SKINNED_DRAW(gMasterDisp++, PSP_SKINNED_TRAIN, gGameFrameCount % PSP_SKINNED_PHASES, bones);
+
+    if (attached && !flashing) {
+        PspSkinnedModelId model;
+
+        // the load repeats the chassis bone so its bones stay consecutive
+        Macbeth_TrainBone(bones, 3);
+        if (this->obj.id == OBJ_ACTOR_MA_CANNON_CAR) {
+            model = PSP_SKINNED_CANNON_CAR;
+            Matrix_Translate(gGfxMatrix, 0.0f, 500.0f, 0.0f, MTXF_APPLY);
+            Matrix_RotateY(gGfxMatrix, this->fwork[2] * M_DTOR, MTXF_APPLY);
+            Matrix_RotateX(gGfxMatrix, this->fwork[1] * M_DTOR, MTXF_APPLY);
+            Macbeth_TrainBone(bones, 4);
+            Matrix_Translate(gGfxMatrix, 0.0f, 80.0f, this->fwork[0], MTXF_APPLY);
+            Macbeth_TrainBone(bones, 5);
+        } else {
+            model = this->iwork[3] >= 3 ? PSP_SKINNED_BOULDER_CAR_EMPTY : PSP_SKINNED_BOULDER_CAR_FULL;
+            Matrix_Translate(gGfxMatrix, 0.0f, 205.0f, 0.0f, MTXF_APPLY);
+            Matrix_RotateZ(gGfxMatrix, this->fwork[4] * M_DTOR, MTXF_APPLY);
+            Macbeth_TrainBone(bones, 4);
+        }
+        PSP_SKINNED_DRAW(gMasterDisp++, model, 0, &bones[3]);
+    }
+    Matrix_Pop(&gGfxMatrix);
+    return loaded && !flashing ? TRAIN_DRAW_DONE : TRAIN_DRAW_LOAD;
+}
+#endif
+
 void Macbeth_Train_Draw(Actor* this) {
     Vec3f frameTable[50];
     s32 id;
+#ifdef TARGET_PSP
+    TrainDraw skinned;
+#endif
 
     if (gPlayer[0].state == PLAYERSTATE_ACTIVE) {
         if (((gPlayer[0].trueZpos - this->obj.pos.z) > 7000.0f) ||
@@ -2346,12 +2467,24 @@ void Macbeth_Train_Draw(Actor* this) {
         }
     }
 
+#ifdef TARGET_PSP
+    skinned = Macbeth_TrainDrawSkinned(this);
+    if (skinned == TRAIN_DRAW_DONE) {
+        RCP_SetupDL(&gMasterDisp, SETUPDL_29);
+        return;
+    }
+#endif
     Matrix_Push(&gGfxMatrix);
     Matrix_Translate(gGfxMatrix, this->fwork[25], this->fwork[8] + 25.0f, 0.0f, MTXF_APPLY);
     Matrix_RotateY(gGfxMatrix, this->fwork[26] * M_DTOR, MTXF_APPLY);
     Matrix_RotateX(gGfxMatrix, this->fwork[29] * M_DTOR, MTXF_APPLY);
     Matrix_SetGfxMtx(&gMasterDisp);
 
+#ifdef TARGET_PSP
+    if (skinned == TRAIN_DRAW_LOAD) {
+        gSPSetGeometryMode(gMasterDisp++, G_CULL_BACK);
+    } else
+#endif
     if ((this->obj.id != OBJ_ACTOR_MA_TENDER_CAR) && (this->obj.id != OBJ_ACTOR_MA_LOCOMOTIVE)) {
         if (((gPlayer[0].trueZpos - this->obj.pos.z) > 3000.0f) && (D_i5_801BE310 != this->iwork[5])) {
             gSPDisplayList(gMasterDisp++, D_MA_6027BF0);
@@ -2512,39 +2645,46 @@ void Macbeth_Train_Draw(Actor* this) {
     }
 
     Matrix_Pop(&gGfxMatrix);
-    Matrix_Push(&gGfxMatrix);
-    Matrix_Translate(gGfxMatrix, this->fwork[21], this->fwork[6] + 65.0f, -420.0f, MTXF_APPLY);
-    Matrix_RotateY(gGfxMatrix, this->fwork[22] * M_DTOR, MTXF_APPLY);
-    Matrix_RotateX(gGfxMatrix, this->fwork[27] * M_DTOR, MTXF_APPLY);
-    Matrix_SetGfxMtx(&gMasterDisp);
-    Matrix_Scale(gGfxMatrix, this->scale, this->scale, this->scale, MTXF_APPLY);
+#ifdef TARGET_PSP
+    if (skinned == TRAIN_DRAW_LOAD) {
+        RCP_SetupDL(&gMasterDisp, SETUPDL_29);
+    } else
+#endif
+    {
+        Matrix_Push(&gGfxMatrix);
+        Matrix_Translate(gGfxMatrix, this->fwork[21], this->fwork[6] + 65.0f, -420.0f, MTXF_APPLY);
+        Matrix_RotateY(gGfxMatrix, this->fwork[22] * M_DTOR, MTXF_APPLY);
+        Matrix_RotateX(gGfxMatrix, this->fwork[27] * M_DTOR, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        Matrix_Scale(gGfxMatrix, this->scale, this->scale, this->scale, MTXF_APPLY);
 
-    if ((gPlayer[0].trueZpos - this->obj.pos.z) > 3000.0f) {
-        gSPDisplayList(gMasterDisp++, D_MA_6027D40);
-    } else if (this->vel.z > -2.0f) {
-        gSPDisplayList(gMasterDisp++, D_MA_60227F0);
-    } else {
-        gSPDisplayList(gMasterDisp++, D_MA_60239D0);
+        if ((gPlayer[0].trueZpos - this->obj.pos.z) > 3000.0f) {
+            gSPDisplayList(gMasterDisp++, D_MA_6027D40);
+        } else if (this->vel.z > -2.0f) {
+            gSPDisplayList(gMasterDisp++, D_MA_60227F0);
+        } else {
+            gSPDisplayList(gMasterDisp++, D_MA_60239D0);
+        }
+
+        Matrix_Pop(&gGfxMatrix);
+        Matrix_Push(&gGfxMatrix);
+        Matrix_Translate(gGfxMatrix, this->fwork[23], this->fwork[7] + 65.0f, 420.0f, MTXF_APPLY);
+        Matrix_RotateY(gGfxMatrix, this->fwork[24] * M_DTOR, MTXF_APPLY);
+        Matrix_RotateX(gGfxMatrix, this->fwork[28] * M_DTOR, MTXF_APPLY);
+        Matrix_Scale(gGfxMatrix, this->scale, this->scale, this->scale, MTXF_APPLY);
+        Matrix_SetGfxMtx(&gMasterDisp);
+        RCP_SetupDL(&gMasterDisp, SETUPDL_29);
+
+        if ((gPlayer[0].trueZpos - this->obj.pos.z) > 3000.0f) {
+            gSPDisplayList(gMasterDisp++, D_MA_6027D40);
+        } else if (this->vel.z > -2.0f) {
+            gSPDisplayList(gMasterDisp++, D_MA_60227F0);
+        } else {
+            gSPDisplayList(gMasterDisp++, D_MA_60239D0);
+        }
+
+        Matrix_Pop(&gGfxMatrix);
     }
-
-    Matrix_Pop(&gGfxMatrix);
-    Matrix_Push(&gGfxMatrix);
-    Matrix_Translate(gGfxMatrix, this->fwork[23], this->fwork[7] + 65.0f, 420.0f, MTXF_APPLY);
-    Matrix_RotateY(gGfxMatrix, this->fwork[24] * M_DTOR, MTXF_APPLY);
-    Matrix_RotateX(gGfxMatrix, this->fwork[28] * M_DTOR, MTXF_APPLY);
-    Matrix_Scale(gGfxMatrix, this->scale, this->scale, this->scale, MTXF_APPLY);
-    Matrix_SetGfxMtx(&gMasterDisp);
-    RCP_SetupDL(&gMasterDisp, SETUPDL_29);
-
-    if ((gPlayer[0].trueZpos - this->obj.pos.z) > 3000.0f) {
-        gSPDisplayList(gMasterDisp++, D_MA_6027D40);
-    } else if (this->vel.z > -2.0f) {
-        gSPDisplayList(gMasterDisp++, D_MA_60227F0);
-    } else {
-        gSPDisplayList(gMasterDisp++, D_MA_60239D0);
-    }
-
-    Matrix_Pop(&gGfxMatrix);
 
     id = this->obj.id;
     if ((id == OBJ_ACTOR_MA_ROBOT) || (id == OBJ_ACTOR_MA_CONTAINER_BOX)) {
