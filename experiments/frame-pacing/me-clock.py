@@ -101,13 +101,9 @@ def prepare(root, mode):
         capture = directory / "corneria-me.inc.c"
         capture.write_text(replace(capture.read_text(), "C_ME_TICK_LIMIT 6200", "C_ME_TICK_LIMIT 2000"))
         text = sample(text, mist, mode == "mist-clocks")
-    pcm = (root / "src/psp/audio_pcm.c").read_text()
+    pcm = (directory / "audio_pcm.c").read_text()
     pcm = replace(pcm, "sizeof(budgets) / sizeof(*budgets) - 1", "3")
     (directory / "audio_pcm.c").write_text(pcm)
-    make = directory / "fixture.mk"
-    rules = make.read_text().split("\n\n")
-    rule, = [rule for rule in rules if "audio_output.o:" in rule]
-    make.write_text(make.read_text() + "\n" + rule.replace("audio_output", "audio_pcm") + "\n")
     if mode in ("mist-speed", "mist-speed-full"):
         text = full_rate(text)
     path.write_text(text)

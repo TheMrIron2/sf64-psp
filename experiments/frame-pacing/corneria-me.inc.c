@@ -20,11 +20,13 @@ typedef struct {
     u32 submitted, starved, errors;
 } CMeHeader;
 
-static CMeFrame sCMeFrames[C_ME_MAX_FRAMES];
-static CMeJob sCMeJobs[C_ME_MAX_JOBS];
+static CMeFrame* sCMeFrames;
+static CMeJob* sCMeJobs;
+extern u32 sCMeProbe[8];
+extern void* malloc(unsigned int);
+static int sCMeDone;
 static CMeHeader sCMeHeader;
 static volatile int sCMeActive;
-static int sCMeDone;
 static s32 sCMeArenaStart;
 static u32 sCMeInitial[3];
 
@@ -33,6 +35,12 @@ u32 CMe_LevelMode(void);
 void CMe_OutputCounts(u32* counts);
 int scePowerGetCpuClockFrequencyInt(void);
 int scePowerGetBusClockFrequencyInt(void);
+
+void CMe_Prepare(void) {
+    sCMeFrames = malloc(sizeof(CMeFrame) * C_ME_MAX_FRAMES);
+    sCMeJobs = malloc(sizeof(CMeJob) * C_ME_MAX_JOBS);
+    if (!sCMeFrames || !sCMeJobs) sCMeDone = 1;
+}
 
 static void CMe_Save(void) {
     u32 counts[3];
@@ -60,6 +68,11 @@ static void CMe_Save(void) {
     }
     if (sceIoClose(fd) < 0) return;
 
+    fd = sceIoOpen("host0:/cm-probe.bin", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (fd >= 0) {
+        sceIoWrite(fd, sCMeProbe, sizeof(u32) * 8);
+        sceIoClose(fd);
+    }
     fd = sceIoOpen("host0:/cm-profile.done", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
     if (fd >= 0) {
         sceIoWrite(fd, "ok\n", 3);

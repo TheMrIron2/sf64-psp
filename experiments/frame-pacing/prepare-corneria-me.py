@@ -135,6 +135,7 @@ static volatile u32 sCMeMailbox[16] __attribute__((aligned(64), section(".uncach
 #define sCMeCycles (((volatile u32*) ((uintptr_t) sCMeMailbox | 0x40000000u))[0])
 #define sCMeVmeGroups (((volatile u32*) ((uintptr_t) sCMeMailbox | 0x40000000u))[1])
 
+u32 sCMeProbe[8];
 static u32 cme_count(void) {{
     u32 value;
     __asm__ volatile("mfc0 %0, $9" : "=r"(value) :: "memory");
@@ -156,6 +157,21 @@ static u32 cme_count(void) {{
                  sceKernelGetSystemTimeLow() - sPendingStart, sLastError);
 ''' + end)
     sources[name] = text
+
+    name = "src/psp/audio_pcm.c"
+    sources[name] = replace((root / name).read_text(), "    count = i;", """    count = i;
+    {
+        extern unsigned sCMeProbe[8];
+        sCMeProbe[0] = (unsigned)pool;
+        sCMeProbe[1] = used;
+        sCMeProbe[2] = tier;
+    }""")
+    name = "src/psp/main.c"
+    sources[name] = replace((root / name).read_text(), "    PspAudioPcm_Init();", """    PspAudioPcm_Init();
+    {
+        extern void CMe_Prepare(void);
+        CMe_Prepare();
+    }""")
 
     make = []
     for name, text in sources.items():

@@ -36,7 +36,7 @@ def distribution(values, divisor):
     return " / ".join(f"{value / divisor:.3f}" for value in (median(ordered), p95, p99, ordered[-1]))
 
 
-def summarize(frames, jobs, output, window):
+def summarize(frames, jobs, output, window, *, cycles=True):
     presented = [(start + duration) & MASK for _, _, start, duration, shown in frames if shown]
     gaps = [(then - now) & MASK for now, then in zip(presented, presented[1:])]
     elapsed = sum(gaps) / 1e6
@@ -44,6 +44,10 @@ def summarize(frames, jobs, output, window):
     counts = [row[2] for row in good]
     commands = sum(row[1] for row in good)
     ticks_by_mode = Counter({tick: mode for tick, mode, *_ in frames}.values())
+    work = {
+        "ME work (thousands of CP0 count ticks)": distribution(counts, 1000) if all(counts) else "Unavailable",
+        "ME count ticks per command": f"{sum(counts) / commands:.2f}" if all(counts) else "Unavailable",
+    } if cycles else {}
     return {
         "Gameplay tick window": f"{window[0]}–{window[1] - 1}",
         "GFX tasks / presentations": f"{len(frames)} / {len(presented)}",
@@ -54,8 +58,7 @@ def summarize(frames, jobs, output, window):
         "Presentation gaps >34 / >50 ms": f"{sum(x > 34000 for x in gaps)} / {sum(x > 50000 for x in gaps)}",
         "ME batches / command count": f"{len(good)} / {commands}",
         "Batches with VME output / VME groups": f"{sum(row[3] > 0 for row in good)} / {sum(row[3] for row in good)}",
-        "ME work (thousands of CP0 count ticks)": distribution(counts, 1000) if all(counts) else "Unavailable",
-        "ME count ticks per command": f"{sum(counts) / commands:.2f}" if all(counts) else "Unavailable",
+        **work,
         "Submission to collection (ms)": distribution([row[4] for row in good], 1000),
         "PCM submissions / starvation / output errors": " / ".join(map(str, output)),
         "ME errors": str(len(jobs) - len(good)),

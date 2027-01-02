@@ -43,8 +43,9 @@ pspsh -e 'chdir host0:/corneria-me/pre-mist'
 pspsh -e 'host0:/corneria-me/pre-mist/starfox64.psp.prx'
 ```
 
-Wait for `cm-profile.done` in the HostFS root. Move the marker and
-`cm-profile.bin` into that run's artifact directory. Repeat for `current`.
+Wait for `cm-profile.done` in the HostFS root. Move the marker,
+`cm-profile.bin` and `cm-probe.bin` into that run's artifact directory.
+Repeat for `current`.
 The game dumps buffered timings only after the capture window ends, and both
 builds disable logging, the overlay and the full audio profiler.
 
@@ -62,6 +63,12 @@ return zero deltas. Submission-to-collection time includes the time before the
 producer collects a finished batch, so it is sensitive to scheduling.
 VME groups count batches of DSP output published by the envelope path.
 
+Allocate the 390 KiB of capture storage after `PspAudioPcm_Init`. The
+original static arrays in the fixture at `69ad007c` displaced the 2 MiB
+pool on the PSP Go. The first three little-endian words of the eight-word
+`cm-probe.bin` record the PCM base address, byte count and tier mask.
+Check them with `od -An -tx4 cm-probe.bin` before comparing builds.
+
 ## PSP Go clock investigation
 
 The original ME Count samples came back as zeros. The clock experiment uses
@@ -74,9 +81,9 @@ Use the isolated snapshots above, based on the production game at
 `121454a9` and the legacy game at `3f10af7a`. Apply each mode, run its
 snapshot's printed build command and capture the resulting PRX before
 applying the next mode. Keep a separate HostFS directory for each run.
-The generator caps the PCM pool at the 1 MiB tier selected on this Go
-under MIST. Use separate build directories for the ordinary uncapped fixture
-and the clock trials to keep the PCM object separate.
+The generator caps the PCM pool at the 1 MiB tier selected by the original
+instrumented MIST build. The uncapped experiment below measures the
+divider change with the pool selected before profiling starts.
 
 ```sh
 python3 experiments/frame-pacing/me-clock.py legacy-phase /tmp/sf64-corneria-me-ab/pre-mist
@@ -122,3 +129,67 @@ python3 experiments/frame-pacing/me-clock.py manual /tmp/sf64-mist-rate-test
 Cold boot the candidate, select Async at 222 MHz and check audio during
 busy gameplay. Repeat several sleep cycles during gameplay. Check the
 same sequence at 333 MHz, switch through Sync and Off, and exit via HOME.
+
+## MIST completion polling
+
+Use the isolated snapshots and settings above. Build the ordinary
+`pre-mist` snapshot for the legacy reference. Generate the full-rate
+MIST variant in the current snapshot and run its printed make command.
+
+```sh
+python3 experiments/frame-pacing/me-poll.py prepare /tmp/sf64-corneria-me-ab/current
+```
+
+Stage that same PRX in two fresh HostFS directories. Leave
+`host0:/cm-backoff` absent for the 100 µs run. Create an empty file at
+that path before launching the second run, then move it into the second
+capture directory when done. Only the wait for an active job changes
+to 1000 µs. Startup, suspend and resume retain their usual timing.
+
+For the firmware divider controls, regenerate the current fixture with
+`--stock`, rebuild and repeat the same pair of launches. Reset PSPLink
+between runs. Keep the PRX and settings beside each capture for verification.
+
+```sh
+python3 experiments/frame-pacing/me-poll.py prepare /tmp/sf64-corneria-me-ab/current --stock
+# after capturing both firmware runs rebuild for the divider check
+python3 experiments/frame-pacing/me-poll.py prepare /tmp/sf64-corneria-me-ab/current --half
+# after capturing both divider checks
+python3 experiments/frame-pacing/me-poll.py report /path/to/poll-normal /path/to/poll-slow \
+    --stock /path/to/poll-stock /path/to/poll-stock-slow --legacy /path/to/poll-legacy \
+    --half /path/to/poll-half /path/to/poll-half-slow
+```
+
+For these MIST captures the third word of each job counts delay calls
+in place of CP0 ticks. Use the poll report for these files. Probe words
+four and five identify the longer wait and firmware control respectively.
+The report checks both flags, the flight window, PRX identity for the
+two wait intervals, settings across runs and PCM tier across MIST runs.
+Legacy can use a larger pool because it has a different address limit.
+
+The firmware runs leave the ME divider alone. Their clock is unknown.
+The default trial applies the clock experiment's conditional 1:1 override.
+Only the separate `--half` check records the actual ratio. On the ME it
+reads the incoming ratio, switches 511/511 to 1/2 for the mix, and restores
+the original value before publishing completion. It leaves all other
+values alone. Run this pair in reverse order, starting with the 1 ms wait.
+The last three probe words hold the initial ratio, last mixing ratio and
+number of unexpected readings. The report requires a stable incoming
+ratio, a 1/2 readback during mixing and successful restoration.
+
+On the January 2 run both divider probes returned zero. To reproduce
+that report, replace `--half` in the report command with `--zero`.
+This keeps the pair separate and rejects captures with a nonzero saved
+or active value. No clock rate can be inferred from these captures.
+
+For an unprofiled hardware test, use a fresh isolated snapshot with the
+tracked `include/mods.h`. This edits only the snapshot's `audio_me.c`.
+Use `--stock` alongside `--manual` to test just the delay change.
+
+```sh
+python3 experiments/frame-pacing/me-poll.py prepare /tmp/sf64-poll-manual --manual
+cd /tmp/sf64-poll-manual && make -j10 psp
+```
+
+Check for clean audio and consistent frame pacing on Corneria, then
+repeat the wake and clock checks above.

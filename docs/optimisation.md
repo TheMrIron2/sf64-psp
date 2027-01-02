@@ -1849,7 +1849,7 @@ value before publishing completion recovered the legacy loop time.
 [Register layout](https://www.psdevwiki.com/psp/Hardware_Registers#0xBC200000:_CPU/bus_frequency)
 
 The early Corneria test used game ticks 520–1999 and capped both builds at
-the 1 MiB predecoded PCM tier seen on this Go with MIST. The CPU observed
+the 1 MiB predecoded PCM tier seen in the original profiler. The CPU observed
 one job in sixteen via uncached markers. The loop ran after the measured
 mixer work on those jobs. Ordinary turnaround excludes every probe job.
 
@@ -1884,14 +1884,63 @@ measured sections. These are single passes on one PSP Go.
 The task-local divider recovered 88% of the lost presentation rate.
 The full-rate candidate still had 4,264 of 9,670 renderer calls above
 16.683 ms. Split fresh and interpolated frames, render work and waits
-before assigning the remainder to graphics or audio. A second opportunity
-is to rank PCM residency by saved decode work per byte at the smaller
-tier. The ME still needs low-memory sample addresses.
+before assigning the remainder to graphics or audio.
 
 The candidate is experimental. The divider readback and loop measurements
 cover active mixing on this Go. Check wake, live clock changes and other
 models before considering a default change.
 [Reproduction](../experiments/frame-pacing/corneria-me.md#psp-go-clock-investigation) · [Hardware comparison](../build/experiments/psplink-mist/corneria-me/clock-report.md)
+
+### MIST completion polling on PSP Go
+
+The original profiler reserved 390 KiB in static arrays before PCM setup.
+MIST needs the entire PCM pool below `0x0a000000`. Allocating those arrays
+after predecode let the 2 MiB tier fit on this Go. Record the base address,
+byte count and tier mask with every capture. The 1 MiB clock experiment
+still compares like budgets, but its results should stay separate from
+the uncapped runs.
+
+The MIST audio thread checks a shared completion flag before querying
+firmware status. While the ME is mixing, short timed sleeps can repeatedly
+wake the audio thread. Change only the delay for pending audio work.
+Keep the final firmware check, timeout, suspend handling and boot and
+resume probes intact. A delay count measures calls to `sceKernelDelayThread`.
+It does not measure CPU time or count calls into MIST.
+
+On the Go at 222/111 MHz, each pair used the same unified PRX and a
+startup marker to select the delay. The 480 × 272 GU Fast run used
+neutral controls, full shields, Async audio and ticks 520–6199. Each
+row represents one flight. The MIST pool held 2,096,160 bytes. Legacy
+held 5,673,376 bytes, so it serves as a whole-game reference.
+
+| ME policy | Wait | Presentations/s | Gaps >34 ms | GFX p95 | Audio median | Delays/batch |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy | interrupt | 51.43 | 85 | 23.70 ms | 8.92 ms | — |
+| Firmware | 100 µs | 51.98 | 71 | 23.45 ms | 9.28 ms | 35.24 |
+| Firmware | 1 ms | 54.98 | 3 | 20.92 ms | 9.75 ms | 9.02 |
+| Zero readback | 100 µs | 51.69 | 73 | 23.72 ms | 9.26 ms | 35.32 |
+| Zero readback | 1 ms | 54.86 | 5 | 21.08 ms | 9.76 ms | 9.04 |
+| Conditional 1:1 | 100 µs | 51.91 | 72 | 23.56 ms | 9.27 ms | 35.20 |
+| Conditional 1:1 | 1 ms | 55.00 | 5 | 20.84 ms | 9.74 ms | 9.03 |
+
+With the divider left alone, the longer wait cut delay calls from
+202,395 to 51,808. Presentation rate improved in all six sections.
+During ticks 2500–3499 it rose from 49.51 to 54.41. Median submission
+to collection increased by 0.47 ms. The firmware and conditional 1:1
+pairs produced similar results. Neither pair recorded the actual divider.
+
+The final pair reversed the order and attempted a 1:2 control. The ME
+reported zero at `0xbc200000` in both runs. The shared mailbox also
+contained zero after the second capture. The guard left this value
+untouched. These runs repeat the polling comparison at an unknown ME
+clock. They cannot establish the effect of polling at half rate.
+
+All seven runs completed with no ME errors, starvation or output errors.
+The best supported change is a 1 ms sleep in the MIST completion loop.
+Test a clean EBOOT across sleep, wake and live clock changes before
+promotion. The earlier divider result needs a separate cold boot check.
+
+[Reproduction](../experiments/frame-pacing/corneria-me.md#mist-completion-polling) · [Hardware comparison](../build/experiments/psplink-mist/corneria-me/poll-report.md)
 
 ## Media Engine trials — 26 November 2026
 
