@@ -61,3 +61,64 @@ VME release. The report marks the count unavailable when the hardware reads
 return zero deltas. Submission-to-collection time includes the time before the
 producer collects a finished batch, so it is sensitive to scheduling.
 VME groups count batches of DSP output published by the envelope path.
+
+## PSP Go clock investigation
+
+The original ME Count samples came back as zeros. The clock experiment uses
+Allegrex system time to observe the ME passing five milestones through
+uncached memory. One in sixteen jobs ends with the same 120,000-iteration
+integer loop on both engines. The sampled jobs include observer overhead.
+Use the separate lightweight capture for presentation performance.
+
+Use the isolated snapshots above, based on the production game at
+`121454a9` and the legacy game at `3f10af7a`. Apply each mode, run its
+snapshot's printed build command and capture the resulting PRX before
+applying the next mode. Keep a separate HostFS directory for each run.
+The generator caps the PCM pool at the 1 MiB tier selected on this Go
+under MIST. Use separate build directories for the ordinary uncapped fixture
+and the clock trials to keep the PCM object separate.
+
+```sh
+python3 experiments/frame-pacing/me-clock.py legacy-phase /tmp/sf64-corneria-me-ab/pre-mist
+python3 experiments/frame-pacing/me-clock.py mist-phase /tmp/sf64-corneria-me-ab/current
+python3 experiments/frame-pacing/me-clock.py mist-clocks /tmp/sf64-corneria-me-ab/current
+python3 experiments/frame-pacing/me-clock.py mist-speed /tmp/sf64-corneria-me-ab/current
+python3 experiments/frame-pacing/me-clock.py mist-speed-full /tmp/sf64-corneria-me-ab/current
+```
+
+The first four modes cover ticks 520–1999. Use the phase reader for those
+files. A positive final word in a sampled audio row holds the fifth timestamp.
+The first observation starts after the trigger returns and can miss the
+beginning of the job. The mixer bracket surrounds command interpretation,
+and the finish bracket includes output publication and VME release.
+
+```sh
+python3 experiments/frame-pacing/me-clock.py report /path/to/legacy-phase/cm-profile.bin
+```
+
+The `mist-clocks` mode alternates sets of eight jobs with VME eligible or
+forced scalar. The fixed loop always samples a VME-eligible job. Use
+`psp-nm` to locate `sCMeMailbox` in the ELF and `pspsh -e 'modinfo UID'`
+to get the runtime text base. Read the uncached address with
+`pspsh -e 'memdump ADDRESS w'`, where ADDRESS is the symbol offset plus the
+base with bit 30 set. Words 4–6 contain the ME register values starting at
+`0xbc200000`. The original trial also recorded CP0 Status and Config for
+inspection. The retained fixture only reads the three clock words.
+
+The `mist-speed` mode temporarily replaces the observed half-rate ME CPU
+setting with the legacy 1:1 ratio. It restores the saved ratio after each
+audio batch. The `mist-speed-full` variant removes the phase probes and runs
+the original 520–6199 window. Use `report-corneria-me.py` with that file as
+the second argument.
+
+For a natural wake test use a separate, fresh source snapshot with the
+tracked `include/mods.h`. The manual mode edits just that snapshot's
+`src/psp/audio_me.c`. Build the unified EBOOT there with `make -j10 psp`.
+
+```sh
+python3 experiments/frame-pacing/me-clock.py manual /tmp/sf64-mist-rate-test
+```
+
+Cold boot the candidate, select Async at 222 MHz and check audio during
+busy gameplay. Repeat several sleep cycles during gameplay. Check the
+same sequence at 333 MHz, switch through Sync and Off, and exit via HOME.

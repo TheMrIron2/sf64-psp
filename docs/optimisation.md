@@ -1838,6 +1838,61 @@ this PSP, so the recorded audio latency covers the combined path from
 submission to collection.
 [Fixture and reproduction steps](../experiments/frame-pacing/corneria-me.md) · [Raw captures and full summary](../build/experiments/psplink-mist/corneria-me/report.md)
 
+### MIST clock investigation on PSP Go
+
+The persistent worker's `meLibOnPreProcess` sets three ratios to 511/511.
+The firmware task reported `0x00010002`, `0x01ff01ff` and `0x01ff01ff`
+starting at `0xbc200000`. The first register gave a 1:2 CPU ratio. A
+120,000-iteration integer loop on the ME took twice as long in that state.
+Setting only the first word to 511/511 for the job and restoring the saved
+value before publishing completion recovered the legacy loop time.
+[Register layout](https://www.psdevwiki.com/psp/Hardware_Registers#0xBC200000:_CPU/bus_frequency)
+
+The early Corneria test used game ticks 520–1999 and capped both builds at
+the 1 MiB predecoded PCM tier seen on this Go with MIST. The CPU observed
+one job in sixteen via uncached markers. The loop ran after the measured
+mixer work on those jobs. Ordinary turnaround excludes every probe job.
+
+| 222/111 MHz | Legacy | MIST | MIST with task-local 1:1 |
+| --- | ---: | ---: | ---: |
+| Sampled jobs | 94 | 94 | 93 |
+| Fixed loop median | 2.716 ms | 5.432 ms | 2.717 ms |
+| Mixer mean | 7.131 ms | 12.322 ms | 7.283 ms |
+| Ordinary jobs | 1,403 | 1,403 | 1,403 |
+| Mean commands per ordinary job | 577.0 | 577.8 | 578.2 |
+| Mean submission to collection | 7.593 ms | 13.263 ms | 7.963 ms |
+
+In a separate MIST image alternating VME eligibility every eight jobs,
+658 ordinary batches publishing DSP groups averaged 13.26 ms, against
+19.75 ms for 744 batches without DSP output. Their average command
+counts were 574 and 580 respectively. Keep the VME envelope path enabled.
+
+The longer lightweight run used the same 1 MiB tier and 520–6199 tick
+window as the previous MIST capture. Audio command count went from
+4,367,736 to 4,367,021. Both runs completed 5,743 batches without
+starvation, ME errors or output errors. The frame rate rose in all six
+measured sections. These are single passes on one PSP Go.
+
+| Measure | MIST | MIST with task-local 1:1 | Legacy |
+| --- | ---: | ---: | ---: |
+| Presentations/s | 47.16 | 51.03 | 51.55 |
+| Ticks 2500–3499 presentations/s | 42.54 | 48.40 | 49.36 |
+| GFX task p95 | 26.51 ms | 24.01 ms | 23.69 ms |
+| Gaps above 34 ms | 372 | 108 | 74 |
+| Audio turnaround median | 16.81 ms | 10.04 ms | 8.94 ms |
+
+The task-local divider recovered 88% of the lost presentation rate.
+The full-rate candidate still had 4,264 of 9,670 renderer calls above
+16.683 ms. Split fresh and interpolated frames, render work and waits
+before assigning the remainder to graphics or audio. A second opportunity
+is to rank PCM residency by saved decode work per byte at the smaller
+tier. The ME still needs low-memory sample addresses.
+
+The candidate is experimental. The divider readback and loop measurements
+cover active mixing on this Go. Check wake, live clock changes and other
+models before considering a default change.
+[Reproduction](../experiments/frame-pacing/corneria-me.md#psp-go-clock-investigation) · [Hardware comparison](../build/experiments/psplink-mist/corneria-me/clock-report.md)
+
 ## Media Engine trials — 26 November 2026
 
 The idle backoff trial added a bounded 128-iteration delay between idle
