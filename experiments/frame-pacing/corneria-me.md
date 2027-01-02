@@ -193,3 +193,30 @@ cd /tmp/sf64-poll-manual && make -j10 psp
 
 Check for clean audio and consistent frame pacing on Corneria, then
 repeat the wake and clock checks above.
+
+## First completion check by command count
+
+Use a fresh current snapshot from the setup above. Apply the following
+fixture, then build with the current snapshot's printed make command.
+
+```sh
+python3 experiments/frame-pacing/me-first-check.py prepare /tmp/sf64-corneria-me-ab/current
+```
+
+Stage the same PRX twice with the firmware divider untouched. Run with
+no `host0:/cm-backoff` marker for the 1 ms control. Create the marker
+before the second launch to enable the adaptive delay. Archive settings,
+PRX, profile and probe for both launches as in the polling experiment.
+Move the marker out of the HostFS root after capture.
+
+```sh
+python3 experiments/frame-pacing/me-first-check.py report /path/to/first-fixed /path/to/first-slow
+```
+
+For manual testing, apply the following command to a fresh isolated
+snapshot with tracked mods.h and build the unified game.
+
+```sh
+python3 experiments/frame-pacing/me-first-check.py manual /tmp/sf64-first-manual
+cd /tmp/sf64-first-manual && make -j10 psp
+```

@@ -1942,6 +1942,35 @@ promotion. The earlier divider result needs a separate cold boot check.
 
 [Reproduction](../experiments/frame-pacing/corneria-me.md#mist-completion-polling) · [Hardware comparison](../build/experiments/psplink-mist/corneria-me/poll-report.md)
 
+### First completion check by command count
+
+On the previous 222 MHz flight, batches of 900–999 commands took at
+least 10.7 ms from submission to collection. After checking for completion
+once, the trial sleeps until 10 µs per command have elapsed since
+submission, capped at 10 ms. The minimum sleep and subsequent checks
+use 1 ms. The estimate only schedules a check. Firmware still confirms
+completion before the game reuses memory.
+
+One pair of Corneria runs on the same PSP Go used the same PRX, GU Fast
+at 480 × 272 and 222/111 MHz, Async MIST with VME, a 2 MiB PCM tier
+and no clock override. Both covered ticks 520–6199.
+
+| Measure | Fixed 1 ms | Adaptive first check |
+| --- | ---: | ---: |
+| Presentations/s | 54.996 | 55.692 |
+| GFX p95 | 20.973 ms | 20.495 ms |
+| Presentation gap p99 | 29.807 ms | 29.047 ms |
+| Gaps above 34 ms | 5 | 1 |
+| Delay calls per batch | 9.02 | 3.28 |
+| Audio turnaround median | 9.740 ms | 9.775 ms |
+| Audio turnaround p95 | 14.053 ms | 13.667 ms |
+
+All six sections improved. Neither flight reported starvation, output
+errors or ME errors. Faster clocks or different command mixes may finish
+before the estimate. Check latency at 333 MHz, other stages and repeated
+sleep and wake before adopting the change.
+[Reproduction](../experiments/frame-pacing/corneria-me.md#first-completion-check-by-command-count) · [Hardware comparison](../build/experiments/psplink-mist/corneria-me/first-report.md)
+
 ## Media Engine trials — 26 November 2026
 
 The idle backoff trial added a bounded 128-iteration delay between idle
