@@ -1720,7 +1720,7 @@ static s32 psp_audio_mixer_execute_command_list(const Acmd* commands,
                 aEnvSetup1Impl((w0 >> 16) & 0xFF, w0 & 0xFFFF, w1 >> 16, w1 & 0xFFFF, 0, 0, 0, 0);
                 break;
             case A_ENVMIXER:
-#if defined(TARGET_PSP) && PSP_AUDIO && PSP_AUDIO_ME_ENABLED && !PSP_AUDIO_ME_MIST && !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
+#if defined(TARGET_PSP) && PSP_AUDIO && PSP_AUDIO_ME_ENABLED && !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
                 if (env && PspAudioEnvelope_Mix(env, commands, i, segmentEnd, BUF_S16(0x450), BUF_S16(0x990),
                                                 rspa.vol, rspa.rate, rspa.vol_wet, rspa.rate_wet)) break;
 #endif

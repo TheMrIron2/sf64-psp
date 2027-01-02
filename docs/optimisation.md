@@ -1808,9 +1808,11 @@ independent library change.
 
 ## Media Engine suspend tests
 
-Use the [MIST and Allegrex-only test builds](media-engine-mist.md) to compare
-suspend stability while keeping the same scalar mixer. Sync and Off in the
-legacy EBOOT still boot the persistent ME worker.
+The [default MIST build](media-engine-mist.md) checks ME availability after
+wake and rebuilds VME scratch state for each audio job. It compares the first
+active envelope group against scalar replay after each mixer handover. The
+older scalar MIST EBOOT can serve as a hardware comparison for the VME path.
+Keep logging disabled for frame-time qualification.
 
 ## Media Engine trials — 26 November 2026
 

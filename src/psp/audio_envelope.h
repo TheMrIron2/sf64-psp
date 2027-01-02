@@ -181,6 +181,10 @@ static int transfer(void* local, u32 offset, u32 n, u32 ctrl) {
 
 struct PspAudioEnvelope {
     u32 ctx[2][Words], end, count, failure;
+#if PSP_AUDIO_ME_MIST
+    int active;
+    int checked;
+#endif
     u16 setup[Voices][7];
     s16 pcm[Voices][Length];
     s16 output[4][Length+64] __attribute__((aligned(64)));
@@ -203,7 +207,54 @@ static int run_context(const u32* ctx, int delta) {
     return 1;
 }
 
-static int finish_group(PspAudioEnvelope* env, s16* channels) {
+static int envelope_mapper_ready(void) {
+    return meCoreSystemTable != NULL &&
+           (uintptr_t) meCoreBusClockEnableDMACPrimMux != ME_CORE_BASE_ADDR &&
+           (uintptr_t) meCoreBusClockEnableVMECtrl != ME_CORE_BASE_ADDR &&
+#if PSP_AUDIO_ME_MIST
+           (uintptr_t) meCoreBusClockDisableDMACPrimMux != ME_CORE_BASE_ADDR &&
+           (uintptr_t) meCoreBusClockDisableVMECtrl != ME_CORE_BASE_ADDR &&
+#endif
+           (uintptr_t) meCoreMemcpy != ME_CORE_BASE_ADDR &&
+           (uintptr_t) meCoreDcacheWritebackInvalidateRange != ME_CORE_BASE_ADDR &&
+           (uintptr_t) meCoreDcacheInvalidateRange != ME_CORE_BASE_ADDR;
+}
+
+static void replay(PspAudioEnvelope* env, s16* pcm);
+
+#if PSP_AUDIO_ME_MIST
+static int envelope_start(PspAudioEnvelope* env) {
+    if (!envelope_mapper_ready()) return 0;
+
+    vmeLibEnable();
+    env->active = 1;
+    if (STATUS & 0xa00) return 0;
+
+    vmeLibConfigTransfer(0);
+    envelope_contexts(env->ctx, Length);
+    return 1;
+}
+
+static int envelope_check(PspAudioEnvelope* env, s16* pcm, const s16* channels) {
+    int changed = 0;
+
+    for (int lane = 0; lane < 4; ++lane)
+        for (int i = 0; i < Length; ++i)
+            changed |= channels[lane*192+i] != env->output[lane][32+i];
+
+    // keep the scalar result while checking the dsp output
+    replay(env, pcm);
+    for (int lane = 0; lane < 4; ++lane)
+        for (int i = 0; i < Length; ++i)
+            if (channels[lane*192+i] != env->output[lane][32+i]) return 7;
+
+    env->checked = changed;
+    return 0;
+}
+#endif
+
+static int finish_group(PspAudioEnvelope* env, s16* pcm, s16* channels) {
+    int result = 0;
     for (int lane = 0; lane < 4; ++lane) {
         s16* row = env->output[lane];
         for (int i = 0; i < 32; ++i) row[i] = row[32+Length+i] = 0x7373;
@@ -214,11 +265,20 @@ static int finish_group(PspAudioEnvelope* env, s16* channels) {
             if (row[i] != 0x7373 || row[32+Length+i] != 0x7373) return 6;
     }
     program(NULL);
-    // Publish only after all four guarded transfers have finished
-    for (int lane = 0; lane < 4; ++lane)
-        meCoreMemcpy(channels + lane*192, env->output[lane]+32, Length*2);
+#if PSP_AUDIO_ME_MIST
+    if (!env->checked) {
+        result = envelope_check(env, pcm, channels);
+    } else
+#else
+    (void) pcm;
+#endif
+    {
+        // publish only after all four guarded transfers have finished
+        for (int lane = 0; lane < 4; ++lane)
+            meCoreMemcpy(channels + lane*192, env->output[lane]+32, Length*2);
+    }
     env->count = 0;
-    return 0;
+    return result;
 }
 
 static void replay(PspAudioEnvelope* env, s16* pcm) {
@@ -240,6 +300,12 @@ int PspAudioEnvelope_Mix(PspAudioEnvelope* env, const Acmd* list, int i, int end
     if (!env->count) {
         int length = envelope_span(list+i, end-i, Length, 2);
         if (length <= 1) return 0;
+#if PSP_AUDIO_ME_MIST
+        if (!env->active && !envelope_start(env)) {
+            env->failure = 1;
+            return 0;
+        }
+#endif
         env->end = i+length;
         if (STATUS & 0xa00) {
             env->failure = 1;
@@ -279,9 +345,9 @@ int PspAudioEnvelope_Mix(PspAudioEnvelope* env, const Acmd* list, int i, int end
         }
     }
     if (!env->failure && ((u32)(i+1) == env->end || env->count == Voices))
-        env->failure = finish_group(env, channels);
+        env->failure = finish_group(env, pcm, channels);
     // A failed batch still owns its original accumulators in DMEM
-    if (env->failure) replay(env, pcm);
+    if (env->failure && env->count) replay(env, pcm);
     return 1;
 }
 

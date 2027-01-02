@@ -35,7 +35,9 @@ Special thanks:
 
 And to everyone else in the PSP scene that helped make this a reality!
 
-The original README continues below. Follow the build instructions up to `make init`, and compile with `make psp`.
+The original README continues below. Follow the build instructions up to
+`make init`. For the full PSP build, install the Media Engine libraries
+described in the [MIST build notes](docs/media-engine-mist.md) and run `make psp`.
 
 [![Discord Invitation](https://discordapp.com/api/guilds/1190102597521133700/widget.png?style=banner2 'Starfox 64')](https://discord.gg/tuwdmuTTqc)
 

@@ -77,11 +77,12 @@ termination. Current mode switching drains audio and transfers mixer
 ownership. A still-running job bars CPU fallback. A future graphics worker
 must acknowledge cancellation and release GE references separately.
 
-**Alternative launch model.** [MIST](https://github.com/mcidclan/psp-media-engine-mist/tree/5c5743fcfbd237e43b40e783d314a1f8edbe1b60)
-README and `samples/poc-mist-vme` describe asynchronous custom tasks under
-the firmware wrapper. The author reports working suspend on Phat and Slim
-and requires a persistent loop to exit before sleep or another ME syscall.
-This is a lifecycle alternative to investigate independently of DSP kernels.
+**Production launch model.** [MIST](https://github.com/mcidclan/psp-media-engine-mist/tree/5c5743fcfbd237e43b40e783d314a1f8edbe1b60)
+runs each audio batch as a finite task under the firmware wrapper. The
+scheduler verifies the retained task entry after resume. The production VME
+envelope path releases its DSP clocks before the task returns to firmware.
+See the [build and suspend checklist](media-engine-mist.md). The worker
+described above remains available for the legacy VME diagnostics.
 
 ## PSPLink baseline checkpoint
 

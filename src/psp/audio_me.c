@@ -124,6 +124,7 @@ enum {
     PSP_AUDIO_ME_SHARED_EXIT,
 #if PSP_AUDIO_ME_MIST
     PSP_AUDIO_ME_SHARED_MIST_COMPLETED,
+    PSP_AUDIO_ME_SHARED_MIST_VME,
 #endif
     PSP_AUDIO_ME_SHARED_COMPLETION_ENABLED,
     PSP_AUDIO_ME_SHARED_INVALIDATE_MIXER,
@@ -200,6 +201,7 @@ static int sMixerOnMe;
 #define sMeExit PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_EXIT]
 #if PSP_AUDIO_ME_MIST
 #define sMistCompleted PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_MIST_COMPLETED]
+#define sMistVme PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_MIST_VME]
 #endif
 #define sMeCompletionEnabled PSP_AUDIO_ME_SHARED[PSP_AUDIO_ME_SHARED_COMPLETION_ENABLED]
 #if PSP_AUDIO_VME
@@ -5992,7 +5994,22 @@ static void psp_audio_me_mix(const Acmd* commands, s32 commandCount, PspAudioEnv
 #endif
 }
 
+#if !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
+#include "src/psp/audio_envelope.h"
+#endif
+
 #if PSP_AUDIO_ME_MIST
+enum {
+    MIST_VME_UNCHECKED,
+    MIST_VME_VERIFIED,
+    MIST_VME_DISABLED,
+};
+
+#if !PSP_AUDIO_PROFILE
+// keep dma destinations reserved after a vme fault
+static PspAudioEnvelope sMistEnvelope __attribute__((aligned(64)));
+#endif
+
 extern int PspAudioMe_MistEntry(int index, void* job);
 
 void PspAudioMe_MistRun(int index, void* job) {
@@ -6001,9 +6018,37 @@ void PspAudioMe_MistRun(int index, void* job) {
     if (job != NULL) {
         const Acmd* commands = (const Acmd*) (uintptr_t) sMeCommands;
         s32 commandCount = (s32) sMeCommandCount;
+        PspAudioEnvelope* envelope = NULL;
 
+#if !PSP_AUDIO_PROFILE
+        u32 vmeState = sMistVme;
+        if (vmeState != MIST_VME_DISABLED) {
+            envelope = &sMistEnvelope;
+            // begin with fresh scratch state even after a resume
+            envelope->active = 0;
+            envelope->count = 0;
+            envelope->failure = 0;
+            envelope->checked = vmeState == MIST_VME_VERIFIED && !sMeInvalidateMixer;
+            if (sMeInvalidateMixer) {
+                psp_audio_me_invalidate_range_me(&meCoreSystemTable, sizeof(meCoreSystemTable));
+            }
+        }
+#endif
         psp_audio_me_prepare_mix(commands, commandCount);
-        psp_audio_me_mix(commands, commandCount, NULL);
+        psp_audio_me_mix(commands, commandCount, envelope);
+#if !PSP_AUDIO_PROFILE
+        if (envelope) {
+            if (envelope->active) {
+                vmeLibDisable();
+                envelope->active = 0;
+            }
+            if (envelope->failure) {
+                sMistVme = MIST_VME_DISABLED;
+            } else {
+                sMistVme = envelope->checked ? MIST_VME_VERIFIED : MIST_VME_UNCHECKED;
+            }
+        }
+#endif
     }
     __asm__ volatile("sync" ::: "memory");
     sMistCompleted = 1;
@@ -6171,6 +6216,7 @@ static int psp_audio_mist_boot(void) {
     if (result >= 0) {
         sMistFirmwareTable = meMistCall(psp_audio_mist_firmware_table, NULL);
         if (sMistFirmwareTable == ME_CORE_T2_IMG_TABLE || sMistFirmwareTable == ME_CORE_IMG_TABLE) {
+            sceKernelDcacheWritebackRange(&meCoreSystemTable, sizeof(meCoreSystemTable));
             meMistInjectSyscall(&injector);
             result = psp_audio_mist_probe();
             if (result >= 0) {
@@ -6197,6 +6243,7 @@ static int psp_audio_mist_resume(void) {
     result = meMistCall(psp_audio_mist_firmware_table, NULL) == sMistFirmwareTable
                  ? psp_audio_mist_probe() : -1;
     if (result >= 0 && !sMistSuspending && generation == sMistResumeGeneration) {
+        if (sMistVme == MIST_VME_VERIFIED) sMistVme = MIST_VME_UNCHECKED;
         sMeInvalidateMixer = 1;
         meLibSync();
         sMistValidatedResume = generation;
@@ -6207,17 +6254,9 @@ static int psp_audio_mist_resume(void) {
 }
 #else
 #if !PSP_AUDIO_PROFILE && !PSP_AUDIO_VME
-#include "src/psp/audio_envelope.h"
-
 static int psp_audio_me_init_envelope(PspAudioEnvelope* storage) {
-    // Missing mapper entries resolve to the core base
-    if ((uintptr_t) meCoreBusClockEnableDMACPrimMux == ME_CORE_BASE_ADDR ||
-        (uintptr_t) meCoreBusClockEnableVMECtrl == ME_CORE_BASE_ADDR ||
-        (uintptr_t) meCoreMemcpy == ME_CORE_BASE_ADDR ||
-        (uintptr_t) meCoreDcacheWritebackInvalidateRange == ME_CORE_BASE_ADDR ||
-        (uintptr_t) meCoreDcacheInvalidateRange == ME_CORE_BASE_ADDR) {
-        return 0;
-    }
+    if (!envelope_mapper_ready()) return 0;
+
     meLibExceptionHandlerInit(0);
     vmeLibEnable();
     vmeLibConfigTransfer(0);
@@ -6314,6 +6353,17 @@ int PspAudioMe_Boot(void) {
     sMeCompletionEnabled = 0;
     sMeInvalidateMixer = 0;
     sMixerOnMe = 0;
+#if PSP_AUDIO_ME_MIST
+#if !PSP_AUDIO_PROFILE
+    // keep the vme transfer targets below extended ram
+    if ((uintptr_t) &sMistEnvelope + sizeof(sMistEnvelope) <= 0x0a000000u) {
+        sMistVme = MIST_VME_UNCHECKED;
+    } else
+#endif
+    {
+        sMistVme = MIST_VME_DISABLED;
+    }
+#endif
 #if PSP_AUDIO_VME
     sVmeState = PSP_AUDIO_VME_UNINITIALIZED;
     sVmeCheckpoint = 0;
