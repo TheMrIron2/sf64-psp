@@ -1,0 +1,95 @@
+diff --git a/src/sys/sys_matrix.c b/src/sys/sys_matrix.c
+index f035155a..67230bf3
+--- a/src/sys/sys_matrix.c
++++ b/src/sys/sys_matrix.c
+@@ -22,13 +22,15 @@ static inline u32 Matrix_Bits(f32 value) {
+ }
+
+ // turns row a towards row b
+-static inline void Matrix_TurnRows(f32* a, f32* b, f32 sn, f32 cs) {
++static inline void Matrix_TurnRows(f32* a, f32* b, f32 angle) {
+     __asm__ volatile(".set push\n"
+                      ".set noreorder\n"
++                     "mtv %2, S030\n"
++                     "vcst.s S031, VFPU_2_PI\n"
++                     "vmul.s S030, S030, S031\n"
++                     "vrot.p C020, S030, [s,c]\n"
+                      "lv.q C000, 0(%0)\n"
+                      "lv.q C010, 0(%1)\n"
+-                     "mtv %2, S020\n"
+-                     "mtv %3, S021\n"
+                      "vscl.q C100, C000, S021\n"
+                      "vscl.q C110, C010, S020\n"
+                      "vscl.q C120, C010, S021\n"
+@@ -38,7 +40,7 @@ static inline void Matrix_TurnRows(f32* a, f32* b, f32 sn, f32 cs) {
+                      "sv.q C100, 0(%0)\n"
+                      "sv.q C120, 0(%1)\n"
+                      ".set pop\n"
+-                     : : "r"(a), "r"(b), "r"(Matrix_Bits(sn)), "r"(Matrix_Bits(cs)) : "memory");
++                     : : "r"(a), "r"(b), "r"(Matrix_Bits(angle)) : "memory");
+ }
+ #else
+ #define MATRIX_STACK_ALIGN
+@@ -260,13 +262,16 @@ void Matrix_RotateX(Matrix* mtx, f32 angle, u8 mode) {
+     f32 rz;
+     s32 i;
+
+-    SF64_MATRIX_SINCOS(angle, sn, cs);
+ #ifdef TARGET_PSP
+-    if ((mode == 1) && MATRIX_IS_ALIGNED(mtx)) {
+-        Matrix_TurnRows(mtx->m[1], mtx->m[2], sn, cs);
+-        return;
++    if (mode == MTXF_APPLY) {
++        if (angle == 0.0f) return;
++        if (MATRIX_IS_ALIGNED(mtx) && __builtin_fabsf(angle) <= 25.1327412287183459077f) {
++            Matrix_TurnRows(mtx->m[1], mtx->m[2], angle);
++            return;
++        }
+     }
+ #endif
++    SF64_MATRIX_SINCOS(angle, sn, cs);
+     if (mode == 1) {
+         for (i = 0; i < 4; i++) {
+             ry = mtx->m[1][i];
+@@ -293,13 +298,16 @@ void Matrix_RotateY(Matrix* mtx, f32 angle, u8 mode) {
+     f32 rz;
+     s32 i;
+
+-    SF64_MATRIX_SINCOS(angle, sn, cs);
+ #ifdef TARGET_PSP
+-    if ((mode == 1) && MATRIX_IS_ALIGNED(mtx)) {
+-        Matrix_TurnRows(mtx->m[2], mtx->m[0], sn, cs);
+-        return;
++    if (mode == MTXF_APPLY) {
++        if (angle == 0.0f) return;
++        if (MATRIX_IS_ALIGNED(mtx) && __builtin_fabsf(angle) <= 25.1327412287183459077f) {
++            Matrix_TurnRows(mtx->m[2], mtx->m[0], angle);
++            return;
++        }
+     }
+ #endif
++    SF64_MATRIX_SINCOS(angle, sn, cs);
+     if (mode == 1) {
+         for (i = 0; i < 4; i++) {
+             rx = mtx->m[0][i];
+@@ -326,13 +334,16 @@ void Matrix_RotateZ(Matrix* mtx, f32 angle, u8 mode) {
+     f32 ry;
+     s32 i;
+
+-    SF64_MATRIX_SINCOS(angle, sn, cs);
+ #ifdef TARGET_PSP
+-    if ((mode == 1) && MATRIX_IS_ALIGNED(mtx)) {
+-        Matrix_TurnRows(mtx->m[0], mtx->m[1], sn, cs);
+-        return;
++    if (mode == MTXF_APPLY) {
++        if (angle == 0.0f) return;
++        if (MATRIX_IS_ALIGNED(mtx) && __builtin_fabsf(angle) <= 25.1327412287183459077f) {
++            Matrix_TurnRows(mtx->m[0], mtx->m[1], angle);
++            return;
++        }
+     }
+ #endif
++    SF64_MATRIX_SINCOS(angle, sn, cs);
+     if (mode == 1) {
+         for (i = 0; i < 4; i++) {
+             rx = mtx->m[0][i];

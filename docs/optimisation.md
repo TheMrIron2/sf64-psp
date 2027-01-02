@@ -1971,6 +1971,36 @@ before the estimate. Check latency at 333 MHz, other stages and repeated
 sleep and wake before adopting the change.
 [Reproduction](../experiments/frame-pacing/corneria-me.md#first-completion-check-by-command-count) · [Hardware comparison](../build/experiments/psplink-mist/corneria-me/first-report.md)
 
+### Corneria graphics trials
+
+The three independent trials used the adaptive audio flight above as
+their reference. All ran on the same PSP Go at 222/111 MHz, GU Fast,
+480 × 272 widescreen, with 60 Hz presentation and the 2 MiB PCM tier.
+All four builds verified 205 pinned functions and used eight scratchpad
+routines. Each flight covered ticks 520–6199 and completed 5,743 ME
+batches without starvation, ME errors or output errors.
+
+| Trial | Presentations/s | GFX p95 | Gap p99 | Gaps >34 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Adaptive audio reference | 55.692 | 20.495 ms | 29.047 ms | 1 |
+| Local GU draw cursor | 55.703 | 20.408 ms | 28.979 ms | 1 |
+| VFPU row rotation | 55.555 | 20.549 ms | 28.970 ms | 1 |
+| Texture source index | 55.845 | 20.307 ms | 28.582 ms | 0 |
+
+Writing the GU cursor once per draw reduced the compiled routine from
+380 to 324 bytes but yielded only four additional presentations.
+Keeping sine and cosine in VFPU registers and skipping identity turns
+lost 26 presentations. Both changes were set aside.
+
+The texture trial groups slots by source address, retains the complete
+key comparison and skips frame-start release scans when none are due.
+It gained 30 presentations in 189.5 seconds and improved all six
+sections by 0.096–0.220 presentations/s. These are single passes from
+different binaries. The small gain warrants repeat testing and visual
+checks of mutable textures, palette variants and cache churn before
+promotion. The host index test covered insertion and removal only.
+[Trial patches and instructions](../experiments/frame-pacing/corneria-gu/README.md) · [Hardware results](../build/experiments/psplink-mist/corneria-me/gu-report.md)
+
 ## Media Engine trials — 26 November 2026
 
 The idle backoff trial added a bounded 128-iteration delay between idle
