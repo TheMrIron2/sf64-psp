@@ -1814,6 +1814,30 @@ active envelope group against scalar replay after each mixer handover. The
 older scalar MIST EBOOT can serve as a hardware comparison for the VME path.
 Keep logging disabled for frame-time qualification.
 
+A seeded PSP Go Corneria comparison used GU Fast at 222 MHz and 480 × 272,
+with neutral controls, full shields and 60 Hz presentation. Both builds
+reached the boss arena after the capture window of game ticks 520–6199.
+VME produced output on 5,742 batches in each build. Both runs reported
+zero audio starvation and output errors.
+
+| Measure | Pre-MIST `3f10af7a` | MIST+VME `121454a9` |
+| --- | ---: | ---: |
+| Presentations/s | 51.55 | 47.16 |
+| GFX task p95 | 23.69 ms | 26.51 ms |
+| GFX task max | 30.73 ms | 35.20 ms |
+| Presentation gaps above 34 ms | 74 | 372 |
+| Audio submission to collection, median | 8.94 ms | 16.81 ms |
+| Audio submission to collection, p95 | 12.34 ms | 24.75 ms |
+| Audio commands | 4,038,830 | 4,367,736 |
+
+The 8.5% drop in presentation rate was present across the measured rail
+window. MIST also completed 8.1% more audio commands. The comparison
+includes the changes to VME setup and release, PCM pool limits and
+completion signalling. The ME cycle counter returned zero deltas on
+this PSP, so the recorded audio latency covers the combined path from
+submission to collection.
+[Fixture and reproduction steps](../experiments/frame-pacing/corneria-me.md) · [Raw captures and full summary](../build/experiments/psplink-mist/corneria-me/report.md)
+
 ## Media Engine trials — 26 November 2026
 
 The idle backoff trial added a bounded 128-iteration delay between idle
